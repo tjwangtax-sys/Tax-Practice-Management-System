@@ -84,6 +84,7 @@ const JOB_PDF_COLUMN_WEIGHTS: Record<string, number> = {
   groupId: 10,
   fye: 6,
   ya: 9,
+  yaSequence: 9,
   taxPic: 12,
   reviewer: 12,
   finalApplicableDeadline: 20,
@@ -91,7 +92,7 @@ const JOB_PDF_COLUMN_WEIGHTS: Record<string, number> = {
   status: 17,
   formC: 15,
   mitrs: 15,
-  mitrsDueDate: 14,
+  mitrsDueDate: 15,
   originalStatutoryDeadline: 14,
   formCDueDate: 14,
   internalDeadline: 14,
@@ -100,7 +101,7 @@ const JOB_PDF_COLUMN_WEIGHTS: Record<string, number> = {
   auditBookInDate: 14,
   auditReportReceivedDate: 14,
   auditor: 15,
-  workDoneStatus: 14,
+  workDoneStatus: 15,
   billingStatus: 14,
   remarks: 24,
   totalTax: 13,
@@ -134,6 +135,8 @@ function getJobColumnMinWidth(key: string): string {
       return 'min-w-[75px]';
     case 'ya':
       return 'min-w-[90px]';
+    case 'yaSequence':
+      return 'min-w-[95px]';
     case 'taxPic':
     case 'reviewer':
       return 'min-w-[125px]';
@@ -213,6 +216,7 @@ const JOB_COL_FALLBACK_WIDTHS: Record<string, number> = {
   groupId: 115,
   fye: 75,
   ya: 90,
+  yaSequence: 95,
   taxPic: 125,
   reviewer: 125,
   status: 140,
@@ -291,13 +295,15 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       // Optional toggleable columns
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
       { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
+      { key: 'yaSequence', label: '1st / 2nd YA', defaultVisible: false, optional: true },
+      { key: 'eNumber', label: 'E Number', defaultVisible: false, optional: true },
       {
         key: 'originalStatutoryDeadline',
-        label: 'Orig. Statutory (+7m)',
+        label: 'Statutory Due Date',
         defaultVisible: false,
         optional: true,
       },
-      { key: 'formCDueDate', label: 'Normal e-Filing (+8m)', defaultVisible: false, optional: true },
+      { key: 'formCDueDate', label: 'e-Filing Due Date', defaultVisible: false, optional: true },
       { key: 'accountsStatus', label: 'Accounts Status', defaultVisible: false, optional: true },
       {
         key: 'auditBookInDate',
@@ -327,14 +333,14 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       },
       {
         key: 'underEstimatePenalty',
-        label: 'Under Estimate Penalty (RM)',
+        label: 'Add: Under Estimate Penalty (RM)',
         defaultVisible: false,
         optional: true,
         align: 'right',
       },
       {
         key: 'finalTaxPayable',
-        label: 'Balance Tax Payable (RM)',
+        label: 'Final Tax Payable (RM)',
         defaultVisible: false,
         optional: true,
         align: 'right',
@@ -348,7 +354,7 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
     { key: 'clientName', label: 'Client Name', defaultVisible: true },
     { key: 'jobCode', label: 'Job Code', defaultVisible: true },
     ...(mode === 'ALL' ? [{ key: 'module', label: 'Module', defaultVisible: true }] : []),
-    { key: 'jobType', label: 'Job Type', defaultVisible: true },
+    { key: 'jobType', label: 'Form / Job Type', defaultVisible: true },
     { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
     { key: 'ya', label: 'YA', defaultVisible: true },
     { key: 'fye', label: 'FYE', defaultVisible: true },
@@ -370,14 +376,15 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'status', label: 'Status', defaultVisible: true },
       { key: 'formESubmission', label: 'Form E Submission', defaultVisible: true },
       { key: 'cp8dEaStatus', label: 'CP8D / EA Status', defaultVisible: true },
-      { key: 'remarks', label: 'Remarks', defaultVisible: true },
+      { key: 'remarks', label: 'Job Remarks', defaultVisible: true },
       // Optional toggleable columns
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
-      { key: 'originalStatutoryDeadline', label: 'Statutory Due (31 Mar)', defaultVisible: false, optional: true },
-      { key: 'lhdnEot1', label: 'e-Filing Due / EOT', defaultVisible: false, optional: true },
+      { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
+      { key: 'originalStatutoryDeadline', label: 'Statutory Due Date', defaultVisible: false, optional: true },
+      { key: 'lhdnEot1', label: 'e-Filing Due Date', defaultVisible: false, optional: true },
       { key: 'submissionReference', label: 'e-Filing Ack / Ref', defaultVisible: false, optional: true },
       { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: false, optional: true, align: 'right' },
-      { key: 'billingStatus', label: 'Billing Status', defaultVisible: false, optional: true },
+      { key: 'workDoneStatus', label: 'Work Done Status', defaultVisible: false, optional: true },
       { key: 'priority', label: 'Priority', defaultVisible: false, optional: true },
     ];
   }
@@ -393,17 +400,19 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'finalApplicableDeadline', label: 'Final Deadline', defaultVisible: true },
       { key: 'status', label: 'Status', defaultVisible: true },
       { key: 'submission', label: 'Submission', defaultVisible: true },
-      { key: 'finalTaxPayable', label: 'Tax Payable / (Refund) (RM)', defaultVisible: true, align: 'right' },
-      { key: 'remarks', label: 'Remarks', defaultVisible: true },
+      { key: 'finalTaxPayable', label: 'Final Tax Payable (RM)', defaultVisible: true, align: 'right' },
+      { key: 'remarks', label: 'Job Remarks', defaultVisible: true },
       // Optional toggleable columns
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
+      { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
       { key: 'personNo', label: 'Person No.', defaultVisible: false, optional: true },
       { key: 'originalStatutoryDeadline', label: 'Statutory Due Date', defaultVisible: false, optional: true },
-      { key: 'lhdnEot1', label: 'e-Filing Grace / EOT', defaultVisible: false, optional: true },
+      { key: 'lhdnEot1', label: 'e-Filing Due Date', defaultVisible: false, optional: true },
       { key: 'submissionReference', label: 'e-Filing Ack / Ref', defaultVisible: false, optional: true },
+      { key: 'totalTax', label: 'Total Tax (RM)', defaultVisible: false, optional: true, align: 'right' },
       { key: 'finalTaxPayableDate', label: 'Payment Due Date', defaultVisible: false, optional: true },
       { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: false, optional: true, align: 'right' },
-      { key: 'billingStatus', label: 'Billing Status', defaultVisible: false, optional: true },
+      { key: 'workDoneStatus', label: 'Work Done Status', defaultVisible: false, optional: true },
       { key: 'priority', label: 'Priority', defaultVisible: false, optional: true },
     ];
   }
@@ -419,14 +428,15 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'status', label: 'Status', defaultVisible: true },
       { key: 'completedDate', label: 'Completion Date', defaultVisible: true },
       { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: true, align: 'right' },
-      { key: 'remarks', label: 'Remarks', defaultVisible: true },
+      { key: 'remarks', label: 'Job Remarks', defaultVisible: true },
       // Optional toggleable columns
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
-      { key: 'jobType', label: 'Task Type', defaultVisible: false, optional: true },
+      { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
+      { key: 'jobType', label: 'Form / Task Type', defaultVisible: false, optional: true },
       { key: 'ya', label: 'YA', defaultVisible: false, optional: true },
       { key: 'submissionStatus', label: 'Deliverable Status', defaultVisible: false, optional: true },
       { key: 'letterRefNo', label: 'LHDN / Case Ref', defaultVisible: false, optional: true },
-      { key: 'billingStatus', label: 'Billing Status', defaultVisible: false, optional: true },
+      { key: 'workDoneStatus', label: 'Work Done Status', defaultVisible: false, optional: true },
       { key: 'priority', label: 'Priority', defaultVisible: false, optional: true },
     ];
   }
@@ -440,7 +450,7 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'cp204Revised9th', label: '9th Mth Rev', defaultVisible: true, align: 'right' },
       { key: 'cp204Revised11th', label: '11th Mth Rev', defaultVisible: false, align: 'right' },
       { key: 'cp204InstallmentStart', label: 'Installment Start', defaultVisible: false },
-      { key: 'remarks', label: 'Remarks', defaultVisible: false },
+      { key: 'remarks', label: 'Job Remarks', defaultVisible: false },
     ];
   }
 
@@ -454,7 +464,7 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'amountPaid', label: 'Amount Paid', defaultVisible: true, align: 'right' },
       { key: 'paymentDate', label: 'Payment Date', defaultVisible: true },
       { key: 'receiptNo', label: 'Receipt No.', defaultVisible: false },
-      { key: 'remarks', label: 'Remarks', defaultVisible: false },
+      { key: 'remarks', label: 'Job Remarks', defaultVisible: false },
     ];
   }
 
@@ -466,20 +476,27 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'letterDate', label: 'Letter Date', defaultVisible: true },
       { key: 'responseDueDate', label: 'Response Due', defaultVisible: true },
       { key: 'responseSentDate', label: 'Response Sent', defaultVisible: false },
-      { key: 'remarks', label: 'Remarks', defaultVisible: false },
+      { key: 'remarks', label: 'Job Remarks', defaultVisible: false },
     ];
   }
 
   // ALL JOBS
   return [
     ...base,
+    { key: 'yaSequence', label: '1st / 2nd YA', defaultVisible: false, optional: true },
+    { key: 'eNumber', label: 'E Number', defaultVisible: false, optional: true },
+    { key: 'serviceDescription', label: 'Service / Task Description', defaultVisible: false, optional: true },
     { key: 'auditType', label: 'Audit Type', defaultVisible: true },
-    { key: 'originalStatutoryDeadline', label: 'Orig. Statutory', defaultVisible: false },
-    { key: 'internalDeadline', label: 'Internal Deadline', defaultVisible: false },
+    { key: 'auditor', label: 'Auditor', defaultVisible: false, optional: true },
+    { key: 'originalStatutoryDeadline', label: 'Statutory Due Date', defaultVisible: false, optional: true },
+    { key: 'formCDueDate', label: 'e-Filing Due Date', defaultVisible: false, optional: true },
+    { key: 'internalDeadline', label: 'Internal Deadline', defaultVisible: false, optional: true },
+    { key: 'ssmEot', label: 'SSM EOT', defaultVisible: false, optional: true },
     { key: 'finalApplicableDeadline', label: 'Final Deadline', defaultVisible: true },
-    { key: 'formCStatus', label: 'Form C', defaultVisible: false },
-    { key: 'mitrsStatus', label: 'MITRS', defaultVisible: false },
-    { key: 'formEStatus', label: 'Form E', defaultVisible: false },
+    { key: 'formC', label: 'Form C', defaultVisible: false, optional: true },
+    { key: 'mitrs', label: 'MITRS', defaultVisible: false, optional: true },
+    { key: 'mitrsDueDate', label: 'MITRS Due Date', defaultVisible: false, optional: true },
+    { key: 'formEStatus', label: 'Form E', defaultVisible: false, optional: true },
     { key: 'submissionStatus', label: 'Submission Status', defaultVisible: true },
     { key: 'totalTax', label: 'Total Tax (RM)', defaultVisible: false, optional: true, align: 'right' },
     {
@@ -491,12 +508,12 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
     },
     {
       key: 'underEstimatePenalty',
-      label: 'Under Estimate Penalty (RM)',
+      label: 'Add: Under Estimate Penalty (RM)',
       defaultVisible: false,
       optional: true,
       align: 'right',
     },
-    { key: 'finalTaxPayable', label: 'Balance Tax Payable (RM)', defaultVisible: true, align: 'right' },
+    { key: 'finalTaxPayable', label: 'Final Tax Payable (RM)', defaultVisible: true, align: 'right' },
     { key: 'checklistProgress', label: 'Checklist', defaultVisible: true },
     {
       key: 'auditBookInDate',
@@ -510,9 +527,9 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       defaultVisible: false,
       optional: true,
     },
-    { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: false, align: 'right' },
-    { key: 'billingStatus', label: 'Billing Status', defaultVisible: false },
-    { key: 'remarks', label: 'Remarks', defaultVisible: false },
+    { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: false, optional: true, align: 'right' },
+    { key: 'workDoneStatus', label: 'Work Done Status', defaultVisible: false, optional: true },
+    { key: 'remarks', label: 'Job Remarks', defaultVisible: false, optional: true },
   ];
 }
 
@@ -637,8 +654,16 @@ function getStatusEffectiveDate(
 
 export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFilter }) => {
   const { user, staffProfile, isReadOnly, isManagerOrAdmin } = useAuth();
-  const { jobs, clients, history, loading, batchUpdateJobs, deleteJob, getSettingsByGroup } =
-    useData();
+  const {
+    jobs,
+    clients,
+    history,
+    workDoneRecords,
+    loading,
+    batchUpdateJobs,
+    deleteJob,
+    getSettingsByGroup,
+  } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
 
   const handleOpenClientProfile = (job: TaxJob) => {
@@ -798,6 +823,17 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
     }
     return map;
   }, [history]);
+
+  // Fast Work Done status lookup by jobId / jobCode
+  const workDoneStatusByJobKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const wd of workDoneRecords) {
+      if (wd.jobId && wd.workDoneStatus) {
+        map.set(wd.jobId.trim().toLowerCase(), wd.workDoneStatus);
+      }
+    }
+    return map;
+  }, [workDoneRecords]);
 
   const distinctYAs = useMemo(() => {
     const set = new Set<string>(
@@ -966,7 +1002,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
           j.yaSequence,
           j.clientId,
           j.clientName,
-          j.groupId,
+          j.groupId || clientRec?.groupId,
           displayFye,
           j.taxPic,
           j.previousPic,
@@ -1030,6 +1066,33 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
     return clientRec?.auditor || '';
   };
 
+  const resolveGroupId = (j: TaxJob) => {
+    if (j.groupId && j.groupId.trim()) return j.groupId.trim();
+    const clientRec = findMatchedClient(j, clientLookup);
+    return (clientRec?.groupId || '').trim();
+  };
+
+  const resolveYaSequence = (j: TaxJob) => {
+    if (j.yaSequence && j.yaSequence.trim()) return j.yaSequence.trim();
+    const clientRec = findMatchedClient(j, clientLookup);
+    const yaNum = Number(String(j.ya || '').replace(/\D+/g, ''));
+    if (!clientRec || !Number.isFinite(yaNum) || yaNum < 1990) return '';
+    const firstNum = Number(String(clientRec.firstYA || clientRec.firstYa || '').replace(/\D+/g, ''));
+    const secondNum = Number(String(clientRec.secondYa || '').replace(/\D+/g, ''));
+    if (firstNum >= 1990 && yaNum === firstNum) return '1st';
+    if (secondNum >= 1990 && yaNum === secondNum) return '2nd';
+    if (firstNum >= 1990 && yaNum === firstNum + 1) return '2nd';
+    return '';
+  };
+
+  const resolveWorkDoneStatus = (j: TaxJob) => {
+    const byId = workDoneStatusByJobKey.get((j.id || '').trim().toLowerCase());
+    if (byId) return byId;
+    const byCode = workDoneStatusByJobKey.get((j.jobCode || '').trim().toLowerCase());
+    if (byCode) return byCode;
+    return j.billingStatus || 'Unbilled WIP';
+  };
+
   const resolveENumber = (j: TaxJob) => {
     const clientRec = findMatchedClient(j, clientLookup);
     return (clientRec?.eNumber || '').trim();
@@ -1051,8 +1114,12 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       jobType: (j: TaxJob) => j.jobType || j.formType || '',
       clientId: (j: TaxJob) => j.clientId,
       clientName: (j: TaxJob) => j.clientName,
-      groupId: (j: TaxJob) => j.groupId ?? '',
-      ya: (j: TaxJob) => (j.yaSequence ? `${j.ya ?? ''} (${j.yaSequence})`.trim() : j.ya ?? ''),
+      groupId: (j: TaxJob) => resolveGroupId(j),
+      ya: (j: TaxJob) => {
+        const seq = resolveYaSequence(j);
+        return seq ? `${j.ya ?? ''} (${seq})`.trim() : j.ya ?? '';
+      },
+      yaSequence: (j: TaxJob) => resolveYaSequence(j),
       fye: (j: TaxJob) => {
         const displayFye = resolveJobDisplayFye(j, clientLookup);
         if (!displayFye) return '-';
@@ -1065,8 +1132,8 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       priority: (j: TaxJob) => j.priority ?? '',
       internalDeadline: (j: TaxJob) => formatDateDDMMYYYY(j.internalDeadline),
       originalStatutoryDeadline: (j: TaxJob) => formatDateDDMMYYYY(j.originalStatutoryDeadline),
-      formCDueDate: (j: TaxJob) => formatDateDDMMYYYY(j.formCDueDate),
-      lhdnEot1: (j: TaxJob) => formatDateDDMMYYYY(j.lhdnEot1),
+      formCDueDate: (j: TaxJob) => formatDateDDMMYYYY(j.formCDueDate || j.lhdnEot1),
+      lhdnEot1: (j: TaxJob) => formatDateDDMMYYYY(j.lhdnEot1 || j.formCDueDate),
       finalApplicableDeadline: (j: TaxJob) => {
         const displayFye = resolveJobDisplayFye(j, clientLookup);
         const analysis = analyzeJobDeadlines(displayFye && !j.fye ? { ...j, fye: displayFye } : j);
@@ -1093,7 +1160,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       },
       auditType: (j: TaxJob) => j.auditType ?? '',
       auditor: (j: TaxJob) => resolveAuditor(j),
-      workDoneStatus: (j: TaxJob) => j.billingStatus || 'Unbilled WIP',
+      workDoneStatus: (j: TaxJob) => resolveWorkDoneStatus(j),
       formCStatus: (j: TaxJob) => j.formCStatus ?? '',
       mitrsStatus: (j: TaxJob) => j.mitrsStatus ?? '',
       formEStatus: (j: TaxJob) => j.formEStatus ?? '',
@@ -1114,7 +1181,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       checklistProgress: (j: TaxJob) => getChecklistSummary(j),
       dueDate: (j: TaxJob) => formatDateDDMMYYYY(j.dueDate),
       feeAmount: (j: TaxJob) => j.feeAmount ?? 0,
-      billingStatus: (j: TaxJob) => j.billingStatus ?? '',
+      billingStatus: (j: TaxJob) => resolveWorkDoneStatus(j),
       cp204Estimate: (j: TaxJob) => j.cp204Estimate ?? 0,
       cp204Revised6th: (j: TaxJob) => j.cp204Revised6th ?? 0,
       cp204Revised9th: (j: TaxJob) => j.cp204Revised9th ?? 0,
@@ -1149,7 +1216,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       completedDate: (j: TaxJob) => formatDateDDMMYYYY(j.completedDate || j.submissionDate),
       finalTaxPayableDate: (j: TaxJob) => formatDateDDMMYYYY(j.finalTaxPayableDate),
     }),
-    [isCorporateView, clientLookup] // eslint-disable-line react-hooks/exhaustive-deps
+    [isCorporateView, clientLookup, workDoneStatusByJobKey] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const excel = useExcelTableFilters(filteredJobs, jobValueGetters);
@@ -1179,7 +1246,8 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       ? 'Showing 0 of 0 job(s)'
       : `Showing ${showingStart}–${showingEnd} of ${displayedJobs.length.toLocaleString()} job(s)`;
 
-  const activeCols = activeColumns;
+  const orderedVisibleColumns = activeColumns;
+  const activeCols = orderedVisibleColumns;
   const hasActiveFilters = Boolean(
     search ||
       moduleFilter ||
@@ -1293,11 +1361,12 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       const stackedJoin = (parts: string[]) =>
         parts.filter(Boolean).join(format === 'pdf' ? '\n' : ' · ');
 
+      const resolvedSeq = resolveYaSequence(j);
       const yaCell =
         format === 'pdf'
-          ? stackedJoin([j.ya ?? '', j.yaSequence ?? ''])
-          : j.yaSequence
-          ? `${j.ya ?? ''} (${j.yaSequence})`.trim()
+          ? stackedJoin([j.ya ?? '', resolvedSeq])
+          : resolvedSeq
+          ? `${j.ya ?? ''} (${resolvedSeq})`.trim()
           : j.ya ?? '';
 
       const finalDeadlineCell = effDeadline
@@ -1347,8 +1416,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         jobType: j.jobType || j.formType || '',
         clientId: j.clientId,
         clientName: j.clientName,
-        groupId: j.groupId ?? '',
+        groupId: resolveGroupId(j),
         ya: yaCell,
+        yaSequence: resolvedSeq || '—',
         fye: displayFye
           ? isCorporateView && fyeMonth !== null
             ? String(fyeMonth)
@@ -1360,8 +1430,8 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         priority: j.priority ?? '',
         internalDeadline: formatDateDDMMYYYY(j.internalDeadline),
         originalStatutoryDeadline: formatDateDDMMYYYY(j.originalStatutoryDeadline),
-        formCDueDate: formatDateDDMMYYYY(j.formCDueDate),
-        lhdnEot1: formatDateDDMMYYYY(j.lhdnEot1),
+        formCDueDate: formatDateDDMMYYYY(j.formCDueDate || j.lhdnEot1),
+        lhdnEot1: formatDateDDMMYYYY(j.lhdnEot1 || j.formCDueDate),
         finalApplicableDeadline: finalDeadlineCell,
         ssmEot: ssmEotCell,
         formC: formCCell,
@@ -1369,7 +1439,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         mitrsDueDate: formatDateDDMMYYYY(mitrsDue),
         auditType: j.auditType ?? '',
         auditor: resolveAuditor(j),
-        workDoneStatus: j.billingStatus || 'Unbilled WIP',
+        workDoneStatus: resolveWorkDoneStatus(j),
         formCStatus: j.formCStatus ?? '',
         mitrsStatus: j.mitrsStatus ?? '',
         formEStatus: j.formEStatus ?? '',
@@ -1390,7 +1460,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         checklistProgress: getChecklistSummary(j),
         dueDate: formatDateDDMMYYYY(j.dueDate),
         feeAmount: j.feeAmount ?? 0,
-        billingStatus: j.billingStatus ?? '',
+        billingStatus: resolveWorkDoneStatus(j),
         cp204Estimate: j.cp204Estimate ?? 0,
         cp204Revised6th: j.cp204Revised6th ?? 0,
         cp204Revised9th: j.cp204Revised9th ?? 0,
@@ -1893,7 +1963,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         <table className="w-full text-xs border-collapse">
           <thead className="sticky top-0 z-20 bg-slate-50 shadow-sm border-b border-slate-200 text-slate-700">
             <tr ref={headerRowRef}>
-              {activeCols.map((col) => {
+              {orderedVisibleColumns.map((col) => {
                 const stickyTh = getHeaderStickyProps(col.key);
                 return (
                   <th
@@ -1965,6 +2035,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                   const mitrsStatusText = (j.mitrsStatus || '').trim();
                   const fyeMonthNum = extractFyeMonth(displayFye);
                   const auditorName = resolveAuditor(j);
+                  const groupIdValue = resolveGroupId(j);
+                  const resolvedYaSeq = resolveYaSequence(j);
+                  const workDoneStatusValue = resolveWorkDoneStatus(j);
                   const mitrsDueValue =
                     j.mitrsDueDate || deadlineAnalysis.mitrsApplicableDeadline || '';
 
@@ -1978,7 +2051,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                       }}
                       className="group hover:bg-slate-50 transition-colors align-middle"
                     >
-                      {activeCols.map((col) => {
+                      {orderedVisibleColumns.map((col) => {
                         const key = col.key;
                         const stickyTd = getCellStickyProps(key);
                         const wrapTd = (
@@ -2074,6 +2147,13 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                           );
                         }
 
+                        if (key === 'groupId') {
+                          return wrapTd(
+                            'px-3 py-2 text-xs font-mono text-slate-700 whitespace-nowrap',
+                            groupIdValue || <span className="text-slate-400">—</span>
+                          );
+                        }
+
                         if (key === 'ya') {
                           return wrapTd(
                             'px-3 py-2 text-xs whitespace-nowrap',
@@ -2081,16 +2161,33 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                               <span className="font-mono tabular-nums font-medium text-slate-800 leading-tight">
                                 {j.ya || '—'}
                               </span>
-                              {j.yaSequence && (
+                              {resolvedYaSeq && (
                                 <span
                                   className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${getYaSequencePillClasses(
-                                    j.yaSequence
+                                    resolvedYaSeq
                                   )}`}
                                 >
-                                  {j.yaSequence}
+                                  {resolvedYaSeq}
                                 </span>
                               )}
                             </div>
+                          );
+                        }
+
+                        if (key === 'yaSequence') {
+                          return wrapTd(
+                            'px-3 py-2 text-xs whitespace-nowrap',
+                            resolvedYaSeq ? (
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${getYaSequencePillClasses(
+                                  resolvedYaSeq
+                                )}`}
+                              >
+                                {resolvedYaSeq}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )
                           );
                         }
 
@@ -2356,9 +2453,54 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         }
 
                         if (key === 'mitrsDueDate') {
+                          const mitrsLower = mitrsStatusText.toLowerCase();
+                          const mitrsClosed =
+                            mitrsLower === 'submitted' ||
+                            mitrsLower === 'self-submit' ||
+                            mitrsLower === 'not applicable' ||
+                            (j.status || '').toLowerCase() === 'completed';
+                          const mitrsOverdueDays =
+                            !mitrsClosed && isIsoDateString(mitrsDueValue)
+                              ? getOverdueDays(mitrsDueValue, 'In Progress', todayStr)
+                              : 0;
+                          const mitrsDaysUntil =
+                            !mitrsClosed &&
+                            mitrsOverdueDays <= 0 &&
+                            isIsoDateString(mitrsDueValue)
+                              ? Math.round(
+                                  (new Date(`${mitrsDueValue}T00:00:00Z`).getTime() -
+                                    new Date(`${todayStr}T00:00:00Z`).getTime()) /
+                                    86400000
+                                )
+                              : null;
+                          const isMitrsUpcoming =
+                            mitrsDaysUntil !== null && mitrsDaysUntil >= 0 && mitrsDaysUntil <= 14;
+
                           return wrapTd(
-                            'px-3 py-2 font-mono tabular-nums text-slate-700 whitespace-nowrap',
-                            formatDateDDMMYYYY(mitrsDueValue)
+                            'px-3 py-2 text-xs whitespace-nowrap',
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className={`font-mono tabular-nums leading-tight ${
+                                  mitrsOverdueDays > 0
+                                    ? 'text-rose-700 font-semibold'
+                                    : isMitrsUpcoming
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-slate-700'
+                                }`}
+                              >
+                                {formatDateDDMMYYYY(mitrsDueValue)}
+                              </span>
+                              {mitrsOverdueDays > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-semibold leading-none">
+                                  {formatOverdueLabel(mitrsOverdueDays)}
+                                </span>
+                              )}
+                              {isMitrsUpcoming && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold leading-none">
+                                  {mitrsDaysUntil === 0 ? 'Due Today' : `Due in ${mitrsDaysUntil}d`}
+                                </span>
+                              )}
+                            </div>
                           );
                         }
 
@@ -2367,7 +2509,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                             'px-3 py-2 whitespace-nowrap',
                             <StatusPill
                               group="BILLING_STATUS"
-                              value={j.billingStatus || 'Unbilled WIP'}
+                              value={workDoneStatusValue}
                             />
                           );
                         }
@@ -2465,7 +2607,12 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                             'responseSentDate',
                           ].includes(key)
                         ) {
-                          const rawDate = j[key as keyof TaxJob] as string | undefined;
+                          const rawDate =
+                            key === 'formCDueDate'
+                              ? j.formCDueDate || j.lhdnEot1
+                              : key === 'lhdnEot1'
+                              ? j.lhdnEot1 || j.formCDueDate
+                              : (j[key as keyof TaxJob] as string | undefined);
                           return wrapTd(
                             'px-3 py-2 font-mono tabular-nums text-slate-700 whitespace-nowrap',
                             formatDateDDMMYYYY(rawDate)

@@ -110,9 +110,12 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   const [moduleFilter, setModuleFilter] = useState('');
   const [settingModalOpen, setSettingModalOpen] = useState(false);
   const [editingSetting, setEditingSetting] = useState<SettingValue | null>(null);
+  const NEW_GROUP_SENTINEL = '__NEW_GROUP__';
+  const [isCustomGroup, setIsCustomGroup] = useState(false);
+  const [customGroupInput, setCustomGroupInput] = useState('');
   const [settingForm, setSettingForm] = useState({
     id: '',
-    group: 'CLIENT STATUS',
+    group: 'CLIENT CATEGORY',
     code: '',
     displayName: '',
     module: 'Client Master',
@@ -156,7 +159,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       const norm = normalizeSettingGroup(s.group);
       if (norm) set.add(norm);
     }
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [settings]);
 
   const filteredSettings = useMemo(() => {
@@ -350,9 +353,13 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   };
 
   const openNewSetting = () => {
-    const defaultGroup = normalizeSettingGroup(groupFilter || 'CLIENT STATUS');
+    const defaultGroup = normalizeSettingGroup(
+      groupFilter || distinctGroups[0] || 'CLIENT CATEGORY'
+    );
     setEditingSetting(null);
     setFormError(null);
+    setIsCustomGroup(false);
+    setCustomGroupInput('');
     setSettingForm({
       id: '',
       group: defaultGroup,
@@ -367,11 +374,14 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   };
 
   const openEditSetting = (s: SettingValue) => {
+    const normGroup = normalizeSettingGroup(s.group);
     setEditingSetting(s);
     setFormError(null);
+    setIsCustomGroup(false);
+    setCustomGroupInput('');
     setSettingForm({
       id: s.id,
-      group: normalizeSettingGroup(s.group),
+      group: normGroup,
       code: s.code,
       displayName: s.displayName,
       module: s.module,
@@ -384,13 +394,20 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
 
   const handleSaveSetting = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedGroup = normalizeSettingGroup(
+      isCustomGroup ? customGroupInput : settingForm.group
+    );
+    if (!resolvedGroup) {
+      setFormError('Please select a Group or enter a new Group name.');
+      return;
+    }
     setBusy(true);
     setFormError(null);
     try {
       await saveSetting(
         {
           ...settingForm,
-          group: normalizeSettingGroup(settingForm.group),
+          group: resolvedGroup,
         },
         Boolean(editingSetting)
       );
@@ -1445,22 +1462,54 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     Group *
                   </label>
-                  <input
-                    type="text"
-                    list="tpms-setting-groups"
-                    required
-                    maxLength={64}
-                    value={settingForm.group}
-                    onChange={(e) =>
-                      setSettingForm({ ...settingForm, group: e.target.value.toUpperCase() })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-md"
-                  />
-                  <datalist id="tpms-setting-groups">
+                  <select
+                    required={!isCustomGroup}
+                    value={isCustomGroup ? NEW_GROUP_SENTINEL : settingForm.group}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === NEW_GROUP_SENTINEL) {
+                        setIsCustomGroup(true);
+                        setCustomGroupInput('');
+                      } else {
+                        const norm = normalizeSettingGroup(val);
+                        setIsCustomGroup(false);
+                        setCustomGroupInput('');
+                        setSettingForm((prev) => ({
+                          ...prev,
+                          group: norm,
+                          sortOrder: editingSetting
+                            ? prev.sortOrder
+                            : settings.filter((s) => normalizeSettingGroup(s.group) === norm)
+                                .length + 1,
+                        }));
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-md bg-white text-slate-800"
+                  >
                     {distinctGroups.map((g) => (
-                      <option key={g} value={g} />
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
                     ))}
-                  </datalist>
+                    {!isCustomGroup &&
+                      settingForm.group &&
+                      !distinctGroups.includes(settingForm.group) && (
+                        <option value={settingForm.group}>{settingForm.group}</option>
+                      )}
+                    <option value={NEW_GROUP_SENTINEL}>+ New Group...</option>
+                  </select>
+                  {isCustomGroup && (
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      maxLength={64}
+                      value={customGroupInput}
+                      onChange={(e) => setCustomGroupInput(e.target.value.toUpperCase())}
+                      placeholder="Enter new group name (e.g. CUSTOM STATUS)"
+                      className="mt-1.5 w-full px-2.5 py-1.5 text-xs font-mono border border-teal-400 rounded-md bg-teal-50/30 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
@@ -1547,7 +1596,11 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                       className="w-28 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-md"
                     />
                     <StatusPill
-                      group={settingForm.group}
+                      group={
+                        isCustomGroup
+                          ? normalizeSettingGroup(customGroupInput)
+                          : settingForm.group
+                      }
                       value={settingForm.displayName || 'Preview'}
                       customColor={settingForm.badgeColor}
                     />

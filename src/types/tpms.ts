@@ -159,16 +159,33 @@ export interface AuditLogWritePayload {
   details: string;
 }
 
-export type ClientCategory =
-  | 'Corporate'
-  | 'Individual'
-  | 'Society'
-  | 'Trust Body'
-  | 'Association / Society'
-  | 'Other';
+export type ClientCategory = 'Corporate' | 'Individual' | 'Society' | 'Other';
+
+export function normalizeClientCategory(cat: string | undefined | null): ClientCategory {
+  const s = String(cat ?? '').trim().toLowerCase();
+  if (!s || s === 'corporate' || s === 'company' || s === 'sdn bhd') return 'Corporate';
+  if (s === 'individual' || s === 'personal') return 'Individual';
+  if (
+    s === 'society' ||
+    s === 'association / society' ||
+    s === 'association/society' ||
+    s === 'association' ||
+    s === 'pertubuhan' ||
+    s === 'trust body' ||
+    s === 'trust' ||
+    s.includes('society') ||
+    s.includes('association') ||
+    s.includes('pertubuhan') ||
+    s.includes('trust body')
+  ) {
+    return 'Society';
+  }
+  if (s === 'other' || s === 'others') return 'Other';
+  return 'Corporate';
+}
 
 export function isSocietyCategory(cat: string | undefined | null): boolean {
-  return cat === 'Society' || cat === 'Association / Society' || cat === 'Trust Body';
+  return normalizeClientCategory(cat) === 'Society';
 }
 
 export const CLIENT_STATUS_OPTIONS = [

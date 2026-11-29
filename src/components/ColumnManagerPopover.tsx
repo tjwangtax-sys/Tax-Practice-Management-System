@@ -34,6 +34,7 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
   onOpenChange,
 }) => {
   const [open, setOpen] = useState(false);
+  const [dragReadyKey, setDragReadyKey] = useState<string | null>(null);
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -41,22 +42,36 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
   const supportsAdvanced = Boolean(onTogglePin || onMoveColumn || onReorderColumn);
   const pinnedSet = new Set(pinnedColumns);
 
+  const closePopover = () => {
+    setOpen(false);
+    setDragReadyKey(null);
+    setDraggedKey(null);
+    setDragOverKey(null);
+    onOpenChange?.(false);
+  };
+
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
+        closePopover();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') closePopover();
+    };
+    const onMouseUp = () => {
+      setDragReadyKey(null);
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mouseup', onMouseUp);
     return () => {
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mouseup', onMouseUp);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const toggleOpen = () => {
@@ -75,11 +90,12 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
     const checked = Boolean(visibleColumns[col.key]);
     const isDragging = draggedKey === col.key;
     const isDragTarget = dragOverKey === col.key && draggedKey !== col.key;
+    const isRowDraggable = Boolean(onReorderColumn) && dragReadyKey === col.key;
 
     return (
       <div
         key={col.key}
-        draggable={Boolean(onReorderColumn)}
+        draggable={isRowDraggable}
         onDragStart={(e) => {
           if (!onReorderColumn) return;
           setDraggedKey(col.key);
@@ -102,10 +118,12 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
           if (sourceKey && sourceKey !== col.key) {
             onReorderColumn(sourceKey, col.key);
           }
+          setDragReadyKey(null);
           setDraggedKey(null);
           setDragOverKey(null);
         }}
         onDragEnd={() => {
+          setDragReadyKey(null);
           setDraggedKey(null);
           setDragOverKey(null);
         }}
@@ -119,10 +137,11 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
             : 'hover:bg-slate-50'
         }`}
       >
-        {/* Drag Handle */}
+        {/* Drag Handle — arms row draggability only from the handle so clicks on checkboxes never misfire */}
         {onReorderColumn && (
           <span
-            className="text-slate-300 group-hover:text-slate-500 cursor-grab active:cursor-grabbing shrink-0"
+            onMouseDown={() => setDragReadyKey(col.key)}
+            className="text-slate-300 group-hover:text-slate-500 cursor-grab active:cursor-grabbing shrink-0 select-none"
             title="Drag to reorder"
             aria-hidden="true"
           >
@@ -133,8 +152,11 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
         {/* Visibility Checkbox + Label */}
         <button
           type="button"
-          onClick={() => onToggleColumn(col.key)}
-          className="flex-1 min-w-0 flex items-center gap-2 text-left"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleColumn(col.key);
+          }}
+          className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
           title={checked ? `Hide ${col.label}` : `Show ${col.label}`}
         >
           <span
@@ -159,7 +181,10 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
         {onTogglePin && (
           <button
             type="button"
-            onClick={() => onTogglePin(col.key)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePin(col.key);
+            }}
             title={isPinned ? 'Unpin column from left' : 'Pin (fix) column to left'}
             aria-label={isPinned ? `Unpin ${col.label}` : `Pin ${col.label} to left`}
             className={`p-1 rounded transition-colors shrink-0 ${
@@ -178,7 +203,10 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
             <button
               type="button"
               disabled={indexInGroup === 0}
-              onClick={() => onMoveColumn(col.key, 'up')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveColumn(col.key, 'up');
+              }}
               title={`Move ${col.label} left / up`}
               aria-label={`Move ${col.label} up`}
               className="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
@@ -188,7 +216,10 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
             <button
               type="button"
               disabled={indexInGroup === groupLength - 1}
-              onClick={() => onMoveColumn(col.key, 'down')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveColumn(col.key, 'down');
+              }}
               title={`Move ${col.label} right / down`}
               aria-label={`Move ${col.label} down`}
               className="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
@@ -246,7 +277,7 @@ export const ColumnManagerPopover: React.FC<ColumnManagerPopoverProps> = ({
 
           {supportsAdvanced && (
             <div className="px-3 pb-1.5 flex items-center justify-between text-[10px] text-slate-400">
-              <span>Show/hide, pin left, or drag/arrow to reorder</span>
+              <span>Show/hide, pin left, or drag handle / arrows to reorder</span>
             </div>
           )}
 

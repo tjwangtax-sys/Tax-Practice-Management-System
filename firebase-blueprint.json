@@ -50,7 +50,7 @@
         "tin": { "type": "string", "maxLength": 60 },
         "fye": { "type": "string", "maxLength": 10 },
         "taxPic": { "type": "string", "maxLength": 120 },
-        "category": { "type": "string", "enum": ["Corporate", "Individual", "Society", "Trust Body", "Association / Society", "Other"] },
+        "category": { "type": "string", "enum": ["Corporate", "Individual", "Society", "Other"] },
         "clientStatus": { "type": "string", "maxLength": 60 },
         "smeStatus": { "type": "string", "maxLength": 40 },
         "taxAgent": { "type": "string", "maxLength": 120 },

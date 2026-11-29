@@ -25,6 +25,7 @@ import {
   YaMonitoringItem,
   formatCurrencyRM,
   isSocietyCategory,
+  normalizeClientCategory,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -200,7 +201,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         tin: client.tin ?? '',
         fye: client.fye ?? '12',
         taxPic: client.taxPic ?? '',
-        category: client.category ?? 'Corporate',
+        category: normalizeClientCategory(client.category),
         clientStatus: client.clientStatus ?? 'Active',
         smeStatus: client.smeStatus ?? '',
         taxAgent: client.taxAgent ?? '',
@@ -691,8 +692,6 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           <option value="Corporate">Corporate</option>
                           <option value="Individual">Individual</option>
                           <option value="Society">Society</option>
-                          <option value="Trust Body">Trust Body</option>
-                          <option value="Association / Society">Association / Society</option>
                           <option value="Other">Other</option>
                         </select>
                       </div>

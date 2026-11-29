@@ -536,8 +536,6 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
               <option value="Corporate">Corporate</option>
               <option value="Individual">Individual</option>
               <option value="Society">Society</option>
-              <option value="Trust Body">Trust Body</option>
-              <option value="Association / Society">Association / Society</option>
               <option value="Other">Other</option>
             </select>
 

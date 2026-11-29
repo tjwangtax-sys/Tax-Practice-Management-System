@@ -97,8 +97,8 @@ function sanitizePrefs(
     }
   }
 
-  // Ensure at least one column remains visible
-  if (!Object.values(visible).some(Boolean) && columns.length > 0) {
+  // Ensure at least one valid column remains visible
+  if (!columns.some((c) => Boolean(visible[c.key])) && columns.length > 0) {
     visible[columns[0].key] = true;
   }
 
@@ -212,6 +212,7 @@ export function useColumnVisibility(
   defaultPinnedKeys?: string[]
 ) {
   const dataCtx = useOptionalData();
+  const saveColumnPreference = dataCtx?.saveColumnPreference;
 
   const columnsSignature = useMemo(
     () => columns.map((c) => `${c.key}:${c.defaultVisible ? '1' : '0'}`).join('|'),
@@ -222,32 +223,51 @@ export function useColumnVisibility(
     [defaultPinnedKeys]
   );
 
-  // Synchronous lazy init from localStorage so saved show/hide, pin, and order render immediately
-  const [prefs, setPrefs] = useState<StoredColumnPrefsV2>(() => {
-    const { prefs: localPrefs } = readLocalPrefs(moduleKey, columns, defaultPinnedKeys);
-    return localPrefs;
-  });
+  // Pair state with its moduleKey so switching tabs never flashes stale preferences from another tab
+  const [prefsState, setPrefsState] = useState<{
+    moduleKey: string;
+    prefs: StoredColumnPrefsV2;
+  }>(() => ({
+    moduleKey,
+    prefs: readLocalPrefs(moduleKey, columns, defaultPinnedKeys).prefs,
+  }));
 
-  const prefsRef = useRef<StoredColumnPrefsV2>(prefs);
-  prefsRef.current = prefs;
+  // Synchronously derive sanitized prefs for the active moduleKey & columns
+  const activePrefs = useMemo(() => {
+    const base =
+      prefsState.moduleKey === moduleKey
+        ? prefsState.prefs
+        : readLocalPrefs(moduleKey, columns, defaultPinnedKeys).prefs;
+    return sanitizePrefs(base, columns, defaultPinnedKeys, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefsState, moduleKey, columnsSignature, pinnedSignature]);
+
+  const activePrefsRef = useRef<StoredColumnPrefsV2>(activePrefs);
+  activePrefsRef.current = activePrefs;
+
+  const columnsRef = useRef<ColumnDef[]>(columns);
+  columnsRef.current = columns;
 
   const prevModuleKeyRef = useRef<string>(moduleKey);
   const hasLocalMutationRef = useRef<boolean>(false);
   const lastAppliedRemoteTsRef = useRef<number>(-1);
 
-  // If moduleKey changes, reload saved prefs for the new module.
-  // If only columns schema changed (e.g. a new column added in code), merge without wiping saved state.
+  // Sync state when moduleKey or schema changes
   useEffect(() => {
     if (prevModuleKeyRef.current !== moduleKey) {
       prevModuleKeyRef.current = moduleKey;
       hasLocalMutationRef.current = false;
       lastAppliedRemoteTsRef.current = -1;
+      lastAppliedRemoteRef.current = null;
       const { prefs: loaded } = readLocalPrefs(moduleKey, columns, defaultPinnedKeys);
-      setPrefs(loaded);
+      setPrefsState({ moduleKey, prefs: loaded });
       return;
     }
 
-    setPrefs((prev) => sanitizePrefs(prev, columns, defaultPinnedKeys, false));
+    setPrefsState((prev) => ({
+      moduleKey,
+      prefs: sanitizePrefs(prev.prefs, columns, defaultPinnedKeys, false),
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moduleKey, columnsSignature, pinnedSignature]);
 
@@ -258,48 +278,58 @@ export function useColumnVisibility(
     (aliasKey ? dataCtx?.columnPreferences?.[aliasKey] : undefined);
   const remoteLoaded = Boolean(dataCtx?.columnPreferencesLoaded);
 
+  const lastAppliedRemoteRef = useRef<StoredColumnPrefsV2 | null>(null);
+
   useEffect(() => {
     if (!remoteLoaded || !remotePref) return;
-    const remoteTs = remotePref.updatedAtMs ?? 0;
-    const localTs = prefsRef.current.updatedAtMs ?? 0;
+    if (remotePref === lastAppliedRemoteRef.current) return;
 
-    // Skip if we already applied this exact remote timestamp
+    const remoteTs = remotePref.updatedAtMs ?? 0;
+    const localTs = activePrefsRef.current.updatedAtMs ?? 0;
+
     if (remoteTs > 0 && remoteTs === lastAppliedRemoteTsRef.current) return;
 
-    // Apply remote preference if user hasn't mutated locally yet in this mount OR remote is strictly newer
-    if (!hasLocalMutationRef.current || remoteTs > localTs) {
+    const shouldApplyRemote =
+      (!hasLocalMutationRef.current && remoteTs >= localTs) || remoteTs > localTs;
+
+    if (shouldApplyRemote) {
       const sanitized = sanitizePrefs(remotePref, columns, defaultPinnedKeys, false);
+      lastAppliedRemoteRef.current = remotePref;
       lastAppliedRemoteTsRef.current = remoteTs;
-      setPrefs(sanitized);
+      activePrefsRef.current = sanitized;
+      setPrefsState({ moduleKey, prefs: sanitized });
       writeLocalPrefs(moduleKey, sanitized);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteLoaded, remotePref, moduleKey, columnsSignature, pinnedSignature]);
 
+  // Persist updates cleanly OUTSIDE React state updaters to avoid render-phase cross-provider setState
   const persist = useCallback(
     (updater: (prev: StoredColumnPrefsV2) => StoredColumnPrefsV2) => {
+      const current = activePrefsRef.current;
+      const rawNext = updater(current);
+      if (rawNext === current) return;
+
       hasLocalMutationRef.current = true;
-      setPrefs((prev) => {
-        const rawNext = updater(prev);
-        const next: StoredColumnPrefsV2 = {
-          ...rawNext,
-          version: 2,
-          updatedAtMs: Date.now(),
-        };
-        writeLocalPrefs(moduleKey, next);
-        dataCtx?.saveColumnPreference(moduleKey, next);
-        return next;
-      });
+      const next: StoredColumnPrefsV2 = {
+        ...rawNext,
+        version: 2,
+        updatedAtMs: Date.now(),
+      };
+      activePrefsRef.current = next;
+      setPrefsState({ moduleKey, prefs: next });
+      writeLocalPrefs(moduleKey, next);
+      saveColumnPreference?.(moduleKey, next);
     },
-    [moduleKey, dataCtx]
+    [moduleKey, saveColumnPreference]
   );
 
   const toggleColumn = useCallback(
     (key: string) => {
       persist((prev) => {
         const nextVisible = { ...prev.visible, [key]: !prev.visible[key] };
-        const anyVisible = Object.values(nextVisible).some(Boolean);
-        if (!anyVisible) return prev;
+        const anyValidVisible = columnsRef.current.some((c) => Boolean(nextVisible[c.key]));
+        if (!anyValidVisible) return prev;
         return { ...prev, visible: nextVisible };
       });
     },
@@ -321,22 +351,40 @@ export function useColumnVisibility(
     [persist]
   );
 
+  // Move a column up/down within its visual section (Pinned Left vs Scrollable Columns)
+  // so every click immediately shifts its position in both Manage Columns and the live table.
   const moveColumn = useCallback(
     (key: string, direction: 'up' | 'down') => {
       persist((prev) => {
-        const idx = prev.order.indexOf(key);
-        if (idx === -1) return prev;
-        const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-        if (targetIdx < 0 || targetIdx >= prev.order.length) return prev;
+        const pinnedSet = new Set(prev.pinned);
+        const keyIsPinned = pinnedSet.has(key);
+        const groupKeys = prev.order.filter((k) => pinnedSet.has(k) === keyIsPinned);
+        const groupIdx = groupKeys.indexOf(key);
+        if (groupIdx === -1) return prev;
+
+        const targetGroupIdx = direction === 'up' ? groupIdx - 1 : groupIdx + 1;
+        if (targetGroupIdx < 0 || targetGroupIdx >= groupKeys.length) return prev;
+
+        const swapKey = groupKeys[targetGroupIdx];
+        const idxA = prev.order.indexOf(key);
+        const idxB = prev.order.indexOf(swapKey);
+        if (idxA === -1 || idxB === -1) return prev;
+
         const nextOrder = [...prev.order];
-        const [moved] = nextOrder.splice(idx, 1);
-        nextOrder.splice(targetIdx, 0, moved);
-        return { ...prev, order: nextOrder };
+        nextOrder[idxA] = swapKey;
+        nextOrder[idxB] = key;
+
+        const nextPinned = keyIsPinned
+          ? nextOrder.filter((k) => pinnedSet.has(k))
+          : prev.pinned;
+
+        return { ...prev, order: nextOrder, pinned: nextPinned };
       });
     },
     [persist]
   );
 
+  // Drag-and-drop reorder; if dropped across Pinned / Scrollable sections, adopt the target section's pin state
   const reorderColumn = useCallback(
     (fromKey: string, toKey: string) => {
       if (fromKey === toKey) return;
@@ -344,17 +392,39 @@ export function useColumnVisibility(
         const fromIdx = prev.order.indexOf(fromKey);
         const toIdx = prev.order.indexOf(toKey);
         if (fromIdx === -1 || toIdx === -1) return prev;
+
         const nextOrder = [...prev.order];
         const [moved] = nextOrder.splice(fromIdx, 1);
-        nextOrder.splice(toIdx, 0, moved);
-        return { ...prev, order: nextOrder };
+        const updatedToIdx = nextOrder.indexOf(toKey);
+        nextOrder.splice(updatedToIdx === -1 ? toIdx : updatedToIdx, 0, moved);
+
+        const targetIsPinned = prev.pinned.includes(toKey);
+        const sourceIsPinned = prev.pinned.includes(fromKey);
+        let nextPinned = prev.pinned;
+        let nextVisible = prev.visible;
+
+        if (sourceIsPinned !== targetIsPinned) {
+          const nextPinnedSet = new Set(prev.pinned);
+          if (targetIsPinned) {
+            nextPinnedSet.add(fromKey);
+            nextVisible = { ...prev.visible, [fromKey]: true };
+          } else {
+            nextPinnedSet.delete(fromKey);
+          }
+          nextPinned = nextOrder.filter((k) => nextPinnedSet.has(k));
+        } else if (targetIsPinned) {
+          const pinnedSet = new Set(prev.pinned);
+          nextPinned = nextOrder.filter((k) => pinnedSet.has(k));
+        }
+
+        return { ...prev, visible: nextVisible, pinned: nextPinned, order: nextOrder };
       });
     },
     [persist]
   );
 
   const resetColumns = useCallback(() => {
-    persist(() => buildDefaultPrefs(columns, defaultPinnedKeys));
+    persist(() => buildDefaultPrefs(columnsRef.current, defaultPinnedKeys));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persist, columnsSignature, pinnedSignature]);
 
@@ -368,7 +438,7 @@ export function useColumnVisibility(
   const orderedColumns = useMemo(() => {
     const list: ColumnDef[] = [];
     const seen = new Set<string>();
-    for (const key of prefs.order) {
+    for (const key of activePrefs.order) {
       const col = colMap.get(key);
       if (col && !seen.has(key)) {
         seen.add(key);
@@ -382,18 +452,18 @@ export function useColumnVisibility(
       }
     }
     return list;
-  }, [prefs.order, colMap, columns]);
+  }, [activePrefs.order, colMap, columns]);
 
-  const pinnedSet = useMemo(() => new Set(prefs.pinned), [prefs.pinned]);
+  const pinnedSet = useMemo(() => new Set(activePrefs.pinned), [activePrefs.pinned]);
 
   // Visible columns rendered in the table:
   // Pinned columns come first (in their relative configured order), followed by unpinned visible columns.
   const activeColumns = useMemo(() => {
-    const visibleOrdered = orderedColumns.filter((c) => Boolean(prefs.visible[c.key]));
+    const visibleOrdered = orderedColumns.filter((c) => Boolean(activePrefs.visible[c.key]));
     const pinnedVisible = visibleOrdered.filter((c) => pinnedSet.has(c.key));
     const unpinnedVisible = visibleOrdered.filter((c) => !pinnedSet.has(c.key));
     return [...pinnedVisible, ...unpinnedVisible];
-  }, [orderedColumns, prefs.visible, pinnedSet]);
+  }, [orderedColumns, activePrefs.visible, pinnedSet]);
 
   const pinnedActiveKeys = useMemo(
     () => activeColumns.filter((c) => pinnedSet.has(c.key)).map((c) => c.key),
@@ -401,9 +471,9 @@ export function useColumnVisibility(
   );
 
   return {
-    visibleColumns: prefs.visible,
-    pinnedColumns: prefs.pinned,
-    columnOrder: prefs.order,
+    visibleColumns: activePrefs.visible,
+    pinnedColumns: activePrefs.pinned,
+    columnOrder: activePrefs.order,
     orderedColumns,
     activeColumns,
     pinnedActiveKeys,

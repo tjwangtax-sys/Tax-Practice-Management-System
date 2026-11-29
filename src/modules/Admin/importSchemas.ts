@@ -24,6 +24,7 @@ import {
   WorkDoneFeeAllocation,
   WorkDonePricingMode,
   WorkDoneStatus,
+  normalizeClientCategory,
 } from '../../types/tpms';
 
 export type ImportTargetKey =
@@ -678,8 +679,6 @@ const CLIENT_CATEGORIES: readonly ClientCategory[] = [
   'Corporate',
   'Individual',
   'Society',
-  'Trust Body',
-  'Association / Society',
   'Other',
 ];
 const JOB_MODULES: readonly JobModule[] = [
@@ -762,8 +761,12 @@ export function parseAndValidateRow(
         return { rowNumber, docId: '', valid: false, reason: 'Missing required Client Name', payload: {}, preview: { clientId } };
       }
 
-      const categoryRaw = pickStr(m, ['Category', 'Client Type', 'Type'], 40, 'Corporate');
-      const category = matchEnum<ClientCategory>(categoryRaw, CLIENT_CATEGORIES, 'Corporate');
+      const categoryRaw = pickStr(m, ['Category', 'Client Type', 'Type'], 60, 'Corporate');
+      const category = matchEnum<ClientCategory>(
+        normalizeClientCategory(categoryRaw),
+        CLIENT_CATEGORIES,
+        'Corporate'
+      );
       const clientStatus = pickStr(m, ['Client Status', 'Status'], 60, 'Active');
       const fye = normalizeFyeMonth(pickRaw(m, ['FYE', 'FYE Month', 'Financial Year End']));
 

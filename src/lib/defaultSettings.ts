@@ -72,9 +72,7 @@ const RAW_MALAYSIAN_TAX_SETTINGS: SeedSettingTemplate[] = [
   { id: 'CAT_CORP', group: 'CLIENT CATEGORY', code: 'CORPORATE', displayName: 'Corporate', module: 'Client Master', badgeColor: '#1E40AF', active: true, sortOrder: 1 },
   { id: 'CAT_INDIV', group: 'CLIENT CATEGORY', code: 'INDIVIDUAL', displayName: 'Individual', module: 'Client Master', badgeColor: '#0F766E', active: true, sortOrder: 2 },
   { id: 'CAT_SOCIETY', group: 'CLIENT CATEGORY', code: 'SOCIETY', displayName: 'Society', module: 'Client Master', badgeColor: '#B45309', active: true, sortOrder: 3 },
-  { id: 'CAT_TRUST_BODY', group: 'CLIENT CATEGORY', code: 'TRUST_BODY', displayName: 'Trust Body', module: 'Client Master', badgeColor: '#6D28D9', active: true, sortOrder: 4 },
-  { id: 'CAT_ASSOC_SOCIETY', group: 'CLIENT CATEGORY', code: 'ASSOCIATION_SOCIETY', displayName: 'Association / Society', module: 'Client Master', badgeColor: '#D97706', active: true, sortOrder: 5 },
-  { id: 'CAT_OTHER', group: 'CLIENT CATEGORY', code: 'OTHER', displayName: 'Other', module: 'Client Master', badgeColor: '#475569', active: true, sortOrder: 6 },
+  { id: 'CAT_OTHER', group: 'CLIENT CATEGORY', code: 'OTHER', displayName: 'Other', module: 'Client Master', badgeColor: '#475569', active: true, sortOrder: 4 },
 
   // SME STATUS
   { id: 'SME_YES', group: 'SME STATUS', code: 'SME', displayName: 'SME', module: 'Client Master', badgeColor: '#047857', active: true, sortOrder: 1 },
