@@ -24,6 +24,10 @@ import { extractFyeMonth, formatDateDDMMYYYY, isIsoDateString } from '../../lib/
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
+import {
+  isCp204InScopeCorporateClient,
+  isExcludedComplianceClientStatus,
+} from '../../lib/jobUtils';
 
 type ReportTab =
   | 'job-status'
@@ -235,6 +239,9 @@ export const BasicReportsView: React.FC = () => {
   const [yaFilter, setYaFilter] = useState('');
   const [submissionFilter, setSubmissionFilter] = useState<
     '' | 'Submitted' | 'Pending' | 'Missing Date'
+  >('');
+  const [clientScopeFilter, setClientScopeFilter] = useState<
+    '' | 'in-scope-corporate' | 'active-compliance' | 'excluded'
   >('');
 
   // PIC Handover Log Filters
@@ -508,6 +515,21 @@ export const BasicReportsView: React.FC = () => {
     if (activeTab === 'client-master') {
       return clients
         .filter((c) => {
+          if (
+            clientScopeFilter === 'in-scope-corporate' &&
+            !isCp204InScopeCorporateClient(c.clientStatus, c.category)
+          )
+            return false;
+          if (
+            clientScopeFilter === 'active-compliance' &&
+            isExcludedComplianceClientStatus(c.clientStatus)
+          )
+            return false;
+          if (
+            clientScopeFilter === 'excluded' &&
+            !isExcludedComplianceClientStatus(c.clientStatus)
+          )
+            return false;
           if (categoryFilter && c.category !== categoryFilter) return false;
           if (fyeFilter && extractFyeMonth(c.fye) !== Number(fyeFilter)) return false;
           if (q) {
@@ -690,6 +712,7 @@ export const BasicReportsView: React.FC = () => {
     allHandoverEvents,
     clientMap,
     categoryFilter,
+    clientScopeFilter,
     fyeFilter,
     yaFilter,
     handoverDateFrom,
@@ -748,9 +771,51 @@ export const BasicReportsView: React.FC = () => {
     };
   }, [activeTab, excel.rows]);
 
+  const clientMasterKpis = useMemo(() => {
+    let inScopeCorporate = 0;
+    let activeReappointCorp = 0;
+    let wipCorp = 0;
+    let excludedTotal = 0;
+    let excludedCorp = 0;
+    let individualOther = 0;
+    let activeIndividualOther = 0;
+
+    for (const c of clients) {
+      const excluded = isExcludedComplianceClientStatus(c.clientStatus);
+      const stLower = (c.clientStatus || '').trim().toLowerCase();
+      if (excluded) {
+        excludedTotal += 1;
+        if (c.category === 'Corporate') excludedCorp += 1;
+      }
+      if (isCp204InScopeCorporateClient(c.clientStatus, c.category)) {
+        inScopeCorporate += 1;
+        if (stLower.includes('wip')) {
+          wipCorp += 1;
+        } else {
+          activeReappointCorp += 1;
+        }
+      }
+      if (c.category !== 'Corporate') {
+        individualOther += 1;
+        if (!excluded) activeIndividualOther += 1;
+      }
+    }
+
+    return {
+      inScopeCorporate,
+      activeReappointCorp,
+      wipCorp,
+      excludedTotal,
+      excludedCorp,
+      individualOther,
+      activeIndividualOther,
+    };
+  }, [clients]);
+
   const hasActiveFilters = Boolean(
     search ||
       categoryFilter ||
+      clientScopeFilter ||
       fyeFilter ||
       jobTypeFilter ||
       yaFilter ||
@@ -766,6 +831,7 @@ export const BasicReportsView: React.FC = () => {
   const resetFilters = () => {
     setSearch('');
     setCategoryFilter('');
+    setClientScopeFilter('');
     setFyeFilter('');
     setJobTypeFilter('');
     setYaFilter('');
@@ -826,6 +892,79 @@ export const BasicReportsView: React.FC = () => {
             <strong>Submission marked complete — date missing</strong>. Use the Submission Status
             filter to isolate them.
           </span>
+        </div>
+      )}
+
+      {/* Client Master Scope Summary Strip (Aligned with Dashboard Scope) */}
+      {activeTab === 'client-master' && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() =>
+              setClientScopeFilter((prev) =>
+                prev === 'in-scope-corporate' ? '' : 'in-scope-corporate'
+              )
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              clientScopeFilter === 'in-scope-corporate'
+                ? 'border-teal-600 ring-1 ring-teal-600/20 bg-teal-50/30'
+                : 'border-slate-200 hover:border-teal-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">
+              In-Scope Corporate (Dashboard)
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-teal-700 mt-0.5">
+              {clientMasterKpis.inScopeCorporate.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              Active, Re-appoint, WIP-Strike Off &amp; Winding Up
+            </div>
+          </button>
+
+          <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
+            <div className="text-[11px] font-medium text-slate-500">
+              Active / Re-appoint vs WIP
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {clientMasterKpis.activeReappointCorp.toLocaleString()}{' '}
+              <span className="text-xs font-normal text-slate-400">/</span>{' '}
+              <span className="text-amber-700">{clientMasterKpis.wipCorp.toLocaleString()}</span>
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              Active &amp; Re-appoint · WIP-Strike Off / Winding Up
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setClientScopeFilter((prev) => (prev === 'excluded' ? '' : 'excluded'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              clientScopeFilter === 'excluded'
+                ? 'border-rose-500 ring-1 ring-rose-500/20 bg-rose-50/30'
+                : 'border-slate-200 hover:border-rose-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">Excluded / Resigned</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-slate-700 mt-0.5">
+              {clientMasterKpis.excludedTotal.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {clientMasterKpis.excludedCorp} Corporate (Resigned / Inactive / Struck Off / Wound Up)
+            </div>
+          </button>
+
+          <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
+            <div className="text-[11px] font-medium text-slate-500">Individual / Other</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-indigo-700 mt-0.5">
+              {clientMasterKpis.individualOther.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {clientMasterKpis.activeIndividualOther} active compliance
+            </div>
+          </div>
         </div>
       )}
 
@@ -958,6 +1097,23 @@ export const BasicReportsView: React.FC = () => {
             </>
           ) : (
             <>
+              {activeTab === 'client-master' && (
+                <select
+                  value={clientScopeFilter}
+                  onChange={(e) =>
+                    setClientScopeFilter(
+                      e.target.value as '' | 'in-scope-corporate' | 'active-compliance' | 'excluded'
+                    )
+                  }
+                  className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+                >
+                  <option value="">All Statuses</option>
+                  <option value="in-scope-corporate">In-Scope Corporate (Dashboard Scope)</option>
+                  <option value="active-compliance">Active Compliance (All Categories)</option>
+                  <option value="excluded">Excluded / Resigned</option>
+                </select>
+              )}
+
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value as '' | ClientCategory)}
@@ -982,46 +1138,50 @@ export const BasicReportsView: React.FC = () => {
                 ))}
               </select>
 
-              <select
-                value={jobTypeFilter}
-                onChange={(e) => setJobTypeFilter(e.target.value)}
-                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-              >
-                <option value="">All Job Types</option>
-                {jobTypeFilterOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              {activeTab !== 'client-master' && (
+                <>
+                  <select
+                    value={jobTypeFilter}
+                    onChange={(e) => setJobTypeFilter(e.target.value)}
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+                  >
+                    <option value="">All Job Types</option>
+                    {jobTypeFilterOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
 
-              <select
-                value={yaFilter}
-                onChange={(e) => setYaFilter(e.target.value)}
-                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-              >
-                <option value="">All YA</option>
-                {distinctYas.map((y) => (
-                  <option key={y} value={y}>
-                    YA {y}
-                  </option>
-                ))}
-              </select>
+                  <select
+                    value={yaFilter}
+                    onChange={(e) => setYaFilter(e.target.value)}
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+                  >
+                    <option value="">All YA</option>
+                    {distinctYas.map((y) => (
+                      <option key={y} value={y}>
+                        YA {y}
+                      </option>
+                    ))}
+                  </select>
 
-              <select
-                value={submissionFilter}
-                onChange={(e) =>
-                  setSubmissionFilter(
-                    e.target.value as '' | 'Submitted' | 'Pending' | 'Missing Date'
-                  )
-                }
-                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-              >
-                <option value="">All Submission Status</option>
-                <option value="Submitted">Submitted (Date Recorded)</option>
-                <option value="Pending">Pending Submission</option>
-                <option value="Missing Date">Missing Date Flag</option>
-              </select>
+                  <select
+                    value={submissionFilter}
+                    onChange={(e) =>
+                      setSubmissionFilter(
+                        e.target.value as '' | 'Submitted' | 'Pending' | 'Missing Date'
+                      )
+                    }
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+                  >
+                    <option value="">All Submission Status</option>
+                    <option value="Submitted">Submitted (Date Recorded)</option>
+                    <option value="Pending">Pending Submission</option>
+                    <option value="Missing Date">Missing Date Flag</option>
+                  </select>
+                </>
+              )}
             </>
           )
         }

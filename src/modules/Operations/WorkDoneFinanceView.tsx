@@ -2,15 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   FileDown,
-  Eye,
-  Edit3,
-  Trash2,
   FolderArchive,
   Check,
   X,
   FileText,
   Receipt,
   Printer,
+  Pencil,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -790,25 +788,40 @@ export const WorkDoneFinanceView: React.FC = () => {
                         case 'clientName':
                           return wrapTd(
                             'py-2 px-3 whitespace-nowrap',
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenClientProfile(rec.clientId, rec.clientName)}
-                                className="text-left font-medium text-slate-900 leading-tight max-w-[240px] truncate block hover:underline hover:text-teal-700 cursor-pointer"
-                                title={`${rec.clientName} — Click to open Client Profile`}
-                              >
-                                {rec.clientName}
-                              </button>
-                              {rec.clientId && (
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="min-w-0">
                                 <button
                                   type="button"
                                   onClick={() => handleOpenClientProfile(rec.clientId, rec.clientName)}
-                                  className="text-[10px] font-mono text-slate-400 hover:underline hover:text-teal-700 cursor-pointer block"
+                                  className="text-left font-medium text-slate-900 leading-tight max-w-[220px] truncate block hover:underline hover:text-teal-700 cursor-pointer"
+                                  title={`${rec.clientName} — Click to open Client Profile`}
                                 >
-                                  {rec.clientId}
+                                  {rec.clientName}
                                 </button>
-                              )}
-                            </>
+                                {rec.clientId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenClientProfile(rec.clientId, rec.clientName)}
+                                    className="text-[10px] font-mono text-slate-400 hover:underline hover:text-teal-700 cursor-pointer block"
+                                  >
+                                    {rec.clientId}
+                                  </button>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingRecord(rec);
+                                  setModalOpen(true);
+                                }}
+                                className="shrink-0 p-1 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors no-print"
+                                title={isReadOnly ? 'View Work Done' : 'Edit Work Done'}
+                                aria-label={isReadOnly ? 'View Work Done' : 'Edit Work Done'}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           );
                         case 'ya':
                           return wrapTd(

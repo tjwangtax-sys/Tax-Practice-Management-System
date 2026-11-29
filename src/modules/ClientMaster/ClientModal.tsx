@@ -24,6 +24,7 @@ import {
   RelatedPersonItem,
   YaMonitoringItem,
   formatCurrencyRM,
+  isSocietyCategory,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -92,6 +93,7 @@ type ClientFormState = Omit<
 
 function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): ClientFormState {
   const defaultFirstYa = String(new Date().getFullYear());
+  const isSoc = isSocietyCategory(defaultCategory);
   return {
     clientId: '',
     clientName: '',
@@ -101,10 +103,10 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     taxPic: '',
     category: defaultCategory,
     clientStatus: 'Active',
-    smeStatus: 'SME',
+    smeStatus: isSoc ? 'N/A' : 'SME',
     taxAgent: '',
     myTaxAppointment: 'Pending',
-    eInvoiceStatus: 'Phase 3 (RM5M–25M)',
+    eInvoiceStatus: isSoc ? 'Not Applicable' : 'Phase 3 (RM5M–25M)',
     sstRegistered: 'No',
     sstNo: '',
     email: '',
@@ -113,6 +115,7 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     dateOfCommencementBusiness: '',
     dateOfEngagement: new Date().toISOString().slice(0, 10),
     dateOfResigned: '',
+    lastAgmDate: '',
     auditor: '',
     account: '',
     eNumber: '',
@@ -120,6 +123,7 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     personNo: '',
     relationship: '',
     engagementStatus: 'LOE Signed',
+    taxPaymentService: 'No',
     businessName: '',
     businessType: '',
     businessSsmNo: '',
@@ -210,6 +214,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         dateOfCommencementBusiness: client.dateOfCommencementBusiness ?? '',
         dateOfEngagement: client.dateOfEngagement ?? '',
         dateOfResigned: client.dateOfResigned ?? '',
+        lastAgmDate: client.lastAgmDate ?? '',
         auditor: client.auditor ?? '',
         account: client.account ?? '',
         eNumber: client.eNumber ?? '',
@@ -217,6 +222,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         personNo: client.personNo ?? '',
         relationship: client.relationship ?? '',
         engagementStatus: client.engagementStatus ?? '',
+        taxPaymentService: client.taxPaymentService === 'Yes' ? 'Yes' : 'No',
         businessName: client.businessName ?? '',
         businessType: client.businessType ?? '',
         businessSsmNo: client.businessSsmNo ?? '',
@@ -445,7 +451,12 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     const row: YaMonitoringItem = {
       id: newId,
       ya: defaultYa,
-      formType: form.category === 'Individual' ? 'Form B' : 'Form C',
+      formType:
+        form.category === 'Individual'
+          ? 'Form B'
+          : isSocietyCategory(form.category)
+          ? 'Form TF'
+          : 'Form C',
       filingDueDate: '',
       submissionDate: '',
       yaStatus: 'Filed',
@@ -499,6 +510,18 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   };
 
   const isResigned = (client?.clientStatus || '').toLowerCase() === 'resigned';
+  const isSociety = isSocietyCategory(form.category);
+
+  const computedRosDueDate = (() => {
+    const raw = (form.lastAgmDate || '').trim();
+    if (!isIsoDateString(raw)) return '';
+    const d = new Date(`${raw}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return '';
+    d.setDate(d.getDate() + 60);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+  })();
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 no-print">
@@ -609,6 +632,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-1.5 flex items-center gap-1 overflow-x-auto">
                   {DETAILS_SUB_TABS.map((sub) => {
                     const isActive = detailsSubTab === sub.id;
+                    const subLabel =
+                      sub.id === 'corporate-dates' && isSociety
+                        ? '2. Society Dates & Operational'
+                        : sub.shortLabel;
                     return (
                       <button
                         key={sub.id}
@@ -620,7 +647,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             : 'text-slate-600 hover:text-slate-900 hover:bg-white'
                         }`}
                       >
-                        {sub.shortLabel}
+                        {subLabel}
                       </button>
                     );
                   })}
@@ -634,7 +661,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         Basic Info &amp; Core Registration
                       </h3>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Primary client identity, SSM registration numbers, LHDN TIN/E-number, and active status.
+                        {isSociety
+                          ? 'Primary society / association / trust body identity, ROS registration number, LHDN TIN/E-number, and active status.'
+                          : 'Primary client identity, SSM registration numbers, LHDN TIN/E-number, and active status.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -661,6 +690,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         >
                           <option value="Corporate">Corporate</option>
                           <option value="Individual">Individual</option>
+                          <option value="Society">Society</option>
+                          <option value="Trust Body">Trust Body</option>
+                          <option value="Association / Society">Association / Society</option>
                           <option value="Other">Other</option>
                         </select>
                       </div>
@@ -710,14 +742,16 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className={labelCls}>Company / SSM No.</label>
+                        <label className={labelCls}>
+                          {isSociety ? 'ROS / Registration No.' : 'Company / SSM No.'}
+                        </label>
                         <input
                           type="text"
                           maxLength={60}
                           disabled={isReadOnly}
                           value={form.companyNo}
                           onChange={(e) => setField('companyNo', e.target.value)}
-                          placeholder="e.g. 201901024512"
+                          placeholder={isSociety ? 'e.g. PPM-001-10-12032018' : 'e.g. 201901024512'}
                           className={`${inputCls} font-mono`}
                         />
                       </div>
@@ -786,20 +820,26 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                   </section>
                 )}
 
-                {/* Sub-Tab 2: Corporate Dates & Operational */}
+                {/* Sub-Tab 2: Corporate / Society Dates & Operational */}
                 {detailsSubTab === 'corporate-dates' && (
                   <section className="space-y-3">
                     <div className="pb-2 border-b border-slate-200">
                       <h3 className="text-xs font-semibold text-slate-900">
-                        Corporate Dates &amp; Operational Parties
+                        {isSociety
+                          ? 'Society Dates & Operational Parties'
+                          : 'Corporate Dates & Operational Parties'}
                       </h3>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Key incorporation and engagement milestones along with external auditor, accountant, and company secretary.
+                        {isSociety
+                          ? 'Key registration, AGM, and engagement milestones for ROS annual return and LHDN compliance.'
+                          : 'Key incorporation and engagement milestones along with external auditor, accountant, and company secretary.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                       <div>
-                        <label className={labelCls}>Incorporation Date</label>
+                        <label className={labelCls}>
+                          {isSociety ? 'Registration Date' : 'Incorporation Date'}
+                        </label>
                         <input
                           type="date"
                           disabled={isReadOnly}
@@ -808,16 +848,37 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           className={`${inputCls} font-mono`}
                         />
                       </div>
-                      <div>
-                        <label className={labelCls}>Commencement Date</label>
-                        <input
-                          type="date"
-                          disabled={isReadOnly}
-                          value={form.dateOfCommencementBusiness}
-                          onChange={(e) => setField('dateOfCommencementBusiness', e.target.value)}
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
+                      {isSociety ? (
+                        <div>
+                          <label className={labelCls}>Last AGM Date</label>
+                          <input
+                            type="date"
+                            disabled={isReadOnly}
+                            value={form.lastAgmDate ?? ''}
+                            onChange={(e) => setField('lastAgmDate', e.target.value)}
+                            className={`${inputCls} font-mono`}
+                          />
+                          <p className="mt-1 text-[10px] text-teal-700 leading-snug">
+                            ROS annual return due within 60 days after AGM
+                            {computedRosDueDate && (
+                              <span className="ml-1 font-mono font-semibold text-teal-900">
+                                (Est. Due: {formatDateDDMMYYYY(computedRosDueDate)})
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      ) : (
+                        <div>
+                          <label className={labelCls}>Commencement Date</label>
+                          <input
+                            type="date"
+                            disabled={isReadOnly}
+                            value={form.dateOfCommencementBusiness}
+                            onChange={(e) => setField('dateOfCommencementBusiness', e.target.value)}
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+                      )}
                       <div>
                         <label className={labelCls}>Date of Engagement</label>
                         <input
@@ -850,30 +911,35 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           className={inputCls}
                         />
                       </div>
-                      <div className="sm:col-span-2">
-                        <label className={labelCls}>Auditor</label>
-                        <input
-                          type="text"
-                          maxLength={120}
-                          disabled={isReadOnly}
-                          value={form.auditor}
-                          onChange={(e) => setField('auditor', e.target.value)}
-                          placeholder="External Audit Firm"
-                          className={inputCls}
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className={labelCls}>Company Secretary</label>
-                        <input
-                          type="text"
-                          maxLength={120}
-                          disabled={isReadOnly}
-                          value={form.companySecretary}
-                          onChange={(e) => setField('companySecretary', e.target.value)}
-                          placeholder="Company Secretary Name / Firm"
-                          className={inputCls}
-                        />
-                      </div>
+                      {!isSociety && (
+                        <>
+                          <div className="sm:col-span-2">
+                            <label className={labelCls}>Auditor</label>
+                            <input
+                              type="text"
+                              maxLength={120}
+                              disabled={isReadOnly}
+                              value={form.auditor}
+                              onChange={(e) => setField('auditor', e.target.value)}
+                              placeholder="External Audit Firm"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className={labelCls}>Company Secretary</label>
+                            <input
+                              type="text"
+                              maxLength={120}
+                              disabled={isReadOnly}
+                              value={form.companySecretary}
+                              onChange={(e) => setField('companySecretary', e.target.value)}
+                              placeholder="Company Secretary Name / Firm"
+                              className={inputCls}
+                            />
+                          </div>
+                        </>
+                      )}
+                      {!isSociety && (
                       <div className="sm:col-span-2 lg:col-span-4 pt-1">
                         <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
@@ -969,6 +1035,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           </div>
                         </div>
                       </div>
+                      )}
                     </div>
                   </section>
                 )}
@@ -981,7 +1048,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         Tax &amp; Engagement Setup
                       </h3>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Financial year end, 1st &amp; 2nd basis period YA tracking, assigned Tax PIC, and SME profile.
+                        {isSociety
+                          ? 'Financial year end, 1st & 2nd basis period YA tracking, assigned Tax PIC, and engagement setup.'
+                          : 'Financial year end, 1st & 2nd basis period YA tracking, assigned Tax PIC, and SME profile.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -1087,22 +1156,24 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           className={inputCls}
                         />
                       </div>
-                      <div>
-                        <label className={labelCls}>SME Status</label>
-                        <select
-                          disabled={isReadOnly}
-                          value={form.smeStatus}
-                          onChange={(e) => setField('smeStatus', e.target.value)}
-                          className={inputCls}
-                        >
-                          <option value="">Select SME Status</option>
-                          {smeOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      {!isSociety && (
+                        <div>
+                          <label className={labelCls}>SME Status</label>
+                          <select
+                            disabled={isReadOnly}
+                            value={form.smeStatus}
+                            onChange={(e) => setField('smeStatus', e.target.value)}
+                            className={inputCls}
+                          >
+                            <option value="">Select SME Status</option>
+                            {smeOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                       <div>
                         <label className={labelCls}>Engagement Status</label>
                         <select
@@ -1117,6 +1188,20 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                               {opt.label}
                             </option>
                           ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>Tax Payment Service</label>
+                        <select
+                          disabled={isReadOnly}
+                          value={form.taxPaymentService === 'Yes' ? 'Yes' : 'No'}
+                          onChange={(e) =>
+                            setField('taxPaymentService', e.target.value === 'Yes' ? 'Yes' : 'No')
+                          }
+                          className={inputCls}
+                        >
+                          <option value="No">No — Client Self-Pays</option>
+                          <option value="Yes">Yes — Firm Handles Payment</option>
                         </select>
                       </div>
                       <div className="sm:col-span-2 lg:col-span-4">

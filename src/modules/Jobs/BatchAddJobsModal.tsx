@@ -7,6 +7,7 @@ import {
   INDIVIDUAL_BATCH_JOB_TYPES,
   JobModule,
   JobType,
+  isSocietyCategory,
 } from '../../types/tpms';
 import {
   applyMalaysianJobRules,
@@ -72,7 +73,9 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
 
   const targetModule: JobModule = useMemo(() => {
     if (isIndividualMode) {
-      if (['Form B', 'Form BE', 'Form M'].includes(jobType)) return 'Individual';
+      if (['Form B', 'Form BE', 'Form M', 'Form TP', 'Form TF'].includes(jobType)) {
+        return 'Individual';
+      }
       return defaultModule === 'Ad Hoc' ? 'Ad Hoc' : 'Individual';
     }
     if (defaultModule && defaultModule !== 'Corporate' && defaultModule !== 'Form E') {
@@ -103,8 +106,10 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
     return clients.filter((c) => {
-      if (isIndividualMode && c.category !== 'Individual') return false;
-      if (!isIndividualMode && defaultModule === 'Corporate' && c.category === 'Individual') {
+      if (isIndividualMode && c.category !== 'Individual' && !isSocietyCategory(c.category)) {
+        return false;
+      }
+      if (!isIndividualMode && defaultModule === 'Corporate' && c.category !== 'Corporate') {
         return false;
       }
       if (onlyActiveClients && c.clientStatus.toLowerCase() !== 'active') return false;

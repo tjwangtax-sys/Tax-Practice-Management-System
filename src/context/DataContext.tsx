@@ -160,6 +160,7 @@ interface DataContextValue {
   // Tax Payment Monitor CRUD
   saveTaxPayment: (record: TaxPaymentSavePayload, existingId?: string) => Promise<string>;
   deleteTaxPayment: (id: string) => Promise<void>;
+  batchDeleteTaxPayments: (ids: string[], auditSummary?: string) => Promise<number>;
   // Correspondence CRUD
   saveCorrespondence: (record: CorrespondenceSavePayload, existingId?: string) => Promise<string>;
   deleteCorrespondence: (id: string) => Promise<void>;
@@ -266,6 +267,7 @@ function hydrateClientRecord(id: string, raw: Partial<ClientRecord>): ClientReco
     dateOfCommencementBusiness: raw.dateOfCommencementBusiness ?? '',
     dateOfEngagement: raw.dateOfEngagement ?? '',
     dateOfResigned: raw.dateOfResigned ?? '',
+    lastAgmDate: raw.lastAgmDate ?? '',
     auditor: raw.auditor ?? '',
     account: raw.account ?? '',
     eNumber: raw.eNumber ?? '',
@@ -273,6 +275,7 @@ function hydrateClientRecord(id: string, raw: Partial<ClientRecord>): ClientReco
     personNo: raw.personNo ?? '',
     relationship: raw.relationship ?? '',
     engagementStatus: raw.engagementStatus ?? '',
+    taxPaymentService: raw.taxPaymentService === 'Yes' ? 'Yes' : 'No',
     businessName: raw.businessName ?? '',
     businessType: raw.businessType ?? '',
     businessSsmNo: raw.businessSsmNo ?? '',
@@ -385,6 +388,7 @@ function buildSanitizedJobDocument(
     underEstimatePenalty: safeNum(computed.underEstimatePenalty),
     finalTaxPayable: safeNum(computed.finalTaxPayable),
     finalTaxPayableDate: clampStr(computed.finalTaxPayableDate, 20),
+    trackTaxPayment: Boolean(computed.trackTaxPayment),
     // Form E sub-statuses
     formEStatus: clampStr(computed.formEStatus, 60),
     cp8dStatus: clampStr(computed.cp8dStatus, 60),
@@ -392,12 +396,15 @@ function buildSanitizedJobDocument(
     // Embedded arrays
     complianceChecklist: (computed.complianceChecklist || []).slice(0, 20),
     documentFollowups: (computed.documentFollowups || []).slice(0, 50),
+    documentsProvided: (computed.documentsProvided || []).slice(0, 60),
     // Finance & Remarks
     feeAmount: safeNum(computed.feeAmount),
     billedAmount: safeNum(computed.billedAmount),
     billingStatus: clampStr(computed.billingStatus || 'Unbilled WIP', 40),
     hoursSpent: safeNum(computed.hoursSpent),
     remarks: clampStr(computed.remarks, 2000),
+    serviceDescription: clampStr(computed.serviceDescription, 240),
+    actionNotes: clampStr(computed.actionNotes, 2000),
     // Specialized module fields
     formType: clampStr(computed.formType || computed.jobType || '', 40),
     submissionDate: clampStr(computed.submissionDate, 20),
@@ -876,6 +883,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               paymentReference: raw.paymentReference ?? '',
               verificationStatus: raw.verificationStatus ?? 'Not Verified',
               followUpStatus: raw.followUpStatus ?? 'Pending',
+              pic: raw.pic ?? '',
               remarks: raw.remarks ?? '',
               createdBy: raw.createdBy ?? '',
               updatedBy: raw.updatedBy,
@@ -1501,6 +1509,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dateOfCommencementBusiness: clampStr(client.dateOfCommencementBusiness, 20),
         dateOfEngagement: clampStr(client.dateOfEngagement, 20),
         dateOfResigned: clampStr(client.dateOfResigned, 20),
+        lastAgmDate: clampStr(client.lastAgmDate, 20),
         auditor: clampStr(client.auditor, 120),
         account: clampStr(client.account, 120),
         eNumber: clampStr(client.eNumber, 60),
@@ -1508,6 +1517,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         personNo: clampStr(client.personNo, 60),
         relationship: clampStr(client.relationship, 80),
         engagementStatus: clampStr(client.engagementStatus, 60),
+        taxPaymentService: client.taxPaymentService === 'Yes' ? 'Yes' : 'No',
         businessName: clampStr(client.businessName, 200),
         businessType: clampStr(client.businessType, 80),
         businessSsmNo: clampStr(client.businessSsmNo, 60),
@@ -2477,6 +2487,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         paymentReference,
         verificationStatus: record.verificationStatus || 'Not Verified',
         followUpStatus: record.followUpStatus || 'Pending',
+        pic: clampStr(record.pic, 120),
         remarks: clampStr(record.remarks, 2000),
         updatedBy: actorEmail,
         updatedAt: serverTimestamp(),
@@ -2527,6 +2538,48 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `taxPayments/${id}`);
+      }
+    },
+    [taxPayments, writeAuditLog]
+  );
+
+  const batchDeleteTaxPayments = useCallback(
+    async (ids: string[], auditSummary?: string): Promise<number> => {
+      const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+      if (uniqueIds.length === 0) return 0;
+
+      const byId = new Map(taxPayments.map((p) => [p.id, p]));
+      const sampleIds = uniqueIds
+        .slice(0, 5)
+        .map((id) => byId.get(id)?.paymentId || id)
+        .join(', ');
+
+      try {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+          const slice = uniqueIds.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const docId of slice) {
+            batch.delete(doc(db, 'taxPayments', docId));
+          }
+          await batch.commit();
+        }
+        void writeAuditLog({
+          module: 'Tax Payment Monitor',
+          action: 'Bulk Deleted',
+          recordId:
+            uniqueIds.length === 1
+              ? byId.get(uniqueIds[0])?.paymentId || uniqueIds[0]
+              : `BULK (${uniqueIds.length})`,
+          details:
+            auditSummary ||
+            `Bulk deleted ${uniqueIds.length} tax payment record(s) (${sampleIds}${
+              uniqueIds.length > 5 ? `, +${uniqueIds.length - 5} more` : ''
+            })`,
+        });
+        return uniqueIds.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, 'taxPayments/batch');
       }
     },
     [taxPayments, writeAuditLog]
@@ -3263,6 +3316,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteCp204,
         saveTaxPayment,
         deleteTaxPayment,
+        batchDeleteTaxPayments,
         saveCorrespondence,
         deleteCorrespondence,
         saveWorkDone,

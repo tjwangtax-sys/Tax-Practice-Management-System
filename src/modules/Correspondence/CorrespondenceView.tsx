@@ -1,14 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
-  Edit3,
-  Trash2,
   Check,
   X,
   Save,
   AlertCircle,
   ExternalLink,
   RefreshCw,
+  Pencil,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -41,6 +40,14 @@ import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 
 type DueDateFilter = '' | 'overdue' | 'due7' | 'due14';
+type QuickFilter = 'all' | 'open' | 'due7' | 'overdue' | 'closed';
+
+function daysBetweenIso(fromIso: string, toIso: string): number {
+  const a = Date.parse(`${fromIso}T00:00:00Z`);
+  const b = Date.parse(`${toIso}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86_400_000);
+}
 
 const CORRESPONDENCE_COLUMNS: ColumnDef[] = [
   { key: 'correspondenceId', label: 'ID', defaultVisible: true },
@@ -594,6 +601,7 @@ export const CorrespondenceView: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [dueDateFilter, setDueDateFilter] = useState<DueDateFilter>('');
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
 
   const {
     visibleColumns,
@@ -625,11 +633,18 @@ export const CorrespondenceView: React.FC = () => {
   const in14DaysStr = useMemo(() => addCalendarDays(todayStr, 14), [todayStr]);
 
   const kpis = useMemo(() => {
+    let open = 0;
+    let closed = 0;
     let overdue = 0;
     let due7 = 0;
     let due14 = 0;
     for (const r of correspondenceRecords) {
-      if (CLOSED_STATUSES.has(r.actionStatus) || !r.dueDate) continue;
+      if (CLOSED_STATUSES.has(r.actionStatus)) {
+        closed += 1;
+        continue;
+      }
+      open += 1;
+      if (!r.dueDate) continue;
       if (r.dueDate < todayStr) overdue += 1;
       else {
         if (r.dueDate <= in7DaysStr) due7 += 1;
@@ -638,6 +653,8 @@ export const CorrespondenceView: React.FC = () => {
     }
     return {
       total: correspondenceRecords.length,
+      open,
+      closed,
       overdue,
       due7,
       due14,
@@ -647,10 +664,21 @@ export const CorrespondenceView: React.FC = () => {
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     return correspondenceRecords.filter((r) => {
+      const isClosed = CLOSED_STATUSES.has(r.actionStatus);
+      if (quickFilter === 'open' && isClosed) return false;
+      if (quickFilter === 'closed' && !isClosed) return false;
+      if (quickFilter === 'overdue' && (isClosed || !r.dueDate || !(r.dueDate < todayStr)))
+        return false;
+      if (
+        quickFilter === 'due7' &&
+        (isClosed || !r.dueDate || !(r.dueDate >= todayStr && r.dueDate <= in7DaysStr))
+      )
+        return false;
+
       if (statusFilter && r.actionStatus !== statusFilter) return false;
       if (categoryFilter && r.category !== categoryFilter) return false;
       if (dueDateFilter) {
-        if (CLOSED_STATUSES.has(r.actionStatus) || !r.dueDate) return false;
+        if (isClosed || !r.dueDate) return false;
         if (dueDateFilter === 'overdue' && !(r.dueDate < todayStr)) return false;
         if (dueDateFilter === 'due7' && !(r.dueDate >= todayStr && r.dueDate <= in7DaysStr))
           return false;
@@ -665,6 +693,7 @@ export const CorrespondenceView: React.FC = () => {
     });
   }, [
     correspondenceRecords,
+    quickFilter,
     statusFilter,
     categoryFilter,
     dueDateFilter,
@@ -709,6 +738,7 @@ export const CorrespondenceView: React.FC = () => {
 
   const hasActiveFilters = Boolean(
     search.trim() ||
+      quickFilter !== 'all' ||
       statusFilter ||
       categoryFilter ||
       dueDateFilter ||
@@ -717,6 +747,7 @@ export const CorrespondenceView: React.FC = () => {
 
   const handleResetFilters = () => {
     setSearch('');
+    setQuickFilter('all');
     setStatusFilter('');
     setCategoryFilter('');
     setDueDateFilter('');
@@ -891,6 +922,42 @@ export const CorrespondenceView: React.FC = () => {
         </button>
       </div>
 
+      {/* Quick Filter Bar */}
+      <div className="flex flex-wrap items-center gap-1.5 no-print">
+        {(
+          [
+            { id: 'all', label: 'All', count: kpis.total, activeCls: 'bg-slate-900 text-white border-slate-900' },
+            { id: 'open', label: 'Open / Pending Reply', count: kpis.open, activeCls: 'bg-teal-700 text-white border-teal-700' },
+            { id: 'due7', label: 'Due ≤ 7 Days', count: kpis.due7, activeCls: 'bg-amber-600 text-white border-amber-600' },
+            { id: 'overdue', label: 'Overdue', count: kpis.overdue, activeCls: 'bg-rose-600 text-white border-rose-600' },
+            { id: 'closed', label: 'Closed', count: kpis.closed, activeCls: 'bg-emerald-700 text-white border-emerald-700' },
+          ] as Array<{ id: QuickFilter; label: string; count: number; activeCls: string }>
+        ).map((tab) => {
+          const isActive = quickFilter === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setQuickFilter(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors ${
+                isActive
+                  ? tab.activeCls
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
+                  isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Toolbar */}
       <RegisterToolbar
         searchValue={search}
@@ -1053,23 +1120,38 @@ export const CorrespondenceView: React.FC = () => {
                           case 'clientName':
                             return wrapTd(
                               'px-3 py-2',
-                              <>
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenClientProfile(r.clientId, r.clientName)}
+                                    className="text-left font-medium text-slate-900 leading-snug hover:underline hover:text-teal-700 cursor-pointer block"
+                                    title={`${r.clientName} — Click to open Client Profile`}
+                                  >
+                                    {r.clientName}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenClientProfile(r.clientId, r.clientName)}
+                                    className="text-[11px] font-mono text-slate-400 hover:underline hover:text-teal-700 cursor-pointer block"
+                                  >
+                                    {r.clientId}
+                                  </button>
+                                </div>
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenClientProfile(r.clientId, r.clientName)}
-                                  className="text-left font-medium text-slate-900 leading-snug hover:underline hover:text-teal-700 cursor-pointer block"
-                                  title={`${r.clientName} — Click to open Client Profile`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingRecord(r);
+                                    setModalOpen(true);
+                                  }}
+                                  className="shrink-0 p-1 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors no-print"
+                                  title={isReadOnly ? 'View Correspondence' : 'Edit Correspondence'}
+                                  aria-label={isReadOnly ? 'View Correspondence' : 'Edit Correspondence'}
                                 >
-                                  {r.clientName}
+                                  <Pencil className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenClientProfile(r.clientId, r.clientName)}
-                                  className="text-[11px] font-mono text-slate-400 hover:underline hover:text-teal-700 cursor-pointer block"
-                                >
-                                  {r.clientId}
-                                </button>
-                              </>
+                              </div>
                             );
                           case 'ya':
                             return wrapTd(
@@ -1140,25 +1222,33 @@ export const CorrespondenceView: React.FC = () => {
                                 )}
                               </>
                             );
-                          case 'dueDate':
+                          case 'dueDate': {
+                            const overdueDays =
+                              isOverdue && r.dueDate ? daysBetweenIso(r.dueDate, todayStr) : 0;
+                            const daysLeft =
+                              isDueSoon && r.dueDate ? daysBetweenIso(todayStr, r.dueDate) : null;
                             return wrapTd(
                               'px-3 py-2 whitespace-nowrap',
                               <>
                                 <div className="font-mono text-slate-800">
                                   {formatDateDDMMYYYY(r.dueDate)}
                                 </div>
-                                {isOverdue && (
+                                {!isOpen ? (
+                                  <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                                    Closed / Replied
+                                  </span>
+                                ) : isOverdue ? (
                                   <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
-                                    Overdue
+                                    Overdue by {overdueDays}d
                                   </span>
-                                )}
-                                {!isOverdue && isDueSoon && (
+                                ) : isDueSoon && daysLeft !== null ? (
                                   <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
-                                    Due &le; 7d
+                                    {daysLeft === 0 ? 'Due Today' : `Due in ${daysLeft}d`}
                                   </span>
-                                )}
+                                ) : null}
                               </>
                             );
+                          }
                           case 'pic':
                             return wrapTd(
                               'px-3 py-2 text-slate-700 whitespace-nowrap',

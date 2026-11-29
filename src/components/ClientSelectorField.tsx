@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { ClientRecord } from '../types/tpms';
+import { ClientRecord, isSocietyCategory } from '../types/tpms';
 import { extractFyeMonth } from '../lib/deadlineUtils';
 
 export interface ClientSelectorFieldProps {
@@ -37,7 +37,7 @@ export const ClientSelectorField: React.FC<ClientSelectorFieldProps> = ({
     const q = query.trim().toLowerCase();
     const matched = q
       ? scopedClients.filter((c) => {
-          const hay = [c.clientId, c.clientName, c.companyNo, c.tin]
+          const hay = [c.clientId, c.clientName, c.companyNo, c.tin, c.category]
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
@@ -93,9 +93,11 @@ export const ClientSelectorField: React.FC<ClientSelectorFieldProps> = ({
         {narrowedClients.map((c) => {
           const fyeNum = extractFyeMonth(c.fye);
           const fyeTag = fyeNum ? ` (FYE ${String(fyeNum).padStart(2, '0')})` : '';
+          const catTag = isSocietyCategory(c.category) ? ` [${c.category}]` : '';
           return (
             <option key={c.id} value={c.clientId}>
               {c.clientId} — {c.clientName}
+              {catTag}
               {fyeTag}
             </option>
           );

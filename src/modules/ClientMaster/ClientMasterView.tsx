@@ -7,6 +7,7 @@ import {
   ColumnDef,
   FYE_MONTHS,
   NavigationFilterPreset,
+  isSocietyCategory,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -22,6 +23,7 @@ import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
   matchesClientStatusFilterValue,
 } from '../../lib/jobUtils';
+import { showToast } from '../../lib/toast';
 import { ClientModal } from './ClientModal';
 import { BatchReassignPicModal } from './BatchReassignPicModal';
 
@@ -34,6 +36,7 @@ const CLIENT_COLUMNS: ColumnDef[] = [
   { key: 'firstYA', label: '1st YA', defaultVisible: true },
   { key: 'taxPic', label: 'TAX PIC', defaultVisible: true },
   { key: 'clientStatus', label: 'Client Status', defaultVisible: true },
+  { key: 'taxPaymentService', label: 'Tax Payment Service', defaultVisible: true, optional: true },
   { key: 'taxAgent', label: 'Tax Agent', defaultVisible: false, optional: true },
   { key: 'companyNo', label: 'Company No.', defaultVisible: true, optional: true },
   { key: 'tin', label: 'TIN', defaultVisible: true, optional: true },
@@ -51,6 +54,7 @@ const CLIENT_COLUMNS: ColumnDef[] = [
     defaultVisible: false,
     optional: true,
   },
+  { key: 'lastAgmDate', label: 'Last AGM Date', defaultVisible: false, optional: true },
   { key: 'companySecretary', label: 'Company Secretary', defaultVisible: false, optional: true },
   { key: 'principalActivity', label: 'Principal Activity', defaultVisible: false, optional: true },
   { key: 'msicCode', label: 'MSIC Code', defaultVisible: false, optional: true },
@@ -66,6 +70,7 @@ const CLIENT_COL_WIDTHS: Record<string, string> = {
   firstYA: 'min-w-[85px]',
   taxPic: 'min-w-[130px]',
   clientStatus: 'min-w-[130px]',
+  taxPaymentService: 'min-w-[150px]',
   taxAgent: 'min-w-[160px]',
   companyNo: 'min-w-[165px]',
   tin: 'min-w-[145px]',
@@ -73,6 +78,7 @@ const CLIENT_COL_WIDTHS: Record<string, string> = {
   myTaxAppointment: 'min-w-[160px]',
   dateOfIncorporation: 'min-w-[145px]',
   dateOfCommencementBusiness: 'min-w-[160px]',
+  lastAgmDate: 'min-w-[130px]',
   companySecretary: 'min-w-[175px]',
   principalActivity: 'min-w-[240px]',
   msicCode: 'min-w-[145px]',
@@ -88,6 +94,7 @@ const CLIENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   firstYA: 85,
   taxPic: 130,
   clientStatus: 130,
+  taxPaymentService: 150,
   taxAgent: 160,
   companyNo: 165,
   tin: 145,
@@ -95,6 +102,7 @@ const CLIENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   myTaxAppointment: 160,
   dateOfIncorporation: 145,
   dateOfCommencementBusiness: 160,
+  lastAgmDate: 130,
   companySecretary: 175,
   principalActivity: 240,
   msicCode: 145,
@@ -113,7 +121,7 @@ function getClientMsicCodes(c: ClientRecord): string[] {
     .filter(Boolean);
 }
 
-type ClientTab = 'Corporate' | 'Individual' | 'All';
+type ClientTab = 'Corporate' | 'Individual' | 'Society' | 'All';
 
 interface ClientMasterViewProps {
   initialFilter?: NavigationFilterPreset | null;
@@ -121,8 +129,15 @@ interface ClientMasterViewProps {
 
 export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilter }) => {
   const { isAdmin, isManagerOrAdmin, isReadOnly } = useAuth();
-  const { clients, loading, getSettingsByGroup, inactivateClient, reactivateClient, deleteClient } =
-    useData();
+  const {
+    clients,
+    loading,
+    getSettingsByGroup,
+    saveClient,
+    inactivateClient,
+    reactivateClient,
+    deleteClient,
+  } = useData();
 
   const [activeTab, setActiveTab] = useState<ClientTab>('Corporate');
   const [search, setSearch] = useState('');
@@ -130,6 +145,8 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   const [categoryFilter, setCategoryFilter] = useState('');
   const [fyeFilter, setFyeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [taxPaymentServiceFilter, setTaxPaymentServiceFilter] = useState('');
+  const [togglingPaymentId, setTogglingPaymentId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!initialFilter) return;
@@ -201,11 +218,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   const tabCounts = useMemo(() => {
     let corp = 0;
     let indiv = 0;
+    let society = 0;
     for (const c of clients) {
       if (c.category === 'Corporate') corp += 1;
-      if (c.category === 'Individual') indiv += 1;
+      else if (c.category === 'Individual') indiv += 1;
+      else if (isSocietyCategory(c.category)) society += 1;
     }
-    return { Corporate: corp, Individual: indiv, All: clients.length };
+    return { Corporate: corp, Individual: indiv, Society: society, All: clients.length };
   }, [clients]);
 
   const filteredClients = useMemo(() => {
@@ -213,11 +232,22 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     return clients.filter((c) => {
       if (activeTab === 'Corporate' && c.category !== 'Corporate') return false;
       if (activeTab === 'Individual' && c.category !== 'Individual') return false;
+      if (activeTab === 'Society' && !isSocietyCategory(c.category)) return false;
       if (groupFilter && c.groupId !== groupFilter) return false;
-      if (categoryFilter && c.category !== categoryFilter) return false;
+      if (categoryFilter) {
+        if (categoryFilter === 'Society') {
+          if (!isSocietyCategory(c.category)) return false;
+        } else if (c.category !== categoryFilter) {
+          return false;
+        }
+      }
       if (fyeFilter && extractFyeMonth(c.fye) !== extractFyeMonth(fyeFilter)) return false;
       if (statusFilter && !matchesClientStatusFilterValue(c.clientStatus, statusFilter)) {
         return false;
+      }
+      if (taxPaymentServiceFilter) {
+        const currentFlag = c.taxPaymentService === 'Yes' ? 'Yes' : 'No';
+        if (currentFlag !== taxPaymentServiceFilter) return false;
       }
 
       if (q) {
@@ -237,7 +267,16 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       }
       return true;
     });
-  }, [clients, activeTab, search, groupFilter, categoryFilter, fyeFilter, statusFilter]);
+  }, [
+    clients,
+    activeTab,
+    search,
+    groupFilter,
+    categoryFilter,
+    fyeFilter,
+    statusFilter,
+    taxPaymentServiceFilter,
+  ]);
 
   const clientValueGetters = useMemo(
     () => ({
@@ -249,6 +288,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       firstYA: (c: ClientRecord) => c.firstYA || c.firstYa || '',
       taxPic: (c: ClientRecord) => c.taxPic,
       clientStatus: (c: ClientRecord) => c.clientStatus,
+      taxPaymentService: (c: ClientRecord) => (c.taxPaymentService === 'Yes' ? 'Yes' : 'No'),
       taxAgent: (c: ClientRecord) => c.taxAgent,
       companyNo: (c: ClientRecord) => c.companyNo,
       tin: (c: ClientRecord) => c.tin,
@@ -256,6 +296,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       myTaxAppointment: (c: ClientRecord) => c.myTaxAppointment,
       dateOfIncorporation: (c: ClientRecord) => c.dateOfIncorporation,
       dateOfCommencementBusiness: (c: ClientRecord) => c.dateOfCommencementBusiness,
+      lastAgmDate: (c: ClientRecord) => c.lastAgmDate || '',
       companySecretary: (c: ClientRecord) => c.companySecretary,
       principalActivity: (c: ClientRecord) => getClientActivities(c).join(' | '),
       msicCode: (c: ClientRecord) => getClientMsicCodes(c).join(', '),
@@ -273,6 +314,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       categoryFilter ||
       fyeFilter ||
       statusFilter ||
+      taxPaymentServiceFilter ||
       excel.hasActiveColumnFilters
   );
 
@@ -282,6 +324,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     setCategoryFilter('');
     setFyeFilter('');
     setStatusFilter('');
+    setTaxPaymentServiceFilter('');
     excel.resetColumnFilters();
   };
 
@@ -297,6 +340,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       firstYA: c.firstYA || c.firstYa || '',
       taxPic: c.taxPic,
       clientStatus: c.clientStatus,
+      taxPaymentService: c.taxPaymentService === 'Yes' ? 'Yes' : 'No',
       taxAgent: c.taxAgent,
       companyNo: c.companyNo,
       tin: c.tin,
@@ -304,11 +348,37 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       myTaxAppointment: c.myTaxAppointment,
       dateOfIncorporation: c.dateOfIncorporation,
       dateOfCommencementBusiness: c.dateOfCommencementBusiness,
+      lastAgmDate: c.lastAgmDate || '',
       companySecretary: c.companySecretary,
       principalActivity: getClientActivities(c).join(' | '),
       msicCode: getClientMsicCodes(c).join(', '),
       specialRemarks: c.specialRemarks,
     }));
+
+  const handleToggleTaxPaymentService = async (c: ClientRecord) => {
+    if (isReadOnly || togglingPaymentId) return;
+    const nextValue: 'Yes' | 'No' = c.taxPaymentService === 'Yes' ? 'No' : 'Yes';
+    setTogglingPaymentId(c.id);
+    try {
+      const { id, createdBy: _cb, updatedBy: _ub, createdAt: _ca, updatedAt: _ua, ...rest } = c;
+      await saveClient({ ...rest, taxPaymentService: nextValue }, id);
+      showToast(
+        `${c.clientName}: Tax Payment Service set to ${
+          nextValue === 'Yes' ? 'Yes (Firm Handles)' : 'No (Self-Pays)'
+        }.`,
+        'success',
+        2600
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to update Tax Payment Service.',
+        'error',
+        3500
+      );
+    } finally {
+      setTogglingPaymentId(null);
+    }
+  };
 
   const handleConfirmInactivate = async () => {
     if (!inactivatingClient) return;
@@ -344,7 +414,11 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   };
 
   const defaultModalCategory: ClientCategory =
-    activeTab === 'Individual' ? 'Individual' : 'Corporate';
+    activeTab === 'Individual'
+      ? 'Individual'
+      : activeTab === 'Society'
+      ? 'Society'
+      : 'Corporate';
 
   return (
     <div className="space-y-4">
@@ -353,16 +427,17 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
         <div>
           <h2 className="font-display font-bold text-lg text-slate-900">Client Master</h2>
           <p className="text-xs text-slate-500">
-            Central Malaysian corporate, individual, and group tax client register
+            Central Malaysian corporate, individual, society, and group tax client register
           </p>
         </div>
 
-        {/* Category Tabs: Corporate, Individual, All Clients */}
+        {/* Category Tabs: Corporate, Individual, Society, All Clients */}
         <div className="inline-flex p-1 bg-slate-200/70 rounded-lg no-print">
           {(
             [
               { id: 'Corporate', label: 'Corporate', count: tabCounts.Corporate },
               { id: 'Individual', label: 'Individual', count: tabCounts.Individual },
+              { id: 'Society', label: 'Society', count: tabCounts.Society },
               { id: 'All', label: 'All Clients', count: tabCounts.All },
             ] as const
           ).map((t) => (
@@ -387,7 +462,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       <RegisterToolbar
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search Client ID, Name, Company No., TIN, E Number..."
+        searchPlaceholder="Search Client ID, Name, Company/ROS No., TIN, E Number..."
         hasActiveFilters={hasActiveFilters}
         onResetFilters={handleResetFilters}
         columns={orderedColumns}
@@ -443,12 +518,26 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
 
             <select
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                setCategoryFilter(nextCat);
+                if (
+                  nextCat &&
+                  ((activeTab === 'Corporate' && nextCat !== 'Corporate') ||
+                    (activeTab === 'Individual' && nextCat !== 'Individual') ||
+                    (activeTab === 'Society' && !isSocietyCategory(nextCat)))
+                ) {
+                  setActiveTab('All');
+                }
+              }}
               className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
             >
               <option value="">All Categories</option>
               <option value="Corporate">Corporate</option>
               <option value="Individual">Individual</option>
+              <option value="Society">Society</option>
+              <option value="Trust Body">Trust Body</option>
+              <option value="Association / Society">Association / Society</option>
               <option value="Other">Other</option>
             </select>
 
@@ -479,6 +568,17 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                   {s}
                 </option>
               ))}
+            </select>
+
+            <select
+              value={taxPaymentServiceFilter}
+              onChange={(e) => setTaxPaymentServiceFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
+              title="Filter by Tax Payment Service engagement"
+            >
+              <option value="">All Tax Payment Service</option>
+              <option value="Yes">Yes — Firm Handles Payment</option>
+              <option value="No">No — Client Self-Pays</option>
             </select>
           </>
         }
@@ -666,6 +766,50 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               'px-3 py-2 whitespace-nowrap',
                               <StatusPill group="CLIENT_STATUS" value={c.clientStatus} />
                             );
+                          case 'taxPaymentService': {
+                            const engaged = c.taxPaymentService === 'Yes';
+                            const busy = togglingPaymentId === c.id;
+                            return wrapTd(
+                              'px-3 py-2 whitespace-nowrap',
+                              !isReadOnly ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleToggleTaxPaymentService(c);
+                                  }}
+                                  title={
+                                    engaged
+                                      ? 'Firm handles tax payment tracking — click to switch to Client Self-Pays'
+                                      : 'Client self-pays — click to enable Firm Tax Payment Service'
+                                  }
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                                    engaged
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      engaged ? 'bg-emerald-600' : 'bg-slate-400'
+                                    }`}
+                                  />
+                                  {busy ? 'Saving...' : engaged ? 'Yes — Firm Handles' : 'No — Self-Pays'}
+                                </button>
+                              ) : (
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium border ${
+                                    engaged
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                                  }`}
+                                >
+                                  {engaged ? 'Yes — Firm Handles' : 'No — Self-Pays'}
+                                </span>
+                              )
+                            );
+                          }
                           case 'taxAgent':
                             return wrapTd(
                               'px-3 py-2 text-slate-600 whitespace-nowrap',
@@ -700,6 +844,11 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             return wrapTd(
                               'px-3 py-2 font-mono text-slate-600 whitespace-nowrap',
                               c.dateOfCommencementBusiness || '—'
+                            );
+                          case 'lastAgmDate':
+                            return wrapTd(
+                              'px-3 py-2 font-mono text-slate-600 whitespace-nowrap',
+                              c.lastAgmDate || '—'
                             );
                           case 'companySecretary':
                             return wrapTd(

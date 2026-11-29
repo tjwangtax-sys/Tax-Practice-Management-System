@@ -109,6 +109,13 @@ const JOB_PDF_COLUMN_WEIGHTS: Record<string, number> = {
   finalTaxPayable: 13,
   feeAmount: 12,
   checklistProgress: 10,
+  eNumber: 14,
+  submission: 16,
+  formESubmission: 16,
+  cp8dEaStatus: 18,
+  serviceDescription: 24,
+  completedDate: 13,
+  finalTaxPayableDate: 13,
 };
 
 function getJobColumnMinWidth(key: string): string {
@@ -168,6 +175,18 @@ function getJobColumnMinWidth(key: string): string {
     case 'responseDueDate':
     case 'responseSentDate':
       return 'min-w-[135px]';
+    case 'serviceDescription':
+      return 'min-w-[220px]';
+    case 'eNumber':
+      return 'min-w-[130px]';
+    case 'submission':
+    case 'formESubmission':
+      return 'min-w-[140px]';
+    case 'cp8dEaStatus':
+      return 'min-w-[165px]';
+    case 'completedDate':
+    case 'finalTaxPayableDate':
+      return 'min-w-[130px]';
     case 'totalTax':
     case 'cp204Payment':
     case 'underEstimatePenalty':
@@ -239,6 +258,13 @@ const JOB_COL_FALLBACK_WIDTHS: Record<string, number> = {
   cp204Revised11th: 130,
   amountDue: 130,
   amountPaid: 130,
+  eNumber: 130,
+  submission: 140,
+  formESubmission: 140,
+  cp8dEaStatus: 165,
+  serviceDescription: 220,
+  completedDate: 130,
+  finalTaxPayableDate: 130,
 };
 
 function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
@@ -334,59 +360,74 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
 
   if (mode === 'Form E') {
     return [
-      ...base,
-      { key: 'originalStatutoryDeadline', label: 'Orig. Statutory', defaultVisible: true },
-      { key: 'lhdnEot1', label: 'LHDN EOT 1', defaultVisible: false },
+      { key: 'clientId', label: 'Client ID', defaultVisible: true },
+      { key: 'clientName', label: 'Client Name', defaultVisible: true },
+      { key: 'eNumber', label: 'E Number', defaultVisible: true },
+      { key: 'taxPic', label: 'PIC', defaultVisible: true },
+      { key: 'reviewer', label: 'Reviewer', defaultVisible: true },
+      { key: 'ya', label: 'YA', defaultVisible: true },
       { key: 'finalApplicableDeadline', label: 'Final Deadline', defaultVisible: true },
-      { key: 'formEStatus', label: 'Form E Status', defaultVisible: true },
-      { key: 'cp8dStatus', label: 'C.P.8D Status', defaultVisible: true },
-      { key: 'formEaStatus', label: 'Form EA Status', defaultVisible: true },
-      { key: 'submissionReference', label: 'Submission Ref', defaultVisible: false },
-      { key: 'checklistProgress', label: 'Checklist', defaultVisible: true },
-      { key: 'remarks', label: 'Remarks', defaultVisible: false },
+      { key: 'status', label: 'Status', defaultVisible: true },
+      { key: 'formESubmission', label: 'Form E Submission', defaultVisible: true },
+      { key: 'cp8dEaStatus', label: 'CP8D / EA Status', defaultVisible: true },
+      { key: 'remarks', label: 'Remarks', defaultVisible: true },
+      // Optional toggleable columns
+      { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
+      { key: 'originalStatutoryDeadline', label: 'Statutory Due (31 Mar)', defaultVisible: false, optional: true },
+      { key: 'lhdnEot1', label: 'e-Filing Due / EOT', defaultVisible: false, optional: true },
+      { key: 'submissionReference', label: 'e-Filing Ack / Ref', defaultVisible: false, optional: true },
+      { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: false, optional: true, align: 'right' },
+      { key: 'billingStatus', label: 'Billing Status', defaultVisible: false, optional: true },
+      { key: 'priority', label: 'Priority', defaultVisible: false, optional: true },
     ];
   }
 
   if (mode === 'Individual') {
     return [
-      ...base,
-      { key: 'personNo', label: 'Person No.', defaultVisible: false },
-      { key: 'originalStatutoryDeadline', label: 'Orig. Statutory', defaultVisible: true },
-      { key: 'lhdnEot1', label: 'LHDN EOT 1', defaultVisible: false },
+      { key: 'clientId', label: 'Client ID', defaultVisible: true },
+      { key: 'clientName', label: 'Client Name', defaultVisible: true },
+      { key: 'taxPic', label: 'PIC', defaultVisible: true },
+      { key: 'reviewer', label: 'Reviewer', defaultVisible: true },
+      { key: 'ya', label: 'YA', defaultVisible: true },
+      { key: 'jobType', label: 'Form Type', defaultVisible: true },
       { key: 'finalApplicableDeadline', label: 'Final Deadline', defaultVisible: true },
-      { key: 'submissionStatus', label: 'Submission Status', defaultVisible: true },
-      { key: 'submissionDate', label: 'Submission Date', defaultVisible: true },
-      { key: 'totalTax', label: 'Total Tax (RM)', defaultVisible: false, optional: true, align: 'right' },
-      {
-        key: 'cp204Payment',
-        label: 'Less: CP204 Payment (RM)',
-        defaultVisible: false,
-        optional: true,
-        align: 'right',
-      },
-      {
-        key: 'underEstimatePenalty',
-        label: 'Under Estimate Penalty (RM)',
-        defaultVisible: false,
-        optional: true,
-        align: 'right',
-      },
-      { key: 'finalTaxPayable', label: 'Balance Tax Payable (RM)', defaultVisible: true, align: 'right' },
-      { key: 'checklistProgress', label: 'Checklist', defaultVisible: true },
-      { key: 'remarks', label: 'Remarks', defaultVisible: false },
+      { key: 'status', label: 'Status', defaultVisible: true },
+      { key: 'submission', label: 'Submission', defaultVisible: true },
+      { key: 'finalTaxPayable', label: 'Tax Payable / (Refund) (RM)', defaultVisible: true, align: 'right' },
+      { key: 'remarks', label: 'Remarks', defaultVisible: true },
+      // Optional toggleable columns
+      { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
+      { key: 'personNo', label: 'Person No.', defaultVisible: false, optional: true },
+      { key: 'originalStatutoryDeadline', label: 'Statutory Due Date', defaultVisible: false, optional: true },
+      { key: 'lhdnEot1', label: 'e-Filing Grace / EOT', defaultVisible: false, optional: true },
+      { key: 'submissionReference', label: 'e-Filing Ack / Ref', defaultVisible: false, optional: true },
+      { key: 'finalTaxPayableDate', label: 'Payment Due Date', defaultVisible: false, optional: true },
+      { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: false, optional: true, align: 'right' },
+      { key: 'billingStatus', label: 'Billing Status', defaultVisible: false, optional: true },
+      { key: 'priority', label: 'Priority', defaultVisible: false, optional: true },
     ];
   }
 
   if (mode === 'Ad Hoc') {
     return [
-      ...base,
-      { key: 'internalDeadline', label: 'Internal Deadline', defaultVisible: true },
+      { key: 'clientId', label: 'Client ID', defaultVisible: true },
+      { key: 'clientName', label: 'Client Name', defaultVisible: true },
+      { key: 'taxPic', label: 'PIC', defaultVisible: true },
+      { key: 'reviewer', label: 'Reviewer', defaultVisible: true },
+      { key: 'serviceDescription', label: 'Service / Task Description', defaultVisible: true },
       { key: 'finalApplicableDeadline', label: 'Final Deadline', defaultVisible: true },
-      { key: 'dateDocumentsReceived', label: 'Docs Received', defaultVisible: false },
-      { key: 'submissionStatus', label: 'Submission Status', defaultVisible: true },
+      { key: 'status', label: 'Status', defaultVisible: true },
+      { key: 'completedDate', label: 'Completion Date', defaultVisible: true },
       { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: true, align: 'right' },
-      { key: 'checklistProgress', label: 'Checklist', defaultVisible: true },
-      { key: 'remarks', label: 'Remarks', defaultVisible: false },
+      { key: 'remarks', label: 'Remarks', defaultVisible: true },
+      // Optional toggleable columns
+      { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
+      { key: 'jobType', label: 'Task Type', defaultVisible: false, optional: true },
+      { key: 'ya', label: 'YA', defaultVisible: false, optional: true },
+      { key: 'submissionStatus', label: 'Deliverable Status', defaultVisible: false, optional: true },
+      { key: 'letterRefNo', label: 'LHDN / Case Ref', defaultVisible: false, optional: true },
+      { key: 'billingStatus', label: 'Billing Status', defaultVisible: false, optional: true },
+      { key: 'priority', label: 'Priority', defaultVisible: false, optional: true },
     ];
   }
 
@@ -479,8 +520,8 @@ const MODULE_DESCRIPTIONS: Record<'ALL' | JobModule, string> = {
   ALL: 'Unified Malaysian tax compliance register with automated statutory deadlines and audit trail',
   CP204: 'Corporate tax estimate filings (CP204) and 6th / 9th / 11th month revisions (CP204A)',
   Corporate: 'Form C (FYE+7m statutory, +8m e-Filing) & MITRS (+30d) corporate compliance register',
-  Individual: 'Form B / Form BE / Form M / Form P individual income tax filings & LHDN EOTs',
-  'Ad Hoc': 'Tax Audit, RPGT / CKHT, Tax Appeal, Tax Refund, Tax Residency & special engagements',
+  Individual: 'Form BE / Form B / Form M / Form TP / Form TF income tax filings & LHDN EOTs',
+  'Ad Hoc': 'ROS Annual Return, Tax Audit, RPGT / CKHT, Tax Appeal, Tax Refund, Tax Residency & special engagements',
   'Form E': 'Employer remuneration return register (Form E, C.P.8D, Form EA sub-statuses)',
   'Tax Payment Monitor': 'CP204 / CP500 installments, balance tax, and ByrHASiL payment tracking',
   Correspondence: 'LHDN desk/field audits, Section 78/81 queries, and Form Q appeals',
@@ -492,14 +533,14 @@ function matchesJobView(job: TaxJob, mode: 'ALL' | JobModule): boolean {
   if (mode === 'Corporate' && (job.jobType === 'Form C' || job.jobType === 'MITRS')) return true;
   if (
     mode === 'Individual' &&
-    ['Form B', 'Form BE', 'Form M', 'Form P'].includes(job.jobType || '')
+    ['Form B', 'Form BE', 'Form M', 'Form TP', 'Form TF', 'Form P'].includes(job.jobType || '')
   ) {
     return true;
   }
   if (mode === 'Form E' && job.jobType === 'Form E') return true;
   if (
     mode === 'Ad Hoc' &&
-    ['Tax Audit', 'RPGT / CKHT', 'Tax Appeal', 'Tax Refund', 'Tax Residency', 'Other'].includes(
+    ['ROS', 'Tax Audit', 'RPGT / CKHT', 'Tax Appeal', 'Tax Refund', 'Tax Residency', 'Other'].includes(
       job.jobType || ''
     ) &&
     job.module !== 'Individual'
@@ -614,8 +655,20 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
   };
 
   const isCorporateView = mode === 'Corporate';
+  const isNonCorporateJobView = mode === 'Individual' || mode === 'Form E' || mode === 'Ad Hoc';
   const columns = useMemo(() => getColumnsForMode(mode), [mode]);
-  const colKey = `jobs_v4_${mode.toLowerCase().replace(/\s+/g, '_')}`;
+  const colKey =
+    mode === 'Corporate'
+      ? 'jobs_corporate'
+      : mode === 'Individual'
+      ? 'jobs_individual'
+      : mode === 'Form E'
+      ? 'jobs_forme'
+      : mode === 'Ad Hoc'
+      ? 'jobs_adhoc'
+      : mode === 'ALL'
+      ? 'jobs_all'
+      : `jobs_v4_${mode.toLowerCase().replace(/\s+/g, '_')}`;
   const {
     visibleColumns,
     pinnedColumns,
@@ -920,6 +973,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
           j.reviewer,
           j.auditType,
           j.auditor || clientRec?.auditor,
+          clientRec?.eNumber,
+          j.serviceDescription,
+          j.actionNotes,
           j.remarks,
           j.formType,
           j.formCSubmissionReference,
@@ -972,6 +1028,20 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
     if (j.auditor && j.auditor.trim()) return j.auditor.trim();
     const clientRec = findMatchedClient(j, clientLookup);
     return clientRec?.auditor || '';
+  };
+
+  const resolveENumber = (j: TaxJob) => {
+    const clientRec = findMatchedClient(j, clientLookup);
+    return (clientRec?.eNumber || '').trim();
+  };
+
+  const resolveServiceDescription = (j: TaxJob) => {
+    const desc = (j.serviceDescription || '').trim();
+    const jt = (j.jobType || j.formType || '').trim();
+    if (desc && jt && desc.toLowerCase() !== jt.toLowerCase()) {
+      return `${jt} — ${desc}`;
+    }
+    return desc || jt || '';
   };
 
   const jobValueGetters = useMemo(
@@ -1062,6 +1132,22 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       responseDueDate: (j: TaxJob) => formatDateDDMMYYYY(j.responseDueDate),
       responseSentDate: (j: TaxJob) => formatDateDDMMYYYY(j.responseSentDate),
       remarks: (j: TaxJob) => j.remarks ?? '',
+      eNumber: (j: TaxJob) => resolveENumber(j),
+      submission: (j: TaxJob) => {
+        const st = (j.submissionStatus || '').trim();
+        const dt = formatDateDDMMYYYY(j.submissionDate);
+        return dt !== '—' ? `${dt}${st ? ` (${st})` : ''}` : st || '';
+      },
+      formESubmission: (j: TaxJob) => {
+        const st = (j.formEStatus || '').trim();
+        const dt = formatDateDDMMYYYY(j.submissionDate);
+        return dt !== '—' ? `${dt}${st ? ` (${st})` : ''}` : st || '';
+      },
+      cp8dEaStatus: (j: TaxJob) =>
+        `CP8D: ${j.cp8dStatus || 'Pending'} / EA: ${j.formEaStatus || 'Pending'}`,
+      serviceDescription: (j: TaxJob) => resolveServiceDescription(j),
+      completedDate: (j: TaxJob) => formatDateDDMMYYYY(j.completedDate || j.submissionDate),
+      finalTaxPayableDate: (j: TaxJob) => formatDateDDMMYYYY(j.finalTaxPayableDate),
     }),
     [isCorporateView, clientLookup] // eslint-disable-line react-hooks/exhaustive-deps
   );
@@ -1322,6 +1408,23 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         responseDueDate: formatDateDDMMYYYY(j.responseDueDate),
         responseSentDate: formatDateDDMMYYYY(j.responseSentDate),
         remarks: j.remarks ?? '',
+        eNumber: resolveENumber(j) || '—',
+        submission: (() => {
+          const st = (j.submissionStatus || '').trim();
+          const dt = formatDateDDMMYYYY(j.submissionDate);
+          if (format === 'pdf') return stackedJoin([dt !== '—' ? dt : '', st]) || '—';
+          return dt !== '—' ? `${dt}${st ? ` (${st})` : ''}` : st || '—';
+        })(),
+        formESubmission: (() => {
+          const st = (j.formEStatus || '').trim();
+          const dt = formatDateDDMMYYYY(j.submissionDate);
+          if (format === 'pdf') return stackedJoin([dt !== '—' ? dt : '', st]) || '—';
+          return dt !== '—' ? `${dt}${st ? ` (${st})` : ''}` : st || '—';
+        })(),
+        cp8dEaStatus: `CP8D: ${j.cp8dStatus || 'Pending'} · EA: ${j.formEaStatus || 'Pending'}`,
+        serviceDescription: resolveServiceDescription(j) || '—',
+        completedDate: formatDateDDMMYYYY(j.completedDate || j.submissionDate),
+        finalTaxPayableDate: formatDateDDMMYYYY(j.finalTaxPayableDate),
       };
     });
 
@@ -1423,16 +1526,37 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                 <option value="Correspondence">Correspondence</option>
               </select>
             )}
-            {!isCorporateView && (
+            {!isCorporateView && mode !== 'Form E' && (
               <select
                 value={jobTypeFilter}
                 onChange={(e) => setJobTypeFilter(e.target.value)}
                 className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
               >
-                <option value="">All Job Types</option>
-                {JOB_TYPES.map((jt) => (
+                <option value="">
+                  {mode === 'Individual' ? 'All Form Types' : 'All Job Types'}
+                </option>
+                {(mode === 'Individual'
+                  ? (['Form BE', 'Form B', 'Form M', 'Form TP', 'Form TF', 'Form P'] as const)
+                  : mode === 'Ad Hoc'
+                  ? ([
+                      'ROS',
+                      'Tax Audit',
+                      'RPGT / CKHT',
+                      'Tax Appeal',
+                      'Tax Refund',
+                      'Tax Residency',
+                      'Other',
+                    ] as const)
+                  : JOB_TYPES
+                ).map((jt) => (
                   <option key={jt} value={jt}>
-                    {jt}
+                    {jt === 'Form TP'
+                      ? 'Form TP (Trust Body)'
+                      : jt === 'Form TF'
+                      ? 'Form TF (Association / Pertubuhan)'
+                      : jt === 'ROS'
+                      ? 'ROS (Annual Return)'
+                      : jt}
                   </option>
                 ))}
               </select>
@@ -1449,21 +1573,23 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                 </option>
               ))}
             </select>
-            <select
-              value={fyeFilter}
-              onChange={(e) => setFyeFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700 font-mono"
-            >
-              <option value="">All FYE</option>
-              {distinctFyeMonths.map((m) => {
-                const padded = String(m).padStart(2, '0');
-                return (
-                  <option key={padded} value={padded}>
-                    FYE {m}
-                  </option>
-                );
-              })}
-            </select>
+            {!isNonCorporateJobView && (
+              <select
+                value={fyeFilter}
+                onChange={(e) => setFyeFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700 font-mono"
+              >
+                <option value="">All FYE</option>
+                {distinctFyeMonths.map((m) => {
+                  const padded = String(m).padStart(2, '0');
+                  return (
+                    <option key={padded} value={padded}>
+                      FYE {m}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
             <select
               value={picFilter}
               onChange={(e) => setPicFilter(e.target.value)}
@@ -1488,19 +1614,21 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                 </option>
               ))}
             </select>
-            <select
-              value={auditTypeFilter}
-              onChange={(e) => setAuditTypeFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
-            >
-              <option value="">All Audit Types</option>
-              {auditTypeFilterOptions.map((at) => (
-                <option key={at} value={at}>
-                  {at}
-                </option>
-              ))}
-              <option value="__BLANK__">Blank / Unset</option>
-            </select>
+            {!isNonCorporateJobView && (
+              <select
+                value={auditTypeFilter}
+                onChange={(e) => setAuditTypeFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Audit Types</option>
+                {auditTypeFilterOptions.map((at) => (
+                  <option key={at} value={at}>
+                    {at}
+                  </option>
+                ))}
+                <option value="__BLANK__">Blank / Unset</option>
+              </select>
+            )}
             <select
               value={finalDeadlineFilter}
               onChange={(e) => setFinalDeadlineFilter(e.target.value)}
@@ -1512,12 +1640,14 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                 <option value="DUE_30">Due within 30 Days</option>
                 <option value="THIS_MONTH">Due This Month</option>
               </optgroup>
-              <optgroup label="Extension Rule">
-                <option value="NORMAL">Normal</option>
-                <option value="EOT_1">1st EOT</option>
-                <option value="EOT_2">2nd EOT</option>
-                <option value="EOT_3">3rd EOT</option>
-              </optgroup>
+              {!isNonCorporateJobView && (
+                <optgroup label="Extension Rule">
+                  <option value="NORMAL">Normal</option>
+                  <option value="EOT_1">1st EOT</option>
+                  <option value="EOT_2">2nd EOT</option>
+                  <option value="EOT_3">3rd EOT</option>
+                </optgroup>
+              )}
             </select>
             <div ref={monthPopoverRef} className="relative">
               <button
@@ -1668,16 +1798,18 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         primaryAction={
           !isReadOnly ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={recomputingBatch || scopedJobs.length === 0}
-                onClick={() => void handleBatchRecomputeDeadlines()}
-                title="Backfill missing FYE from Client Master, populate Audit Type (Unaudited / EPC) from Job Remarks, recalculate statutory/e-Filing/Final/MITRS deadlines, and mark jobs with submitted Form C + MITRS (Submitted or Self-Submit) as Completed"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md whitespace-nowrap disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${recomputingBatch ? 'animate-spin' : ''}`} />
-                {recomputingBatch ? 'Re-computing...' : 'Re-compute Deadlines & Status'}
-              </button>
+              {!isNonCorporateJobView && (
+                <button
+                  type="button"
+                  disabled={recomputingBatch || scopedJobs.length === 0}
+                  onClick={() => void handleBatchRecomputeDeadlines()}
+                  title="Backfill missing FYE from Client Master, populate Audit Type (Unaudited / EPC) from Job Remarks, recalculate statutory/e-Filing/Final/MITRS deadlines, and mark jobs with submitted Form C + MITRS (Submitted or Self-Submit) as Completed"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${recomputingBatch ? 'animate-spin' : ''}`} />
+                  {recomputingBatch ? 'Re-computing...' : 'Re-compute Deadlines & Status'}
+                </button>
+              )}
               {mode !== 'Individual' && (
                 <button
                   type="button"
@@ -1963,6 +2095,11 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         }
 
                         if (key === 'finalApplicableDeadline') {
+                          const showCorporateStageBadge = !isNonCorporateJobView && Boolean(stageBadge);
+                          const showGracePill =
+                            (mode === 'Individual' || mode === 'Form E') &&
+                            Boolean(j.lhdnEot1) &&
+                            effectiveDeadline === j.lhdnEot1;
                           return wrapTd(
                             'px-3 py-2 text-xs whitespace-nowrap',
                             <div className="flex flex-col items-start gap-1">
@@ -1975,25 +2112,146 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                               >
                                 {formatDateDDMMYYYY(effectiveDeadline)}
                               </span>
-                              {(stageBadge || isOverdue) && effectiveDeadline && (
-                                <div className="inline-flex items-center gap-1 flex-wrap">
-                                  {stageBadge && (
-                                    <span
-                                      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${getStagePillClasses(
-                                        stageBadge
-                                      )}`}
-                                    >
-                                      {stageBadge}
-                                    </span>
-                                  )}
-                                  {isOverdue && (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-semibold leading-none">
-                                      {formatOverdueLabel(overdueDays)}
-                                    </span>
-                                  )}
-                                </div>
+                              {(showCorporateStageBadge || showGracePill || isOverdue) &&
+                                effectiveDeadline && (
+                                  <div className="inline-flex items-center gap-1 flex-wrap">
+                                    {showCorporateStageBadge && stageBadge && (
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${getStagePillClasses(
+                                          stageBadge
+                                        )}`}
+                                      >
+                                        {stageBadge}
+                                      </span>
+                                    )}
+                                    {showGracePill && (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-semibold leading-none">
+                                        e-Filing
+                                      </span>
+                                    )}
+                                    {isOverdue && (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-semibold leading-none">
+                                        {formatOverdueLabel(overdueDays)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                            </div>
+                          );
+                        }
+
+                        if (key === 'eNumber') {
+                          const eNum = resolveENumber(j);
+                          return wrapTd(
+                            'px-3 py-2 text-xs font-mono text-slate-700 whitespace-nowrap',
+                            eNum || <span className="text-slate-400">—</span>
+                          );
+                        }
+
+                        if (key === 'submission') {
+                          const st = (j.submissionStatus || '').trim();
+                          return wrapTd(
+                            'px-3 py-2 text-xs whitespace-nowrap',
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="font-mono tabular-nums text-slate-700 leading-tight">
+                                {formatDateDDMMYYYY(j.submissionDate)}
+                              </span>
+                              {st && (
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none ${getSubmissionStatusPillClasses(
+                                    st
+                                  )}`}
+                                >
+                                  {st}
+                                </span>
                               )}
                             </div>
+                          );
+                        }
+
+                        if (key === 'formESubmission') {
+                          const st = (j.formEStatus || '').trim();
+                          return wrapTd(
+                            'px-3 py-2 text-xs whitespace-nowrap',
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="font-mono tabular-nums text-slate-700 leading-tight">
+                                {formatDateDDMMYYYY(j.submissionDate)}
+                              </span>
+                              {st && (
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none ${getSubmissionStatusPillClasses(
+                                    st
+                                  )}`}
+                                >
+                                  {st}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        if (key === 'cp8dEaStatus') {
+                          const cp8d = (j.cp8dStatus || 'Pending').trim();
+                          const ea = (j.formEaStatus || 'Pending').trim();
+                          return wrapTd(
+                            'px-3 py-2 text-xs whitespace-nowrap',
+                            <div className="flex flex-col items-start gap-1">
+                              <div className="inline-flex items-center gap-1">
+                                <span className="text-[10px] font-semibold text-slate-500">CP8D:</span>
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none ${getSubmissionStatusPillClasses(
+                                    cp8d
+                                  )}`}
+                                >
+                                  {cp8d}
+                                </span>
+                              </div>
+                              <div className="inline-flex items-center gap-1">
+                                <span className="text-[10px] font-semibold text-slate-500">EA:</span>
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none ${getSubmissionStatusPillClasses(
+                                    ea
+                                  )}`}
+                                >
+                                  {ea}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        if (key === 'serviceDescription') {
+                          const desc = (j.serviceDescription || '').trim();
+                          const jt = (j.jobType || j.formType || '').trim();
+                          return wrapTd(
+                            'px-3 py-2 text-xs text-slate-800 whitespace-nowrap max-w-[260px]',
+                            <div className="flex flex-col items-start gap-0.5 min-w-0">
+                              <span
+                                className="font-medium text-slate-900 truncate max-w-[240px]"
+                                title={desc || jt}
+                              >
+                                {desc || jt || '—'}
+                              </span>
+                              {desc && jt && desc.toLowerCase() !== jt.toLowerCase() && (
+                                <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">
+                                  {jt}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        if (key === 'completedDate') {
+                          return wrapTd(
+                            'px-3 py-2 font-mono tabular-nums text-slate-700 whitespace-nowrap',
+                            formatDateDDMMYYYY(j.completedDate || j.submissionDate)
+                          );
+                        }
+
+                        if (key === 'finalTaxPayableDate') {
+                          return wrapTd(
+                            'px-3 py-2 font-mono tabular-nums text-slate-700 whitespace-nowrap',
+                            formatDateDDMMYYYY(j.finalTaxPayableDate)
                           );
                         }
 

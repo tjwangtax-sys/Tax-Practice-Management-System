@@ -33,12 +33,15 @@ export const JOB_TYPES = [
   'Form B',
   'Form BE',
   'Form M',
+  'Form TP',
+  'Form TF',
   'Form P',
   'Form E',
   'CP204',
   'CP204A',
   'CP204B',
   'MITRS',
+  'ROS',
   'Tax Audit',
   'RPGT / CKHT',
   'Tax Appeal',
@@ -50,9 +53,13 @@ export const JOB_TYPES = [
 export type JobType = (typeof JOB_TYPES)[number];
 
 export const INDIVIDUAL_BATCH_JOB_TYPES: JobType[] = [
-  'Form B',
   'Form BE',
+  'Form B',
   'Form M',
+  'Form TP',
+  'Form TF',
+  'Form P',
+  'ROS',
   'RPGT / CKHT',
   'Tax Appeal',
   'Tax Refund',
@@ -68,6 +75,7 @@ export const CORPORATE_BATCH_JOB_TYPES: JobType[] = [
   'CP204A',
   'CP204B',
   'MITRS',
+  'ROS',
   'Tax Audit',
   'RPGT / CKHT',
   'Tax Appeal',
@@ -106,6 +114,17 @@ export interface DocumentFollowupItem {
   remarks: string;
 }
 
+export type DocumentProvidedStatus = 'Pending' | 'Received' | 'N/A';
+
+export interface DocumentProvidedItem {
+  id: string;
+  item: string;
+  status: DocumentProvidedStatus;
+  receivedDate: string;
+  notes: string;
+  isCustom?: boolean;
+}
+
 export interface JobHistoryEntry {
   id: string;
   timestamp?: Timestamp;
@@ -140,7 +159,17 @@ export interface AuditLogWritePayload {
   details: string;
 }
 
-export type ClientCategory = 'Corporate' | 'Individual' | 'Other';
+export type ClientCategory =
+  | 'Corporate'
+  | 'Individual'
+  | 'Society'
+  | 'Trust Body'
+  | 'Association / Society'
+  | 'Other';
+
+export function isSocietyCategory(cat: string | undefined | null): boolean {
+  return cat === 'Society' || cat === 'Association / Society' || cat === 'Trust Body';
+}
 
 export const CLIENT_STATUS_OPTIONS = [
   'Active',
@@ -277,6 +306,7 @@ export interface ClientRecord {
   dateOfCommencementBusiness: string;
   dateOfEngagement: string;
   dateOfResigned: string;
+  lastAgmDate?: string;
   auditor: string;
   account: string;
   eNumber: string;
@@ -284,6 +314,7 @@ export interface ClientRecord {
   personNo: string;
   relationship: string;
   engagementStatus: string;
+  taxPaymentService?: 'Yes' | 'No';
   businessName: string;
   businessType: string;
   businessSsmNo: string;
@@ -393,6 +424,7 @@ export interface TaxJob {
   underEstimatePenalty?: number;
   finalTaxPayable?: number;
   finalTaxPayableDate?: string;
+  trackTaxPayment?: boolean;
   // Form E sub-statuses
   formEStatus?: string;
   cp8dStatus?: string;
@@ -400,12 +432,15 @@ export interface TaxJob {
   // Embedded arrays
   complianceChecklist?: ComplianceChecklistItem[];
   documentFollowups?: DocumentFollowupItem[];
+  documentsProvided?: DocumentProvidedItem[];
   // Finance / Billing
   feeAmount?: number;
   billedAmount?: number;
   billingStatus?: string;
   hoursSpent?: number;
   remarks?: string;
+  serviceDescription?: string;
+  actionNotes?: string;
   // Legacy / Specialized module fields
   formType?: string;
   submissionDate?: string;
@@ -532,6 +567,7 @@ export interface Cp204Record {
 export const TAX_PAYMENT_TYPES = [
   'CP204 Instalment',
   'Final Tax',
+  'Form C Balance Tax',
   'Form C Balance',
   'Tax Audit Settlement',
   'Compound / Penalty',
@@ -579,6 +615,7 @@ export interface TaxPaymentRecord {
   paymentReference: string;
   verificationStatus: TaxPaymentVerificationStatus;
   followUpStatus: TaxPaymentFollowUpStatus;
+  pic?: string;
   remarks: string;
   createdBy: string;
   updatedBy?: string;
@@ -739,7 +776,7 @@ export interface NavigationFilterPreset {
   overdueOnly?: boolean;
   dueTodayOnly?: boolean;
   clientStatus?: string;
-  category?: 'Corporate' | 'Individual' | 'All';
+  category?: 'Corporate' | 'Individual' | 'Society' | 'All';
   reassignFromPic?: string;
   nonce: number;
 }

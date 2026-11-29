@@ -8,9 +8,14 @@ import {
   AlertTriangle,
   CalendarClock,
   ShieldAlert,
+  Plus,
+  Trash2,
+  FileCheck2,
 } from 'lucide-react';
 import {
   ClientRecord,
+  DocumentProvidedItem,
+  DocumentProvidedStatus,
   FYE_MONTHS,
   JOB_TYPES,
   JobModule,
@@ -36,6 +41,7 @@ import {
   getStagePillClasses,
   inferModuleFromJobType,
   isFormCJob,
+  isIsoDateString,
   normalizeClientIdKey,
   normalizeComplianceChecklist,
   normalizeFyeMonthString,
@@ -49,7 +55,14 @@ import { ClientSelectorField } from '../../components/ClientSelectorField';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
 
-export type JobModalTab = 'basic' | 'deadlines' | 'progress' | 'submission' | 'remarks';
+export type JobModalTab =
+  | 'basic'
+  | 'deadlines'
+  | 'documents'
+  | 'progress'
+  | 'submission'
+  | 'remarks'
+  | 'audit';
 
 interface JobModalProps {
   open: boolean;
@@ -108,16 +121,164 @@ const NON_CP204_JOB_TYPES = JOB_TYPES.filter(
   (jt) => jt !== 'CP204' && jt !== 'CP204A' && jt !== 'CP204B'
 );
 
+const INDIVIDUAL_FORM_TYPES: JobType[] = [
+  'Form BE',
+  'Form B',
+  'Form M',
+  'Form TP',
+  'Form TF',
+  'Form P',
+];
+const ADHOC_TASK_TYPES: JobType[] = [
+  'ROS',
+  'Tax Audit',
+  'RPGT / CKHT',
+  'Tax Appeal',
+  'Tax Refund',
+  'Tax Residency',
+  'Other',
+];
+
+function formatJobTypeOptionLabel(jt: JobType): string {
+  switch (jt) {
+    case 'Form TP':
+      return 'Form TP (Trust Body)';
+    case 'Form TF':
+      return 'Form TF (Association / Pertubuhan)';
+    case 'ROS':
+      return 'ROS (Registrar of Societies Annual Return)';
+    default:
+      return jt;
+  }
+}
+
+const DEFAULT_DOCS_CORPORATE = [
+  'Trial Balance & General Ledger',
+  'Draft / Audited Financial Statements',
+  'Bank Statements & Reconciliations',
+  'Fixed Asset Additions & Disposals',
+  'CP204 / CP204A Payment Receipts',
+  'Rental / Interest / Dividend Schedules',
+];
+
+const DEFAULT_DOCS_INDIVIDUAL = [
+  'EA Form / EC Form',
+  'Business Income & Expenses (if Form B)',
+  'Dividend / Rental / Interest Statements',
+  'Tax Relief Receipts (Medical, Lifestyle, Insurance, SSPN)',
+  'Zakat / Donation Receipts',
+];
+
+const DEFAULT_DOCS_TP_TF = [
+  'Signed Accounts / Financial Summary',
+  'Trustee / Committee Resolution',
+  'Rental / Dividend / Interest Statements',
+  'Donation / Exemption Supporting Schedules',
+  'Prior Year Tax Return & Payment Receipts',
+];
+
+const DEFAULT_DOCS_FORM_E = [
+  'Annual Payroll Summary',
+  'Employee EA Forms Listing',
+  'PCB / CP39 Monthly Receipts',
+  'New Joiner & Leaver Listing',
+];
+
+const DEFAULT_DOCS_ADHOC_ROS = [
+  'Signed Financial Statements',
+  'Minutes of AGM & Attendance List',
+  'Updated Committee / Office Bearers List',
+  'Prior Year ROS Certificate / e-ROS Acknowledgement',
+];
+
+function getDefaultDocumentLabels(module: JobModule, jobType?: JobType): string[] {
+  if (jobType === 'Form TP' || jobType === 'Form TF') {
+    return DEFAULT_DOCS_TP_TF;
+  }
+  if (module === 'Individual') {
+    return DEFAULT_DOCS_INDIVIDUAL;
+  }
+  if (module === 'Form E' || jobType === 'Form E') {
+    return DEFAULT_DOCS_FORM_E;
+  }
+  if (module === 'Ad Hoc' || jobType === 'ROS') {
+    return DEFAULT_DOCS_ADHOC_ROS;
+  }
+  return DEFAULT_DOCS_CORPORATE;
+}
+
+function createDefaultDocumentsProvided(
+  module: JobModule,
+  jobType?: JobType
+): DocumentProvidedItem[] {
+  const labels = getDefaultDocumentLabels(module, jobType);
+  return labels.map((label, idx) => ({
+    id: `doc_def_${idx + 1}_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24)}`,
+    item: label,
+    status: 'Pending',
+    receivedDate: '',
+    notes: '',
+    isCustom: false,
+  }));
+}
+
+function isUntouchedDefaultDocs(docs: DocumentProvidedItem[] | undefined): boolean {
+  if (!docs || docs.length === 0) return true;
+  return docs.every((d) => !d.isCustom && d.status === 'Pending' && !d.receivedDate && !d.notes);
+}
+
+const BILLING_STATUS_OPTIONS = [
+  'Unbilled WIP',
+  'Ready for Billing',
+  'Billed / Invoiced',
+  'Paid',
+  'Waived / Complimentary',
+];
+
+function computeNonCorporateDeadlines(
+  module: JobModule,
+  jobType: JobType | undefined,
+  ya?: string,
+  withBusinessIncome = false
+): { statutory: string; grace: string } {
+  const yaYear = extractYaYear(ya);
+  if (!yaYear) return { statutory: '', grace: '' };
+  if (module === 'Form E' || jobType === 'Form E') {
+    return { statutory: `${yaYear + 1}-03-31`, grace: `${yaYear + 1}-04-30` };
+  }
+  if (module === 'Individual' || jobType === 'Form TP' || jobType === 'Form TF') {
+    if (jobType === 'Form BE') {
+      return { statutory: `${yaYear + 1}-04-30`, grace: `${yaYear + 1}-05-15` };
+    }
+    if (jobType === 'Form TP' || jobType === 'Form TF') {
+      return withBusinessIncome
+        ? { statutory: `${yaYear + 1}-06-30`, grace: `${yaYear + 1}-07-15` }
+        : { statutory: `${yaYear + 1}-04-30`, grace: `${yaYear + 1}-05-15` };
+    }
+    return { statutory: `${yaYear + 1}-06-30`, grace: `${yaYear + 1}-07-15` };
+  }
+  return { statutory: '', grace: '' };
+}
+
+function computeNonCorporateGraceDate(
+  module: JobModule,
+  jobType: JobType | undefined,
+  ya?: string,
+  withBusinessIncome = false
+): string {
+  return computeNonCorporateDeadlines(module, jobType, ya, withBusinessIncome).grace;
+}
+
 function defaultJobTypeForModule(module: JobModule): JobType {
   switch (module) {
     case 'Corporate':
       return 'Form C';
     case 'Individual':
-      return 'Form B';
+      return 'Form BE';
     case 'Form E':
       return 'Form E';
     case 'Ad Hoc':
-      return 'Tax Audit';
+      return 'ROS';
     default:
       return 'Form C';
   }
@@ -158,7 +319,10 @@ function createEmptyJob(module: JobModule): JobSavePayload {
     ssmEot1: '',
     ssmEot2: '',
     ssmEot3: '',
-    lhdnEot1: '',
+    lhdnEot1:
+      safeModule === 'Individual' || safeModule === 'Form E'
+        ? computeNonCorporateGraceDate(safeModule, jobType, yr)
+        : '',
     lhdnEot2: '',
     lhdnEot3: '',
     finalApplicableDeadline: '',
@@ -193,16 +357,20 @@ function createEmptyJob(module: JobModule): JobSavePayload {
     underEstimatePenalty: 0,
     finalTaxPayable: 0,
     finalTaxPayableDate: '',
+    trackTaxPayment: false,
     formEStatus: safeModule === 'Form E' ? 'Pending' : '',
     cp8dStatus: safeModule === 'Form E' ? 'Pending' : '',
     formEaStatus: safeModule === 'Form E' ? 'Pending' : '',
     complianceChecklist: createDefaultComplianceChecklist(),
     documentFollowups: [],
+    documentsProvided: createDefaultDocumentsProvided(safeModule, jobType),
     feeAmount: 0,
     billedAmount: 0,
     billingStatus: 'Unbilled WIP',
     hoursSpent: 0,
     remarks: '',
+    serviceDescription: '',
+    actionNotes: '',
     formType: jobType,
     submissionDate: '',
     eFilingAckNo: '',
@@ -225,6 +393,7 @@ export const JobModal: React.FC<JobModalProps> = ({
   const [tab, setTab] = useState<JobModalTab>(initialTab);
   const [form, setForm] = useState<JobSavePayload>(() => createEmptyJob(defaultModule));
   const [auditRemarks, setAuditRemarks] = useState('');
+  const [customDocTitle, setCustomDocTitle] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -235,8 +404,15 @@ export const JobModal: React.FC<JobModalProps> = ({
     setTab(initialTab);
     setError(null);
     setAuditRemarks('');
+    setCustomDocTitle('');
     if (job) {
-      const displayFye = resolveJobDisplayFye(job, buildClientLookupMap(clients));
+      const lookup = buildClientLookupMap(clients);
+      const displayFye = resolveJobDisplayFye(job, lookup);
+      const linkedClient = findMatchedClient(job, lookup);
+      const resolvedTrackTaxPayment =
+        job.trackTaxPayment !== undefined
+          ? Boolean(job.trackTaxPayment)
+          : linkedClient?.taxPaymentService === 'Yes';
       setForm(
         applyMalaysianJobRules({
           jobCode: job.jobCode ?? '',
@@ -296,16 +472,26 @@ export const JobModal: React.FC<JobModalProps> = ({
           underEstimatePenalty: job.underEstimatePenalty ?? 0,
           finalTaxPayable: job.finalTaxPayable ?? job.taxPayable ?? 0,
           finalTaxPayableDate: job.finalTaxPayableDate ?? '',
+          trackTaxPayment: resolvedTrackTaxPayment,
           formEStatus: job.formEStatus ?? '',
           cp8dStatus: job.cp8dStatus ?? '',
           formEaStatus: job.formEaStatus ?? '',
           complianceChecklist: normalizeComplianceChecklist(job.complianceChecklist),
           documentFollowups: Array.isArray(job.documentFollowups) ? job.documentFollowups : [],
+          documentsProvided:
+            Array.isArray(job.documentsProvided) && job.documentsProvided.length > 0
+              ? job.documentsProvided
+              : createDefaultDocumentsProvided(
+                  job.module,
+                  job.jobType ?? defaultJobTypeForModule(job.module)
+                ),
           feeAmount: job.feeAmount ?? 0,
           billedAmount: job.billedAmount ?? 0,
           billingStatus: job.billingStatus ?? 'Unbilled WIP',
           hoursSpent: job.hoursSpent ?? 0,
           remarks: job.remarks ?? '',
+          serviceDescription: job.serviceDescription ?? '',
+          actionNotes: job.actionNotes ?? '',
           formType: job.formType ?? '',
           submissionDate: job.submissionDate ?? '',
           eFilingAckNo: job.eFilingAckNo ?? '',
@@ -451,6 +637,11 @@ export const JobModal: React.FC<JobModalProps> = ({
   // Shared PIC & Reviewer dropdown list across all TPMS modules
   const staffAssignOptions = useStaffOptions([liveForm.taxPic, liveForm.reviewer]);
 
+  const matchedClientRecord = useMemo(
+    () => findMatchedClient(liveForm, clientLookup),
+    [liveForm, clientLookup]
+  );
+
   if (!open) return null;
 
   const isCompletedLocked = Boolean(job && job.status === 'Completed' && role === 'Staff');
@@ -458,6 +649,17 @@ export const JobModal: React.FC<JobModalProps> = ({
 
   const isFormC = isFormCJob(liveForm);
   const isFormE = liveForm.module === 'Form E' || liveForm.jobType === 'Form E';
+  const modalVariant: 'corporate' | 'individual' | 'forme' | 'adhoc' =
+    liveForm.module === 'Individual' ||
+    liveForm.jobType === 'Form TP' ||
+    liveForm.jobType === 'Form TF'
+      ? 'individual'
+      : isFormE
+      ? 'forme'
+      : liveForm.module === 'Ad Hoc' || liveForm.jobType === 'ROS'
+      ? 'adhoc'
+      : 'corporate';
+  const isNonCorporateModal = modalVariant !== 'corporate';
 
   const statusGroup =
     liveForm.module === 'Tax Payment Monitor'
@@ -490,7 +692,7 @@ export const JobModal: React.FC<JobModalProps> = ({
       'On Hold',
     ];
     const built = buildDynamicSelectOptions(combinedSettings, fallback, liveForm.status);
-    if (!built.some((o) => o.value === 'Pending MITRS')) {
+    if (!isNonCorporateModal && !built.some((o) => o.value === 'Pending MITRS')) {
       const compIdx = built.findIndex((o) => o.value === 'Completed');
       if (compIdx >= 0) {
         built.splice(compIdx, 0, { value: 'Pending MITRS', label: 'Pending MITRS' });
@@ -498,7 +700,9 @@ export const JobModal: React.FC<JobModalProps> = ({
         built.push({ value: 'Pending MITRS', label: 'Pending MITRS' });
       }
     }
-    return built;
+    return isNonCorporateModal
+      ? built.filter((o) => o.value !== 'Pending MITRS' || o.value === liveForm.status)
+      : built;
   })();
 
   const priorityOptions = buildDynamicSelectOptions(
@@ -591,6 +795,23 @@ export const JobModal: React.FC<JobModalProps> = ({
       ? normalizeFyeMonthString(found.fye) || found.fye.trim()
       : form.fye;
     const fyeChanged = Boolean(normalizedClientFye && normalizedClientFye !== form.fye);
+    let rosSuggestedDue = '';
+    if (
+      form.module === 'Ad Hoc' &&
+      form.jobType === 'ROS' &&
+      !form.internalDeadline &&
+      found.lastAgmDate &&
+      isIsoDateString(found.lastAgmDate)
+    ) {
+      const agmDt = new Date(`${found.lastAgmDate}T00:00:00`);
+      if (!Number.isNaN(agmDt.getTime())) {
+        agmDt.setDate(agmDt.getDate() + 60);
+        rosSuggestedDue = `${agmDt.getFullYear()}-${String(agmDt.getMonth() + 1).padStart(
+          2,
+          '0'
+        )}-${String(agmDt.getDate()).padStart(2, '0')}`;
+      }
+    }
     patchForm(
       {
         clientDocId: found.id,
@@ -601,6 +822,8 @@ export const JobModal: React.FC<JobModalProps> = ({
         taxPic: found.taxPic || form.taxPic,
         auditor: found.auditor || form.auditor,
         personNo: found.personNo || form.personNo,
+        trackTaxPayment: found.taxPaymentService === 'Yes',
+        ...(rosSuggestedDue ? { internalDeadline: rosSuggestedDue } : {}),
       },
       fyeChanged
     );
@@ -630,13 +853,364 @@ export const JobModal: React.FC<JobModalProps> = ({
     'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
   const labelCls = 'block text-[11px] font-medium text-slate-600 mb-1';
 
-  const TABS: ReadonlyArray<{ id: JobModalTab; label: string }> = [
-    { id: 'basic', label: 'Basic' },
-    { id: 'deadlines', label: 'Deadlines' },
-    { id: 'progress', label: 'Progress & Documents' },
-    { id: 'submission', label: 'Tax Submission' },
-    { id: 'remarks', label: 'Remarks' },
-  ];
+  const documentsList: DocumentProvidedItem[] =
+    liveForm.documentsProvided && liveForm.documentsProvided.length > 0
+      ? liveForm.documentsProvided
+      : createDefaultDocumentsProvided(liveForm.module, liveForm.jobType);
+  const docsReceivedCount = documentsList.filter((d) => d.status === 'Received').length;
+  const docsApplicableCount = documentsList.filter((d) => d.status !== 'N/A').length;
+  const docsPendingCount = documentsList.filter((d) => d.status === 'Pending').length;
+  const docsNaCount = documentsList.filter((d) => d.status === 'N/A').length;
+  const docsCountBadge = `(${docsReceivedCount}/${docsApplicableCount})`;
+
+  const updateDocumentItem = (
+    docId: string,
+    patch: Partial<DocumentProvidedItem>
+  ) => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const nextList = documentsList.map((d) => {
+      if (d.id !== docId) return d;
+      const updated = { ...d, ...patch };
+      if (patch.status === 'Received' && !updated.receivedDate) {
+        updated.receivedDate = todayIso;
+      }
+      return updated;
+    });
+    patchForm({ documentsProvided: nextList });
+  };
+
+  const removeDocumentItem = (docId: string) => {
+    const nextList = documentsList.filter((d) => d.id !== docId);
+    patchForm({ documentsProvided: nextList });
+  };
+
+  const handleAddCustomDocument = () => {
+    const trimmed = customDocTitle.trim();
+    if (!trimmed || effectiveReadOnly) return;
+    const newItem: DocumentProvidedItem = {
+      id: `doc_custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      item: trimmed.slice(0, 160),
+      status: 'Pending',
+      receivedDate: '',
+      notes: '',
+      isCustom: true,
+    };
+    patchForm({ documentsProvided: [...documentsList, newItem] });
+    setCustomDocTitle('');
+  };
+
+  const handleResetDefaultDocuments = () => {
+    if (effectiveReadOnly) return;
+    patchForm({
+      documentsProvided: createDefaultDocumentsProvided(liveForm.module, liveForm.jobType),
+    });
+  };
+
+  const TABS: ReadonlyArray<{ id: JobModalTab; label: string }> =
+    modalVariant === 'individual'
+      ? [
+          { id: 'basic', label: '1. Basic & Deadline' },
+          { id: 'documents', label: `2. Documents Provided ${docsCountBadge}` },
+          { id: 'submission', label: '3. Tax Return & Payment' },
+          { id: 'remarks', label: '4. Fee & Remarks' },
+          { id: 'audit', label: `5. Audit Trail${job ? ` (${jobAuditLog.length})` : ''}` },
+        ]
+      : modalVariant === 'forme'
+      ? [
+          { id: 'basic', label: '1. Employer & Deadline' },
+          { id: 'documents', label: `2. Documents Provided ${docsCountBadge}` },
+          { id: 'submission', label: '3. Form E & CP8D Submission' },
+          { id: 'remarks', label: '4. Fee & Remarks' },
+          { id: 'audit', label: `5. Audit Trail${job ? ` (${jobAuditLog.length})` : ''}` },
+        ]
+      : modalVariant === 'adhoc'
+      ? [
+          { id: 'basic', label: '1. Engagement Details' },
+          { id: 'documents', label: `2. Documents Provided ${docsCountBadge}` },
+          { id: 'submission', label: '3. Progress & Deliverables' },
+          { id: 'remarks', label: '4. Fee & Remarks' },
+          { id: 'audit', label: `5. Audit Trail${job ? ` (${jobAuditLog.length})` : ''}` },
+        ]
+      : [
+          { id: 'basic', label: 'Basic' },
+          { id: 'deadlines', label: 'Deadlines' },
+          { id: 'documents', label: `Documents Provided ${docsCountBadge}` },
+          { id: 'progress', label: 'Progress & Submission' },
+          { id: 'submission', label: 'Tax Submission' },
+          { id: 'remarks', label: 'Remarks' },
+          { id: 'audit', label: `Audit Trail${job ? ` (${jobAuditLog.length})` : ''}` },
+        ];
+
+  const activeTab: JobModalTab = TABS.some((t) => t.id === tab) ? tab : 'basic';
+
+  const renderDocumentsProvidedTab = () => {
+    const pct =
+      docsApplicableCount > 0 ? Math.round((docsReceivedCount / docsApplicableCount) * 100) : 100;
+    return (
+      <div className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200">
+          <div className="flex items-center gap-2">
+            <FileCheck2 className="w-4 h-4 text-teal-700 shrink-0" />
+            <div>
+              <div className="text-xs font-semibold text-slate-900">
+                Documents Provided Checklist{' '}
+                <span className="font-mono text-teal-700">{docsCountBadge}</span>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {docsReceivedCount} Received · {docsPendingCount} Pending
+                {docsNaCount > 0 ? ` · ${docsNaCount} N/A` : ''}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="w-28 h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-teal-600 transition-all"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            <span className="text-[11px] font-mono font-semibold text-slate-700">{pct}%</span>
+            {!effectiveReadOnly && (
+              <button
+                type="button"
+                onClick={handleResetDefaultDocuments}
+                className="text-[11px] font-medium text-slate-500 hover:text-teal-700 hover:underline"
+                title="Reset to default document checklist for this job category"
+              >
+                Reset Defaults
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white">
+          <table className="w-full text-xs border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="w-8 px-2.5 py-2 text-center font-semibold">#</th>
+                <th className="px-3 py-2 text-left font-semibold min-w-[230px]">Document Item</th>
+                <th className="px-2.5 py-2 text-left font-semibold w-[125px]">Status</th>
+                <th className="px-2.5 py-2 text-left font-semibold w-[140px]">Received Date</th>
+                <th className="px-2.5 py-2 text-left font-semibold min-w-[180px]">Notes</th>
+                {!effectiveReadOnly && (
+                  <th className="w-9 px-2 py-2 text-center font-semibold" aria-label="Remove" />
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {documentsList.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={effectiveReadOnly ? 5 : 6}
+                    className="px-4 py-8 text-center text-xs text-slate-500"
+                  >
+                    No document checklist items yet. Add a custom document below or click Reset Defaults.
+                  </td>
+                </tr>
+              ) : (
+                documentsList.map((docItem, index) => {
+                  const statusColorCls =
+                    docItem.status === 'Received'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : docItem.status === 'N/A'
+                      ? 'bg-slate-100 text-slate-500 border-slate-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200';
+                  return (
+                    <tr
+                      key={docItem.id}
+                      className={docItem.status === 'N/A' ? 'bg-slate-50/50' : 'hover:bg-slate-50/70'}
+                    >
+                      <td className="px-2.5 py-2 text-center font-mono text-[11px] text-slate-400">
+                        {index + 1}
+                      </td>
+                      <td className="px-3 py-2">
+                        {docItem.isCustom && !effectiveReadOnly ? (
+                          <input
+                            type="text"
+                            maxLength={160}
+                            value={docItem.item}
+                            onChange={(e) =>
+                              updateDocumentItem(docItem.id, { item: e.target.value })
+                            }
+                            className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-teal-600"
+                          />
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`font-medium ${
+                                docItem.status === 'N/A'
+                                  ? 'line-through text-slate-400'
+                                  : 'text-slate-800'
+                              }`}
+                            >
+                              {docItem.item}
+                            </span>
+                            {docItem.isCustom && (
+                              <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200">
+                                Custom
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <select
+                          disabled={effectiveReadOnly}
+                          value={docItem.status}
+                          onChange={(e) =>
+                            updateDocumentItem(docItem.id, {
+                              status: e.target.value as DocumentProvidedStatus,
+                            })
+                          }
+                          className={`w-full px-2 py-1 text-xs font-medium rounded border focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-70 ${statusColorCls}`}
+                        >
+                          <option value="Pending">Pending</option>
+                          <option value="Received">Received</option>
+                          <option value="N/A">N/A</option>
+                        </select>
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="date"
+                          disabled={effectiveReadOnly || docItem.status === 'N/A'}
+                          value={docItem.receivedDate || ''}
+                          onChange={(e) =>
+                            updateDocumentItem(docItem.id, { receivedDate: e.target.value })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-400"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="text"
+                          maxLength={250}
+                          disabled={effectiveReadOnly}
+                          value={docItem.notes || ''}
+                          onChange={(e) =>
+                            updateDocumentItem(docItem.id, { notes: e.target.value })
+                          }
+                          placeholder="e.g. Via WhatsApp / Partial"
+                          className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
+                        />
+                      </td>
+                      {!effectiveReadOnly && (
+                        <td className="px-2 py-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => removeDocumentItem(docItem.id)}
+                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="Remove document item"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {!effectiveReadOnly && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              type="text"
+              maxLength={160}
+              value={customDocTitle}
+              onChange={(e) => setCustomDocTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddCustomDocument();
+                }
+              }}
+              placeholder="Enter custom document name (e.g. Hire Purchase Schedule, Donation Receipt)..."
+              className="flex-1 min-w-[240px] px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+            />
+            <button
+              type="button"
+              onClick={handleAddCustomDocument}
+              disabled={!customDocTitle.trim()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md disabled:opacity-50 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Custom Document
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const billingStatusOptions = buildDynamicSelectOptions(
+    getSettingsByGroup('BILLING_STATUS'),
+    BILLING_STATUS_OPTIONS,
+    liveForm.billingStatus
+  );
+
+  const renderAuditTrailTable = () => (
+    <div className="space-y-2.5">
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+        <History className="w-3.5 h-3.5 text-teal-700" />
+        <span>Job Change &amp; Handover History ({jobAuditLog.length})</span>
+      </div>
+      {!job || jobAuditLog.length === 0 ? (
+        <div className="p-6 rounded-lg border border-dashed border-slate-200 text-center text-xs text-slate-500">
+          {job
+            ? 'No audit log entries recorded yet for this job.'
+            : 'Audit trail entries will be recorded automatically once this job is created.'}
+        </div>
+      ) : (
+        <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
+          <table className="w-full text-[11px] border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+              <tr>
+                <th className="px-2.5 py-1.5 text-left font-semibold">Date</th>
+                <th className="px-2.5 py-1.5 text-left font-semibold">Transition</th>
+                <th className="px-2.5 py-1.5 text-left font-semibold">User</th>
+                <th className="px-2.5 py-1.5 text-left font-semibold">Notes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {jobAuditLog.slice(0, 30).map((h) => (
+                <tr key={h.id}>
+                  <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
+                    {h.timestamp?.toDate
+                      ? h.timestamp.toDate().toLocaleDateString('en-MY', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })
+                      : 'Just now'}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-slate-700 whitespace-nowrap">
+                    {h.action === 'PIC_HANDOVER' ? (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-semibold">
+                          PIC Handover
+                        </span>
+                        <span>
+                          {h.oldStatus || 'Unassigned'} → {h.newStatus || 'Unassigned'}
+                        </span>
+                      </span>
+                    ) : h.oldStatus ? (
+                      `${h.oldStatus} → ${h.newStatus}`
+                    ) : (
+                      h.newStatus
+                    )}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{h.user}</td>
+                  <td className="px-2.5 py-1.5 text-slate-600">{h.remarks}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 no-print">
@@ -674,7 +1248,7 @@ export const JobModal: React.FC<JobModalProps> = ({
           </button>
         </div>
 
-        {/* 5 Compact Tabs */}
+        {/* Category-Tailored Compact Tabs */}
         <div className="px-5 pt-1.5 border-b border-slate-200 bg-white flex items-center gap-1 overflow-x-auto shrink-0">
           {TABS.map((t) => (
             <button
@@ -682,7 +1256,7 @@ export const JobModal: React.FC<JobModalProps> = ({
               type="button"
               onClick={() => setTab(t.id)}
               className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                tab === t.id
+                activeTab === t.id
                   ? 'border-teal-700 text-teal-800 bg-teal-50/40'
                   : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
               }`}
@@ -709,8 +1283,763 @@ export const JobModal: React.FC<JobModalProps> = ({
               ))}
             </datalist>
 
+            {/* ==================== NON-CORPORATE MODAL VIEWS (Individual, Form E, Ad Hoc) ==================== */}
+            {isNonCorporateModal && activeTab === 'basic' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className={labelCls}>Job ID *</label>
+                    <input
+                      required
+                      maxLength={40}
+                      disabled={effectiveReadOnly}
+                      value={liveForm.jobCode}
+                      onChange={(e) => patchForm({ jobCode: e.target.value })}
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <ClientSelectorField
+                      clients={clients}
+                      value={liveForm.clientId}
+                      onSelectClient={handleSelectClient}
+                      disabled={effectiveReadOnly}
+                      label={
+                        modalVariant === 'forme'
+                          ? 'Employer Selector (Search by Client ID, Company Name, SSM No. or TIN) *'
+                          : 'Client Selector (Search by ID, Name, IC/SSM No. or TIN) *'
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>Client ID *</label>
+                    <input
+                      required
+                      maxLength={40}
+                      disabled={effectiveReadOnly}
+                      value={liveForm.clientId}
+                      onChange={(e) => {
+                        const nextClientId = e.target.value;
+                        const matched = findMatchedClient({ clientId: nextClientId }, clientLookup);
+                        if (matched) {
+                          patchForm({
+                            clientId: nextClientId,
+                            clientDocId: matched.id,
+                            clientName: liveForm.clientName || matched.clientName,
+                            taxPic: liveForm.taxPic || matched.taxPic,
+                          });
+                        } else {
+                          patchForm({ clientId: nextClientId });
+                        }
+                      }}
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+
+                  {modalVariant === 'forme' ? (
+                    <>
+                      <div className="sm:col-span-2">
+                        <label className={labelCls}>Employer Name *</label>
+                        <input
+                          required
+                          maxLength={200}
+                          disabled={effectiveReadOnly}
+                          value={liveForm.clientName}
+                          onChange={(e) => patchForm({ clientName: e.target.value })}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>E Number (Client Master)</label>
+                        <div className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md text-slate-700 truncate">
+                          {matchedClientRecord?.eNumber?.trim() || '— Not set —'}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className={labelCls}>Client Name *</label>
+                      <input
+                        required
+                        maxLength={200}
+                        disabled={effectiveReadOnly}
+                        value={liveForm.clientName}
+                        onChange={(e) => patchForm({ clientName: e.target.value })}
+                        className={inputCls}
+                      />
+                    </div>
+                  )}
+
+                  {modalVariant === 'individual' && (
+                    <>
+                      <div>
+                        <label className={labelCls}>YA *</label>
+                        <input
+                          maxLength={16}
+                          disabled={effectiveReadOnly}
+                          value={liveForm.ya}
+                          onChange={(e) => {
+                            const nextYa = e.target.value;
+                            const isTpTfBiz =
+                              (liveForm.jobType === 'Form TP' || liveForm.jobType === 'Form TF') &&
+                              (liveForm.originalStatutoryDeadline || '').endsWith('-06-30');
+                            const dl = computeNonCorporateDeadlines(
+                              'Individual',
+                              liveForm.jobType || 'Form BE',
+                              nextYa,
+                              isTpTfBiz
+                            );
+                            patchForm(
+                              {
+                                ya: nextYa,
+                                originalStatutoryDeadline: dl.statutory,
+                                lhdnEot1: dl.grace,
+                              },
+                              false
+                            );
+                          }}
+                          placeholder="2025"
+                          className={`${inputCls} font-mono tabular-nums`}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Form Type *</label>
+                        <select
+                          disabled={effectiveReadOnly}
+                          value={liveForm.jobType || 'Form BE'}
+                          onChange={(e) => {
+                            const nextType = e.target.value as JobType;
+                            const dl = computeNonCorporateDeadlines(
+                              'Individual',
+                              nextType,
+                              liveForm.ya,
+                              false
+                            );
+                            const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+                              ? createDefaultDocumentsProvided('Individual', nextType)
+                              : form.documentsProvided;
+                            patchForm(
+                              {
+                                jobType: nextType,
+                                formType: nextType,
+                                originalStatutoryDeadline: dl.statutory,
+                                lhdnEot1: dl.grace,
+                                documentsProvided: nextDocs,
+                              },
+                              false
+                            );
+                          }}
+                          className={inputCls}
+                        >
+                          {INDIVIDUAL_FORM_TYPES.map((ft) => (
+                            <option key={ft} value={ft}>
+                              {formatJobTypeOptionLabel(ft)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </>
+                  )}
+
+                  {modalVariant === 'forme' && (
+                    <div>
+                      <label className={labelCls}>YA *</label>
+                      <input
+                        maxLength={16}
+                        disabled={effectiveReadOnly}
+                        value={liveForm.ya}
+                        onChange={(e) => {
+                          const nextYa = e.target.value;
+                          const dl = computeNonCorporateDeadlines('Form E', 'Form E', nextYa);
+                          patchForm(
+                            {
+                              ya: nextYa,
+                              originalStatutoryDeadline: dl.statutory,
+                              lhdnEot1: dl.grace,
+                            },
+                            false
+                          );
+                        }}
+                        placeholder="2025"
+                        className={`${inputCls} font-mono tabular-nums`}
+                      />
+                    </div>
+                  )}
+
+                  {modalVariant === 'adhoc' && (
+                    <>
+                      <div>
+                        <label className={labelCls}>Engagement / Task Type *</label>
+                        <select
+                          disabled={effectiveReadOnly}
+                          value={liveForm.jobType || 'ROS'}
+                          onChange={(e) => {
+                            const nextType = e.target.value as JobType;
+                            const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+                              ? createDefaultDocumentsProvided('Ad Hoc', nextType)
+                              : form.documentsProvided;
+                            patchForm({
+                              jobType: nextType,
+                              formType: nextType,
+                              documentsProvided: nextDocs,
+                            });
+                          }}
+                          className={inputCls}
+                        >
+                          {ADHOC_TASK_TYPES.map((t) => (
+                            <option key={t} value={t}>
+                              {formatJobTypeOptionLabel(t)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2 lg:col-span-3">
+                        <label className={labelCls}>Service / Task Description</label>
+                        <input
+                          maxLength={240}
+                          disabled={effectiveReadOnly}
+                          value={liveForm.serviceDescription || ''}
+                          onChange={(e) => patchForm({ serviceDescription: e.target.value })}
+                          placeholder="e.g. ROS Annual Return Filing / LHDN Field Audit YA 2022–2024 / CKHT 1A Disposal"
+                          className={inputCls}
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div>
+                    <label className={labelCls}>PIC</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={(liveForm.taxPic || '').trim() === '-' ? '' : liveForm.taxPic || ''}
+                      onChange={(e) => patchForm({ taxPic: e.target.value })}
+                      className={inputCls}
+                    >
+                      {staffAssignOptions.map((opt) => (
+                        <option key={`nc-pic-${opt.value || '__blank__'}`} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {liveForm.previousPic && (
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        Prev: <span className="font-medium text-slate-700">{liveForm.previousPic}</span>
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className={labelCls}>Reviewer</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={(liveForm.reviewer || '').trim() === '-' ? '' : liveForm.reviewer || ''}
+                      onChange={(e) => patchForm({ reviewer: e.target.value })}
+                      className={inputCls}
+                    >
+                      {staffAssignOptions.map((opt) => (
+                        <option key={`nc-rev-${opt.value || '__blank__'}`} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>Overall Status</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={liveForm.status}
+                      onChange={(e) =>
+                        patchForm({
+                          status: e.target.value,
+                          statusDate: liveForm.statusDate || new Date().toISOString().slice(0, 10),
+                        })
+                      }
+                      className={inputCls}
+                    >
+                      {statusOptions.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {modalVariant === 'adhoc' && (
+                    <>
+                      <div>
+                        <label className={labelCls}>
+                          Target Due Date
+                          {liveForm.jobType === 'ROS' && (
+                            <span className="ml-1.5 inline-block text-[10px] font-medium text-teal-700">
+                              (Due within 60 days after AGM)
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="date"
+                          disabled={effectiveReadOnly}
+                          value={liveForm.internalDeadline || ''}
+                          onChange={(e) => patchForm({ internalDeadline: e.target.value })}
+                          className={`${inputCls} font-mono tabular-nums`}
+                        />
+                        {liveForm.jobType === 'ROS' && (
+                          <p className="mt-1 text-[10px] text-teal-700 font-medium">
+                            Due within 60 days after AGM
+                            {matchedClientRecord?.lastAgmDate && (
+                              <span className="ml-1 font-mono text-slate-600">
+                                · Client Last AGM:{' '}
+                                {formatDateDDMMYYYY(matchedClientRecord.lastAgmDate)}
+                              </span>
+                            )}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label className={labelCls}>YA (Optional)</label>
+                        <input
+                          maxLength={16}
+                          disabled={effectiveReadOnly}
+                          value={liveForm.ya}
+                          onChange={(e) => patchForm({ ya: e.target.value })}
+                          placeholder="e.g. 2025"
+                          className={`${inputCls} font-mono tabular-nums`}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Statutory & e-Filing Deadline Card for Individual and Form E */}
+                {(modalVariant === 'individual' || modalVariant === 'forme') && (() => {
+                  const isTpOrTf =
+                    modalVariant === 'individual' &&
+                    (liveForm.jobType === 'Form TP' || liveForm.jobType === 'Form TF');
+                  const isTpTfBusiness =
+                    isTpOrTf && (liveForm.originalStatutoryDeadline || '').endsWith('-06-30');
+                  const statutoryHint =
+                    modalVariant === 'forme'
+                      ? '(31 Mar)'
+                      : liveForm.jobType === 'Form BE' || (isTpOrTf && !isTpTfBusiness)
+                      ? '(30 Apr)'
+                      : '(30 Jun)';
+                  const graceHint =
+                    modalVariant === 'forme'
+                      ? '(30 Apr)'
+                      : liveForm.jobType === 'Form BE' || (isTpOrTf && !isTpTfBusiness)
+                      ? '(15 May)'
+                      : '(15 Jul)';
+
+                  return (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                          <CalendarClock className="w-4 h-4 text-teal-700" />
+                          <span>
+                            {modalVariant === 'forme'
+                              ? 'Borang E Statutory & e-Filing Deadlines'
+                              : `${liveForm.jobType || 'Individual'} Statutory & e-Filing Deadlines`}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono text-slate-600">
+                          Final Deadline:{' '}
+                          <strong className={overdueDays > 0 ? 'text-rose-700' : 'text-teal-800'}>
+                            {deadlineAnalysis.finalApplicableDeadline
+                              ? formatDateDDMMYYYY(deadlineAnalysis.finalApplicableDeadline)
+                              : '—'}
+                          </strong>
+                        </span>
+                      </div>
+
+                      {isTpOrTf && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <span className="text-[11px] text-slate-500">Deadline Basis:</span>
+                          <button
+                            type="button"
+                            disabled={effectiveReadOnly}
+                            onClick={() => {
+                              const dl = computeNonCorporateDeadlines(
+                                'Individual',
+                                liveForm.jobType,
+                                liveForm.ya,
+                                false
+                              );
+                              patchForm(
+                                {
+                                  originalStatutoryDeadline: dl.statutory,
+                                  lhdnEot1: dl.grace,
+                                },
+                                false
+                              );
+                            }}
+                            className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                              !isTpTfBusiness
+                                ? 'bg-teal-700 text-white border-teal-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            Non-Business (30 Apr / 15 May)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={effectiveReadOnly}
+                            onClick={() => {
+                              const dl = computeNonCorporateDeadlines(
+                                'Individual',
+                                liveForm.jobType,
+                                liveForm.ya,
+                                true
+                              );
+                              patchForm(
+                                {
+                                  originalStatutoryDeadline: dl.statutory,
+                                  lhdnEot1: dl.grace,
+                                },
+                                false
+                              );
+                            }}
+                            className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                              isTpTfBusiness
+                                ? 'bg-teal-700 text-white border-teal-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            With Business Income (30 Jun / 15 Jul)
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className={labelCls}>
+                            Statutory Due Date{' '}
+                            <span className="text-slate-400 font-normal">{statutoryHint}</span>
+                          </label>
+                          <input
+                            type="date"
+                            disabled={effectiveReadOnly}
+                            value={liveForm.originalStatutoryDeadline || ''}
+                            onChange={(e) =>
+                              patchForm({ originalStatutoryDeadline: e.target.value })
+                            }
+                            className={`${inputCls} font-mono tabular-nums`}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelCls}>
+                            {modalVariant === 'forme'
+                              ? 'e-Filing Due Date'
+                              : 'e-Filing Grace Date'}{' '}
+                            <span className="text-slate-400 font-normal">{graceHint}</span>
+                          </label>
+                          <input
+                            type="date"
+                            disabled={effectiveReadOnly}
+                            value={liveForm.lhdnEot1 || ''}
+                            onChange={(e) => patchForm({ lhdnEot1: e.target.value })}
+                            className={`${inputCls} font-mono tabular-nums`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* SHARED DOCUMENTS PROVIDED TAB (ALL JOB CATEGORIES) */}
+            {activeTab === 'documents' && renderDocumentsProvidedTab()}
+
+            {/* NON-CORPORATE TAB 2: INDIVIDUAL (Tax Return & Payment) */}
+            {modalVariant === 'individual' && activeTab === 'submission' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                <div>
+                  <label className={labelCls}>Return Submission Status</label>
+                  <select
+                    disabled={effectiveReadOnly}
+                    value={liveForm.submissionStatus || ''}
+                    onChange={(e) => patchForm({ submissionStatus: e.target.value })}
+                    className={inputCls}
+                  >
+                    <option value="">— Select —</option>
+                    {SUBMISSION_SUBSTATUS_OPTIONS.map((o) => (
+                      <option key={o} value={o}>
+                        {o}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>Submission Date</label>
+                  <input
+                    type="date"
+                    disabled={effectiveReadOnly}
+                    value={liveForm.submissionDate || ''}
+                    onChange={(e) => patchForm({ submissionDate: e.target.value })}
+                    className={`${inputCls} font-mono tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>e-Filing Ack / Ref No.</label>
+                  <input
+                    maxLength={80}
+                    disabled={effectiveReadOnly}
+                    value={liveForm.eFilingAckNo || liveForm.submissionReference || ''}
+                    onChange={(e) =>
+                      patchForm({
+                        eFilingAckNo: e.target.value,
+                        submissionReference: e.target.value,
+                      })
+                    }
+                    placeholder="MyTax e-Filing Acknowledgement No."
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Tax Payable / (Refundable) (RM)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    disabled={effectiveReadOnly}
+                    value={liveForm.finalTaxPayable ?? 0}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      patchForm({ finalTaxPayable: val, taxPayable: val });
+                    }}
+                    className={`${inputCls} font-mono tabular-nums text-right font-semibold`}
+                  />
+                  <p className="mt-1 text-[10px] text-slate-400">
+                    Use negative amount (e.g. -1250.00) for tax refundable.
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls}>Payment Due Date</label>
+                  <input
+                    type="date"
+                    disabled={effectiveReadOnly}
+                    value={liveForm.finalTaxPayableDate || ''}
+                    onChange={(e) => patchForm({ finalTaxPayableDate: e.target.value })}
+                    className={`${inputCls} font-mono tabular-nums`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* NON-CORPORATE TAB 2: FORM E (Form E & CP8D Submission) */}
+            {modalVariant === 'forme' && activeTab === 'submission' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className={labelCls}>Form E Submission Status</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={liveForm.formEStatus || 'Pending'}
+                      onChange={(e) => patchForm({ formEStatus: e.target.value })}
+                      className={inputCls}
+                    >
+                      {SUBMISSION_SUBSTATUS_OPTIONS.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Form E Submission Date</label>
+                    <input
+                      type="date"
+                      disabled={effectiveReadOnly}
+                      value={liveForm.submissionDate || ''}
+                      onChange={(e) => patchForm({ submissionDate: e.target.value })}
+                      className={`${inputCls} font-mono tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>e-Filing Ack / Ref No.</label>
+                    <input
+                      maxLength={80}
+                      disabled={effectiveReadOnly}
+                      value={liveForm.eFilingAckNo || liveForm.submissionReference || ''}
+                      onChange={(e) =>
+                        patchForm({
+                          eFilingAckNo: e.target.value,
+                          submissionReference: e.target.value,
+                        })
+                      }
+                      placeholder="MyTax Form E Acknowledgement No."
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                </div>
+                <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className={labelCls}>C.P.8D Status</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={liveForm.cp8dStatus || 'Pending'}
+                      onChange={(e) => patchForm({ cp8dStatus: e.target.value })}
+                      className={inputCls}
+                    >
+                      {SUBMISSION_SUBSTATUS_OPTIONS.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>EA Form Status</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={liveForm.formEaStatus || 'Pending'}
+                      onChange={(e) => patchForm({ formEaStatus: e.target.value })}
+                      className={inputCls}
+                    >
+                      {SUBMISSION_SUBSTATUS_OPTIONS.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* NON-CORPORATE TAB 2: AD HOC (Progress & Deliverables) */}
+            {modalVariant === 'adhoc' && activeTab === 'submission' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className={labelCls}>Deliverable / Filing Status</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={liveForm.submissionStatus || ''}
+                      onChange={(e) => patchForm({ submissionStatus: e.target.value })}
+                      className={inputCls}
+                    >
+                      <option value="">— Select —</option>
+                      {SUBMISSION_SUBSTATUS_OPTIONS.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Completion / Submission Date</label>
+                    <input
+                      type="date"
+                      disabled={effectiveReadOnly}
+                      value={liveForm.completedDate || liveForm.submissionDate || ''}
+                      onChange={(e) =>
+                        patchForm({
+                          completedDate: e.target.value,
+                          submissionDate: e.target.value,
+                        })
+                      }
+                      className={`${inputCls} font-mono tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>LHDN / Case Reference No.</label>
+                    <input
+                      maxLength={80}
+                      disabled={effectiveReadOnly}
+                      value={liveForm.letterRefNo || liveForm.submissionReference || ''}
+                      onChange={(e) =>
+                        patchForm({
+                          letterRefNo: e.target.value,
+                          submissionReference: e.target.value,
+                        })
+                      }
+                      placeholder="e.g. LHDN.KL/AUDIT/2026/112"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className={labelCls}>Action Notes &amp; Deliverables Summary</label>
+                  <textarea
+                    rows={4}
+                    maxLength={2000}
+                    disabled={effectiveReadOnly}
+                    value={liveForm.actionNotes || ''}
+                    onChange={(e) => patchForm({ actionNotes: e.target.value })}
+                    placeholder="Key findings, LHDN reply milestones, deliverables submitted, or pending follow-ups..."
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* NON-CORPORATE TAB 3: FEE & REMARKS */}
+            {isNonCorporateModal && activeTab === 'remarks' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className={labelCls}>Agreed Fee (RM)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      disabled={effectiveReadOnly}
+                      value={liveForm.feeAmount ?? 0}
+                      onChange={(e) => patchForm({ feeAmount: Number(e.target.value) })}
+                      className={`${inputCls} font-mono tabular-nums text-right`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Billing / Work Done Status</label>
+                    <select
+                      disabled={effectiveReadOnly}
+                      value={liveForm.billingStatus || 'Unbilled WIP'}
+                      onChange={(e) => patchForm({ billingStatus: e.target.value })}
+                      className={inputCls}
+                    >
+                      {billingStatusOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className={labelCls}>Job Remarks</label>
+                  <textarea
+                    rows={4}
+                    maxLength={2000}
+                    disabled={effectiveReadOnly}
+                    value={liveForm.remarks}
+                    onChange={(e) => patchForm({ remarks: e.target.value })}
+                    placeholder="Key filing remarks, follow-up notes, client queries..."
+                    className={inputCls}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelCls}>Internal Audit Notes (Logged on Save)</label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    disabled={effectiveReadOnly}
+                    value={auditRemarks}
+                    onChange={(e) => setAuditRemarks(e.target.value)}
+                    placeholder="Optional internal audit note appended to this job's immutable history on save..."
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* NON-CORPORATE TAB 4: AUDIT TRAIL */}
+            {isNonCorporateModal && activeTab === 'audit' && renderAuditTrailTable()}
+
+            {/* ==================== CORPORATE FORM C 5-TAB VIEW (100% UNCHANGED) ==================== */}
             {/* TAB 1: BASIC */}
-            {tab === 'basic' && (
+            {!isNonCorporateModal && activeTab === 'basic' && (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
@@ -925,7 +2254,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             )}
 
             {/* TAB 2: DEADLINES */}
-            {tab === 'deadlines' && (
+            {!isNonCorporateModal && activeTab === 'deadlines' && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1195,7 +2524,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             )}
 
             {/* TAB 3: PROGRESS & DOCUMENTS (4-Column Grid) */}
-            {tab === 'progress' && (
+            {!isNonCorporateModal && activeTab === 'progress' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className={labelCls}>Overall Status</label>
@@ -1390,7 +2719,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             )}
 
             {/* TAB 4: TAX SUBMISSION (4-Column Grid) */}
-            {tab === 'submission' && (
+            {!isNonCorporateModal && activeTab === 'submission' && (
               <div className="space-y-4">
                 {isFormC && (
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-sky-50 border border-sky-200 text-[11px] text-sky-900">
@@ -1604,15 +2933,44 @@ export const JobModal: React.FC<JobModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="sm:col-span-2">
-                    <label className={labelCls}>Balance Tax Due Date</label>
-                    <input
-                      type="date"
-                      disabled={effectiveReadOnly}
-                      value={liveForm.finalTaxPayableDate}
-                      onChange={(e) => patchForm({ finalTaxPayableDate: e.target.value })}
-                      className={`${inputCls} font-mono tabular-nums`}
-                    />
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                    <div>
+                      <label className={labelCls}>Balance Tax Due Date</label>
+                      <input
+                        type="date"
+                        disabled={effectiveReadOnly}
+                        value={liveForm.finalTaxPayableDate}
+                        onChange={(e) => patchForm({ finalTaxPayableDate: e.target.value })}
+                        className={`${inputCls} font-mono tabular-nums`}
+                      />
+                    </div>
+                    <div className="sm:pt-5">
+                      <label
+                        className={`flex items-start gap-2 px-2.5 py-1.5 rounded-md border text-xs transition-colors ${
+                          liveForm.trackTaxPayment
+                            ? 'bg-teal-50/70 border-teal-200 text-teal-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        } ${effectiveReadOnly ? 'opacity-70' : 'cursor-pointer hover:border-teal-300'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={effectiveReadOnly}
+                          checked={Boolean(liveForm.trackTaxPayment)}
+                          onChange={(e) => patchForm({ trackTaxPayment: e.target.checked })}
+                          className="mt-0.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600/30"
+                        />
+                        <span className="leading-tight">
+                          <span className="font-semibold block">Track in Tax Payment Monitor</span>
+                          <span className="text-[10px] text-slate-500 block mt-0.5">
+                            {matchedClientRecord?.taxPaymentService === 'Yes'
+                              ? 'Auto-checked (Client Master: Tax Payment Service = Yes)'
+                              : liveForm.trackTaxPayment
+                              ? 'One-off tracking enabled for this job'
+                              : 'Client self-pays — check to track this balance tax'}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 </div>
 
@@ -1673,8 +3031,8 @@ export const JobModal: React.FC<JobModalProps> = ({
               </div>
             )}
 
-            {/* TAB 5: REMARKS & INTERNAL AUDIT NOTES */}
-            {tab === 'remarks' && (
+            {/* TAB 6: REMARKS & INTERNAL AUDIT NOTES */}
+            {!isNonCorporateModal && activeTab === 'remarks' && (
               <div className="space-y-4">
                 <div>
                   <label className={labelCls}>Job Remarks</label>
@@ -1701,70 +3059,11 @@ export const JobModal: React.FC<JobModalProps> = ({
                     className={inputCls}
                   />
                 </div>
-
-                {job && (
-                  <div className="pt-2 border-t border-slate-200 space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                      <History className="w-3.5 h-3.5 text-teal-700" />
-                      <span>Audit Trail ({jobAuditLog.length})</span>
-                    </div>
-                    {jobAuditLog.length === 0 ? (
-                      <p className="text-[11px] text-slate-500">
-                        No audit log entries recorded yet for this job.
-                      </p>
-                    ) : (
-                      <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg">
-                        <table className="w-full text-[11px] border-collapse">
-                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
-                            <tr>
-                              <th className="px-2.5 py-1.5 text-left font-semibold">Date</th>
-                              <th className="px-2.5 py-1.5 text-left font-semibold">Transition</th>
-                              <th className="px-2.5 py-1.5 text-left font-semibold">User</th>
-                              <th className="px-2.5 py-1.5 text-left font-semibold">Notes</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {jobAuditLog.slice(0, 20).map((h) => (
-                              <tr key={h.id}>
-                                <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
-                                  {h.timestamp?.toDate
-                                    ? h.timestamp.toDate().toLocaleDateString('en-MY', {
-                                        day: '2-digit',
-                                        month: 'short',
-                                        year: 'numeric',
-                                      })
-                                    : 'Just now'}
-                                </td>
-                                <td className="px-2.5 py-1.5 text-slate-700 whitespace-nowrap">
-                                  {h.action === 'PIC_HANDOVER' ? (
-                                    <span className="inline-flex items-center gap-1">
-                                      <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-semibold">
-                                        PIC Handover
-                                      </span>
-                                      <span>
-                                        {h.oldStatus || 'Unassigned'} → {h.newStatus || 'Unassigned'}
-                                      </span>
-                                    </span>
-                                  ) : h.oldStatus ? (
-                                    `${h.oldStatus} → ${h.newStatus}`
-                                  ) : (
-                                    h.newStatus
-                                  )}
-                                </td>
-                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">
-                                  {h.user}
-                                </td>
-                                <td className="px-2.5 py-1.5 text-slate-600">{h.remarks}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             )}
+
+            {/* TAB 7: CORPORATE AUDIT TRAIL */}
+            {!isNonCorporateModal && activeTab === 'audit' && renderAuditTrailTable()}
           </div>
 
           {/* Footer */}

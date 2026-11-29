@@ -4,6 +4,12 @@ import { useOptionalData } from '../context/DataContext';
 
 const DEFAULT_PINNED_FALLBACK = ['clientId', 'clientName'];
 
+// Preserve saved Corporate column layouts seamlessly when migrating from jobs_v4_corporate -> jobs_corporate
+const LEGACY_MODULE_KEY_ALIASES: Record<string, string> = {
+  jobs_corporate: 'jobs_v4_corporate',
+  jobs_all: 'jobs_v4_all',
+};
+
 function getV2StorageKey(moduleKey: string): string {
   return `tpms_cols_${moduleKey}_v2`;
 }
@@ -166,6 +172,23 @@ function readLocalPrefs(
       const migrated = sanitizePrefs(JSON.parse(legacyRaw), columns, defaultPinnedKeys, true);
       return { prefs: migrated, foundInStorage: true };
     }
+    const aliasKey = LEGACY_MODULE_KEY_ALIASES[moduleKey];
+    if (aliasKey) {
+      const aliasV2Raw = localStorage.getItem(getV2StorageKey(aliasKey));
+      if (aliasV2Raw) {
+        return {
+          prefs: sanitizePrefs(JSON.parse(aliasV2Raw), columns, defaultPinnedKeys, false),
+          foundInStorage: true,
+        };
+      }
+      const aliasLegacyRaw = localStorage.getItem(getLegacyStorageKey(aliasKey));
+      if (aliasLegacyRaw) {
+        return {
+          prefs: sanitizePrefs(JSON.parse(aliasLegacyRaw), columns, defaultPinnedKeys, true),
+          foundInStorage: true,
+        };
+      }
+    }
   } catch {
     // Ignore storage read/parse errors
   }
@@ -229,7 +252,10 @@ export function useColumnVisibility(
   }, [moduleKey, columnsSignature, pinnedSignature]);
 
   // Hydrate from Firestore userPreferences once loaded (or if a newer change arrived from another device/session)
-  const remotePref = dataCtx?.columnPreferences?.[moduleKey];
+  const aliasKey = LEGACY_MODULE_KEY_ALIASES[moduleKey];
+  const remotePref =
+    dataCtx?.columnPreferences?.[moduleKey] ??
+    (aliasKey ? dataCtx?.columnPreferences?.[aliasKey] : undefined);
   const remoteLoaded = Boolean(dataCtx?.columnPreferencesLoaded);
 
   useEffect(() => {

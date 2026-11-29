@@ -35,6 +35,7 @@ import {
   isIsoDateString,
   latestIsoDate,
 } from '../../lib/deadlineUtils';
+import { buildLoggedInStaffMatchKeys, matchesLoggedInStaff } from '../../lib/jobUtils';
 import {
   ExportColumn,
   exportTableToPdf,
@@ -238,8 +239,8 @@ const PRESET_OPTIONS: Array<{ id: PeriodPreset; label: string }> = [
 ];
 
 export const KpiPerformanceView: React.FC = () => {
-  const { isManagerOrAdmin, staffProfile } = useAuth();
-  const { jobs, staff } = useData();
+  const { isManagerOrAdmin, staffProfile, user } = useAuth();
+  const { jobs, staff, clients, history } = useData();
 
   const [preset, setPreset] = useState<PeriodPreset>('this-month');
   const [customStart, setCustomStart] = useState(() => {
@@ -248,10 +249,22 @@ export const KpiPerformanceView: React.FC = () => {
   });
   const [customEnd, setCustomEnd] = useState(() => toIsoLocal(new Date()));
   const [activeTab, setActiveTab] = useState<KpiTab>('executive');
+  const [showInactiveStaff, setShowInactiveStaff] = useState(false);
 
   const todayStr = useMemo(() => toIsoLocal(new Date()), []);
   const in30DaysStr = useMemo(() => addCalendarDays(todayStr, 30), [todayStr]);
-  const myStaffNameLower = (staffProfile?.staffName || '').trim().toLowerCase();
+
+  const myMatchKeys = useMemo(
+    () =>
+      buildLoggedInStaffMatchKeys({
+        staffId: staffProfile?.staffId,
+        staffName: staffProfile?.staffName,
+        email: staffProfile?.email,
+        userEmail: user?.email,
+        displayName: user?.displayName,
+      }),
+    [staffProfile, user]
+  );
 
   const period = useMemo(
     () => computePeriodBounds(preset, customStart, customEnd),
@@ -326,33 +339,145 @@ export const KpiPerformanceView: React.FC = () => {
     };
   }, [jobs, period, todayStr, in30DaysStr, activeStaffCount]);
 
-  // Staff Performance (PIC & Reviewer tables — strictly role-scoped)
-  const { picRows, reviewerRows } = useMemo(() => {
+  // Staff Performance (PIC & Reviewer tables — active-filtered by default, strictly role-scoped)
+  const {
+    picRows,
+    reviewerRows,
+    hiddenInactivePicCount,
+    hiddenInactiveReviewerCount,
+  } = useMemo(() => {
     interface StaffAgg {
       name: string;
+      isActive: boolean;
+      matchedStaffId?: string;
+      matchedStaffName?: string;
       activeOpen: number;
       completedPeriod: number;
       onTimeCompleted: number;
       overdueOpen: number;
+      handedOverJobs: number;
+      handedOverClients: number;
       totalAssigned: number;
     }
 
-    const buildTable = (roleField: 'taxPic' | 'reviewer'): StaffAgg[] => {
+    type StaffEntry = (typeof staff)[number];
+    const staffLookup = new Map<string, StaffEntry>();
+    for (const s of staff) {
+      const idKey = (s.staffId || '').trim().toLowerCase();
+      const nameKey = (s.staffName || '').trim().toLowerCase();
+      if (idKey) staffLookup.set(idKey, s);
+      if (nameKey) staffLookup.set(nameKey, s);
+    }
+
+    const resolveStaffMeta = (
+      rawName: string
+    ): { matched?: StaffEntry; isActive: boolean; isPlaceholder: boolean } => {
+      const clean = rawName.trim();
+      const lower = clean.toLowerCase();
+      if (!lower || lower === '-' || lower === 'to assign' || lower === 'unassigned') {
+        return { matched: undefined, isActive: false, isPlaceholder: true };
+      }
+
+      const candidates = new Set<string>();
+      candidates.add(lower);
+      candidates.add(lower.replace(/\s*\(\d+\)\s*$/, '').trim());
+      for (const part of lower.split(/\s*[—–-]\s*/)) {
+        const p = part.trim();
+        if (p) {
+          candidates.add(p);
+          candidates.add(p.replace(/\s*\(\d+\)\s*$/, '').trim());
+        }
+      }
+
+      for (const cand of candidates) {
+        const hit = staffLookup.get(cand);
+        if (hit) {
+          return { matched: hit, isActive: Boolean(hit.active), isPlaceholder: false };
+        }
+      }
+
+      return { matched: undefined, isActive: false, isPlaceholder: false };
+    };
+
+    const matchesStaffIdentity = (row: StaffAgg): boolean => {
+      if (matchesLoggedInStaff(row.name, myMatchKeys)) return true;
+      if (row.matchedStaffId && matchesLoggedInStaff(row.matchedStaffId, myMatchKeys)) return true;
+      if (row.matchedStaffName && matchesLoggedInStaff(row.matchedStaffName, myMatchKeys))
+        return true;
+      return false;
+    };
+
+    // Build deduplicated Handed Over counts per departing PIC
+    const handedOverJobIdsByKey = new Map<string, Set<string>>();
+    const handedOverJobDisplayByKey = new Map<string, string>();
+    const addHandedOverJob = (fromPicRaw: string, jobKey: string) => {
+      const clean = (fromPicRaw || '').trim();
+      const lower = clean.toLowerCase();
+      if (!lower || lower === '-' || lower === 'to assign' || lower === 'unassigned') return;
+      const meta = resolveStaffMeta(clean);
+      const bucketKey = meta.matched
+        ? `staff:${meta.matched.id}`
+        : `raw:${lower}`;
+      if (!handedOverJobIdsByKey.has(bucketKey)) {
+        handedOverJobIdsByKey.set(bucketKey, new Set());
+        handedOverJobDisplayByKey.set(bucketKey, clean);
+      }
+      handedOverJobIdsByKey.get(bucketKey)!.add(jobKey);
+    };
+
+    for (const h of history) {
+      if (h.action !== 'PIC_HANDOVER') continue;
+      addHandedOverJob(h.oldStatus || '', h.jobId || h.id);
+    }
+    for (const j of jobs) {
+      if (j.previousPic && j.previousPic.trim()) {
+        addHandedOverJob(j.previousPic, j.id);
+      }
+    }
+
+    const handedOverClientsByKey = new Map<string, number>();
+    for (const c of clients) {
+      const entries = Array.isArray(c.picHistory) ? c.picHistory : [];
+      for (const entry of entries) {
+        const clean = (entry.fromPic || '').trim();
+        const lower = clean.toLowerCase();
+        if (!lower || lower === '-' || lower === 'to assign' || lower === 'unassigned') continue;
+        const meta = resolveStaffMeta(clean);
+        const bucketKey = meta.matched ? `staff:${meta.matched.id}` : `raw:${lower}`;
+        handedOverClientsByKey.set(bucketKey, (handedOverClientsByKey.get(bucketKey) || 0) + 1);
+      }
+    }
+
+    const buildTable = (
+      roleField: 'taxPic' | 'reviewer'
+    ): { rows: StaffAgg[]; hiddenInactive: number } => {
       const map = new Map<string, StaffAgg>();
+      const bucketByRowKey = new Map<string, string>();
+
       const ensure = (name: string) => {
         const clean = name.trim();
         if (!clean) return null;
-        if (!map.has(clean)) {
-          map.set(clean, {
+        const meta = resolveStaffMeta(clean);
+        if (meta.isPlaceholder) return null;
+        const rowKey = clean.toLowerCase();
+        if (!map.has(rowKey)) {
+          const bucketKey = meta.matched ? `staff:${meta.matched.id}` : `raw:${rowKey}`;
+          bucketByRowKey.set(rowKey, bucketKey);
+          map.set(rowKey, {
             name: clean,
+            isActive: staff.length === 0 ? true : meta.isActive,
+            matchedStaffId: meta.matched?.staffId,
+            matchedStaffName: meta.matched?.staffName,
             activeOpen: 0,
             completedPeriod: 0,
             onTimeCompleted: 0,
             overdueOpen: 0,
+            handedOverJobs: 0,
+            handedOverClients: 0,
             totalAssigned: 0,
           });
         }
-        return map.get(clean)!;
+        return map.get(rowKey)!;
       };
 
       for (const j of jobs) {
@@ -380,22 +505,73 @@ export const KpiPerformanceView: React.FC = () => {
         }
       }
 
+      // Attach Handed Over counts for PIC table (and include departing PICs who handed off all jobs)
+      if (roleField === 'taxPic') {
+        const attachedBuckets = new Set<string>();
+        for (const [rowKey, agg] of map.entries()) {
+          const bucketKey = bucketByRowKey.get(rowKey);
+          if (!bucketKey || attachedBuckets.has(bucketKey)) continue;
+          const jobSet = handedOverJobIdsByKey.get(bucketKey);
+          const clientCount = handedOverClientsByKey.get(bucketKey) || 0;
+          if (jobSet) agg.handedOverJobs = jobSet.size;
+          agg.handedOverClients = clientCount;
+          attachedBuckets.add(bucketKey);
+        }
+
+        for (const [bucketKey, jobSet] of handedOverJobIdsByKey.entries()) {
+          if (attachedBuckets.has(bucketKey)) continue;
+          const displayName = handedOverJobDisplayByKey.get(bucketKey) || '';
+          const agg = ensure(displayName);
+          if (!agg) continue;
+          agg.handedOverJobs = jobSet.size;
+          agg.handedOverClients = handedOverClientsByKey.get(bucketKey) || 0;
+          attachedBuckets.add(bucketKey);
+        }
+      }
+
       let rows = Array.from(map.values());
       // Role Scoping: Staff & Report Viewer see ONLY their own rows
       if (!isManagerOrAdmin) {
-        rows = rows.filter((r) => r.name.toLowerCase() === myStaffNameLower);
+        rows = rows.filter((r) => matchesStaffIdentity(r));
       }
 
-      return rows.sort(
-        (a, b) => b.completedPeriod - a.completedPeriod || b.activeOpen - a.activeOpen
+      let hiddenInactive = 0;
+      if (!showInactiveStaff && staff.length > 0) {
+        const activeOnly = rows.filter((r) => r.isActive);
+        hiddenInactive = rows.length - activeOnly.length;
+        rows = activeOnly;
+      }
+
+      rows.sort(
+        (a, b) =>
+          b.completedPeriod - a.completedPeriod ||
+          b.activeOpen - a.activeOpen ||
+          b.handedOverJobs - a.handedOverJobs
       );
+
+      return { rows, hiddenInactive };
     };
 
+    const picRes = buildTable('taxPic');
+    const revRes = buildTable('reviewer');
+
     return {
-      picRows: buildTable('taxPic'),
-      reviewerRows: buildTable('reviewer'),
+      picRows: picRes.rows,
+      reviewerRows: revRes.rows,
+      hiddenInactivePicCount: picRes.hiddenInactive,
+      hiddenInactiveReviewerCount: revRes.hiddenInactive,
     };
-  }, [jobs, period, todayStr, isManagerOrAdmin, myStaffNameLower]);
+  }, [
+    jobs,
+    staff,
+    clients,
+    history,
+    period,
+    todayStr,
+    isManagerOrAdmin,
+    myMatchKeys,
+    showInactiveStaff,
+  ]);
 
   // Filing & FYE Trends (Firm-wide aggregate)
   const { monthlyTrendData, fyeDistribution, yaDistribution } = useMemo(() => {
@@ -523,16 +699,19 @@ export const KpiPerformanceView: React.FC = () => {
       const columns: ExportColumn[] = [
         { key: 'role', label: 'Role' },
         { key: 'name', label: 'Staff Name' },
+        { key: 'staffStatus', label: 'Status' },
         { key: 'completedPeriod', label: 'Completed (Period)', align: 'right' },
         { key: 'onTimePct', label: 'On-Time %', align: 'right' },
         { key: 'activeOpen', label: 'Active Open', align: 'right' },
         { key: 'overdueOpen', label: 'Overdue Open', align: 'right' },
+        { key: 'handedOverJobs', label: 'Handed Over', align: 'right' },
         { key: 'totalAssigned', label: 'Total Assigned', align: 'right' },
       ];
       const rows: Record<string, unknown>[] = [
         ...picRows.map((r) => ({
           role: 'PIC',
           name: r.name,
+          staffStatus: r.isActive ? 'Active' : 'Inactive / Historical',
           completedPeriod: r.completedPeriod,
           onTimePct:
             r.completedPeriod > 0
@@ -540,11 +719,13 @@ export const KpiPerformanceView: React.FC = () => {
               : '—',
           activeOpen: r.activeOpen,
           overdueOpen: r.overdueOpen,
+          handedOverJobs: r.handedOverJobs,
           totalAssigned: r.totalAssigned,
         })),
         ...reviewerRows.map((r) => ({
           role: 'Reviewer',
           name: r.name,
+          staffStatus: r.isActive ? 'Active' : 'Inactive / Historical',
           completedPeriod: r.completedPeriod,
           onTimePct:
             r.completedPeriod > 0
@@ -552,12 +733,13 @@ export const KpiPerformanceView: React.FC = () => {
               : '—',
           activeOpen: r.activeOpen,
           overdueOpen: r.overdueOpen,
+          handedOverJobs: '—',
           totalAssigned: r.totalAssigned,
         })),
       ];
       return {
         title: 'KPI Staff Performance',
-        subtitle: `Period: ${period.label} • ${scopeNote}`,
+        subtitle: `Period: ${period.label} • ${scopeNote}${showInactiveStaff ? ' • Incl. Inactive Staff' : ' • Active Staff Only'}`,
         columns,
         rows,
       };
@@ -875,6 +1057,29 @@ export const KpiPerformanceView: React.FC = () => {
             </div>
           )}
 
+          {/* Active / Inactive Staff Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-4 py-2.5">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showInactiveStaff}
+                onChange={(e) => setShowInactiveStaff(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+              />
+              Show Inactive / Resigned Staff
+            </label>
+            {!showInactiveStaff &&
+              (hiddenInactivePicCount > 0 || hiddenInactiveReviewerCount > 0) && (
+                <span className="text-[11px] text-slate-500">
+                  Showing active staff only (
+                  <span className="font-mono tabular-nums">
+                    {hiddenInactivePicCount}
+                  </span>{' '}
+                  inactive/historical PIC row{hiddenInactivePicCount === 1 ? '' : 's'} hidden)
+                </span>
+              )}
+          </div>
+
           {/* PIC Completion Table */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
@@ -891,13 +1096,14 @@ export const KpiPerformanceView: React.FC = () => {
                     <th className="py-2.5 px-4 text-right">On-Time %</th>
                     <th className="py-2.5 px-4 text-right">Active Open</th>
                     <th className="py-2.5 px-4 text-right">Overdue Open</th>
+                    <th className="py-2.5 px-4 text-right">Handed Over</th>
                     <th className="py-2.5 px-4 text-right">Total Assigned</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {picRows.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
                         No PIC job records found for your scope.
                       </td>
                     </tr>
@@ -909,7 +1115,16 @@ export const KpiPerformanceView: React.FC = () => {
                           : '—';
                       return (
                         <tr key={row.name} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-4 font-medium text-slate-900">{row.name}</td>
+                          <td className="py-2.5 px-4 font-medium text-slate-900">
+                            <div className="flex items-center gap-1.5">
+                              <span>{row.name}</span>
+                              {!row.isActive && (
+                                <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700">
                             {row.completedPeriod}
                           </td>
@@ -921,6 +1136,22 @@ export const KpiPerformanceView: React.FC = () => {
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono tabular-nums text-rose-700 font-medium">
                             {row.overdueOpen}
+                          </td>
+                          <td
+                            className="py-2.5 px-4 text-right font-mono tabular-nums"
+                            title={
+                              row.handedOverClients > 0
+                                ? `${row.handedOverJobs} job handover(s) · ${row.handedOverClients} client portfolio handover(s)`
+                                : `${row.handedOverJobs} job handover(s)`
+                            }
+                          >
+                            {row.handedOverJobs > 0 ? (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">
+                                {row.handedOverJobs}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">0</span>
+                            )}
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
                             {row.totalAssigned}
@@ -968,7 +1199,16 @@ export const KpiPerformanceView: React.FC = () => {
                           : '—';
                       return (
                         <tr key={row.name} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-4 font-medium text-slate-900">{row.name}</td>
+                          <td className="py-2.5 px-4 font-medium text-slate-900">
+                            <div className="flex items-center gap-1.5">
+                              <span>{row.name}</span>
+                              {!row.isActive && (
+                                <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700">
                             {row.completedPeriod}
                           </td>

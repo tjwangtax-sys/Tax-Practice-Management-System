@@ -130,14 +130,14 @@ export const IMPORT_TARGETS: ImportTargetDefinition[] = [
     key: 'clients',
     label: 'Client Master (clients)',
     collection: 'clients',
-    description: 'All 40 Client Master fields (Corporate, Individual, Other). Uses Client ID as document ID.',
+    description: 'All Client Master fields (Corporate, Individual, Society, Other). Uses Client ID as document ID.',
     sampleFilenames: ['clients.json', 'clients.xlsx', 'client_master.csv'],
     templateHeaders: [
       'Client ID', 'Client Name', 'Company No', 'TIN', 'FYE', 'Tax PIC', 'Category', 'Client Status',
       'SME Status', 'Tax Agent', 'MyTax Appointment', 'e-Invoice Status', 'SST Registered', 'SST No',
       'Email', 'Phone', 'Date of Incorporation', 'Date of Commencement Business', 'Date of Engagement',
-      'Date of Resigned', 'Auditor', 'Account', 'E Number', 'Special Remarks', 'Person No', 'Relationship',
-      'Engagement Status', 'Business Name', 'Business Type', 'Business SSM No', 'Business E Number',
+      'Date of Resigned', 'Last AGM Date', 'Auditor', 'Account', 'E Number', 'Special Remarks', 'Person No', 'Relationship',
+      'Engagement Status', 'Tax Payment Service', 'Business Name', 'Business Type', 'Business SSM No', 'Business E Number',
       'Business Start Date', 'Business Status', '1st YA', '1st YA Status', '2nd YA', '2nd YA Status',
       'Group ID', 'Company Secretary', 'Registered Address',
       'Principal Activity 1', 'MSIC Code 1', 'Principal Activity 2', 'MSIC Code 2',
@@ -256,7 +256,7 @@ export const IMPORT_TARGETS: ImportTargetDefinition[] = [
     description: 'Tax payment tracking, receipts, verification status, and follow-up status.',
     sampleFilenames: ['tax_payments.json', 'tax_payments.xlsx'],
     templateHeaders: [
-      'Payment ID', 'Client ID', 'Client Name', 'Payment Type', 'YA', 'Reference / Case No',
+      'Payment ID', 'Client ID', 'Client Name', 'Payment Type', 'YA', 'PIC', 'Reference / Case No',
       'Due Date', 'Amount Due', 'Amount Paid', 'Payment Date', 'Payment Reference',
       'Verification Status', 'Follow-Up Status', 'Remarks',
     ],
@@ -674,18 +674,25 @@ function normalizeFyeMonth(val: unknown): string {
 // ---------------------------------------------------------------------------
 // Allowed Enum Lists (in exact lockstep with firestore.rules)
 // ---------------------------------------------------------------------------
-const CLIENT_CATEGORIES: readonly ClientCategory[] = ['Corporate', 'Individual', 'Other'];
+const CLIENT_CATEGORIES: readonly ClientCategory[] = [
+  'Corporate',
+  'Individual',
+  'Society',
+  'Trust Body',
+  'Association / Society',
+  'Other',
+];
 const JOB_MODULES: readonly JobModule[] = [
   'CP204', 'Corporate', 'Individual', 'Ad Hoc', 'Form E', 'Tax Payment Monitor', 'Correspondence',
 ];
 const JOB_TYPES: readonly JobType[] = [
-  'Form C', 'Form B', 'Form BE', 'Form M', 'Form P', 'Form E',
-  'CP204', 'CP204A', 'CP204B', 'MITRS', 'Tax Audit',
+  'Form C', 'Form B', 'Form BE', 'Form M', 'Form TP', 'Form TF', 'Form P', 'Form E',
+  'CP204', 'CP204A', 'CP204B', 'MITRS', 'ROS', 'Tax Audit',
   'RPGT / CKHT', 'Tax Appeal', 'Tax Refund', 'Tax Residency', 'Other',
 ];
 const CP204_REV_MONTHS: readonly Cp204RevisionMonth[] = ['6', '9', '11'];
 const PAYMENT_TYPES: readonly TaxPaymentType[] = [
-  'CP204 Instalment', 'Final Tax', 'Form C Balance', 'Tax Audit Settlement',
+  'CP204 Instalment', 'Final Tax', 'Form C Balance Tax', 'Form C Balance', 'Tax Audit Settlement',
   'Compound / Penalty', 'CP500 Instalment', 'RPGT / CKHT', 'Withholding Tax', 'Other Tax Payment',
 ];
 const PAYMENT_VERIFICATIONS: readonly TaxPaymentVerificationStatus[] = [
@@ -719,7 +726,14 @@ const STAFF_ROLES: readonly StaffRole[] = ['Admin', 'Manager-HOD', 'Staff', 'Rep
 
 function inferModuleFromJobType(jobType: JobType): JobModule {
   if (jobType === 'Form C' || jobType === 'MITRS') return 'Corporate';
-  if (jobType === 'Form B' || jobType === 'Form BE' || jobType === 'Form M' || jobType === 'Form P') {
+  if (
+    jobType === 'Form B' ||
+    jobType === 'Form BE' ||
+    jobType === 'Form M' ||
+    jobType === 'Form TP' ||
+    jobType === 'Form TF' ||
+    jobType === 'Form P'
+  ) {
     return 'Individual';
   }
   if (jobType === 'Form E') return 'Form E';
@@ -756,7 +770,11 @@ export function parseAndValidateRow(
       const payload: Record<string, unknown> = {
         clientId,
         clientName,
-        companyNo: pickStr(m, ['Company No', 'companyNo', 'SSM No', 'Registration No', 'registrationNo', 'Reg No'], 60),
+        companyNo: pickStr(
+          m,
+          ['Company No', 'companyNo', 'SSM No', 'ROS / Registration No', 'ROS No', 'ROS Reg No', 'Registration No', 'registrationNo', 'Reg No'],
+          60
+        ),
         tin: pickStr(m, ['TIN', 'Tax File No', 'Income Tax No'], 60),
         fye,
         taxPic: pickStr(m, ['Tax PIC', 'taxPic', 'PIC'], 120),
@@ -781,6 +799,12 @@ export function parseAndValidateRow(
         personNo: pickStr(m, ['Person No', 'personNo', 'IC / Passport', 'NRIC'], 60),
         relationship: pickStr(m, ['Relationship', 'relationship'], 80),
         engagementStatus: pickStr(m, ['Engagement Status', 'engagementStatus'], 60),
+        taxPaymentService: parseBool(
+          pickRaw(m, ['Tax Payment Service', 'taxPaymentService', 'Tax Payment Handling', 'Payment Service']),
+          false
+        )
+          ? 'Yes'
+          : 'No',
         businessName: pickStr(m, ['Business Name', 'businessName'], 200),
         businessType: pickStr(m, ['Business Type', 'businessType'], 80),
         businessSsmNo: pickStr(m, ['Business SSM No', 'businessSsmNo'], 60),
@@ -819,6 +843,7 @@ export function parseAndValidateRow(
         ['employerDetails', pickStr(m, ['Employer Details', 'employerDetails'], 250)],
         ['contactPerson', pickStr(m, ['Contact Person', 'contactPerson'], 120)],
         ['correspondenceAddress', pickStr(m, ['Correspondence Address', 'correspondenceAddress'], 500)],
+        ['lastAgmDate', normalizeImportDate(pickRaw(m, ['Last AGM Date', 'AGM Date', 'lastAgmDate']))],
       ];
       for (const [k, v] of optionalClientExtras) {
         if (v) payload[k] = v;
@@ -991,6 +1016,11 @@ export function parseAndValidateRow(
       for (const [k, aliases] of numFields) {
         const val = pickOptNum(m, aliases);
         if (val !== undefined) payload[k] = val;
+      }
+
+      const rawTrackPayment = pickRaw(m, ['Track Tax Payment', 'trackTaxPayment', 'Track in Tax Payment Monitor']);
+      if (rawTrackPayment !== undefined) {
+        payload.trackTaxPayment = parseBool(rawTrackPayment, false);
       }
 
       return {
@@ -1358,6 +1388,7 @@ export function parseAndValidateRow(
         clientName,
         paymentType,
         ya: pickStr(m, ['YA', 'Year of Assessment'], 16),
+        pic: pickStr(m, ['PIC', 'Tax PIC', 'pic'], 120),
         referenceCaseNo: pickStr(m, ['Reference / Case No', 'Reference Case No', 'referenceCaseNo'], 80),
         dueDate: normalizeImportDate(pickRaw(m, ['Due Date', 'dueDate'])),
         amountDue,

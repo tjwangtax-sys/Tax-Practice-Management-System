@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
-  Edit3,
-  Trash2,
   Check,
   X,
   Save,
   AlertCircle,
+  AlertTriangle,
   RefreshCw,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -31,9 +32,10 @@ import { ClientSelectorField } from '../../components/ClientSelectorField';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
 import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
+import { useStaffOptions } from '../../hooks/useStaffOptions';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
-import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import { findClientRecordForRow } from '../../lib/jobUtils';
+import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
+import { findClientRecordForRow, normalizeClientIdKey } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 
@@ -42,6 +44,7 @@ const PAYMENT_COLUMNS: ColumnDef[] = [
   { key: 'clientName', label: 'Client Name', defaultVisible: true },
   { key: 'paymentType', label: 'Payment Type', defaultVisible: true },
   { key: 'ya', label: 'YA', defaultVisible: true },
+  { key: 'pic', label: 'PIC', defaultVisible: true },
   { key: 'referenceCaseNo', label: 'Reference / Case No.', defaultVisible: true },
   { key: 'dueDate', label: 'Due Date', defaultVisible: true },
   { key: 'amountDue', label: 'Amount Due', defaultVisible: true, align: 'right' },
@@ -56,9 +59,10 @@ const PAYMENT_COLUMNS: ColumnDef[] = [
 
 const PAYMENT_COL_WIDTHS: Record<string, string> = {
   paymentId: 'w-[130px] min-w-[130px]',
-  clientName: 'min-w-[225px]',
+  clientName: 'min-w-[235px]',
   paymentType: 'min-w-[155px]',
   ya: 'min-w-[75px]',
+  pic: 'min-w-[110px]',
   referenceCaseNo: 'min-w-[175px]',
   dueDate: 'min-w-[120px]',
   amountDue: 'min-w-[125px]',
@@ -73,9 +77,10 @@ const PAYMENT_COL_WIDTHS: Record<string, string> = {
 
 const PAYMENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   paymentId: 130,
-  clientName: 225,
+  clientName: 235,
   paymentType: 155,
   ya: 75,
+  pic: 110,
   referenceCaseNo: 175,
   dueDate: 120,
   amountDue: 125,
@@ -118,9 +123,12 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
   const [verificationStatus, setVerificationStatus] =
     useState<TaxPaymentVerificationStatus>('Not Verified');
   const [followUpStatus, setFollowUpStatus] = useState<TaxPaymentFollowUpStatus>('Pending');
+  const [pic, setPic] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const staffOptions = useStaffOptions(pic);
 
   useEffect(() => {
     if (!open) return;
@@ -138,6 +146,7 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
       setPaymentReference(editing.paymentReference || '');
       setVerificationStatus(editing.verificationStatus || 'Not Verified');
       setFollowUpStatus(editing.followUpStatus || 'Pending');
+      setPic(editing.pic || '');
       setRemarks(editing.remarks || '');
     } else {
       setClientId('');
@@ -152,6 +161,7 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
       setPaymentReference('');
       setVerificationStatus('Not Verified');
       setFollowUpStatus('Pending');
+      setPic('');
       setRemarks('');
     }
   }, [open, editing]);
@@ -175,6 +185,7 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
     }
     setClientId(found.clientId);
     setClientName(found.clientName);
+    if (found.taxPic) setPic(found.taxPic);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -217,6 +228,7 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
           paymentReference,
           verificationStatus,
           followUpStatus,
+          pic,
           remarks,
         },
         editing?.id
@@ -310,16 +322,35 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
             </div>
           </div>
 
-          <div>
-            <label className={labelCls}>Reference / Case No. (Bill No., Notice Ref, Instalment No.)</label>
-            <input
-              maxLength={120}
-              disabled={isReadOnly}
-              value={referenceCaseNo}
-              onChange={(e) => setReferenceCaseNo(e.target.value)}
-              placeholder="e.g. Bill No. 20260415-001 / Instalment #4"
-              className={inputCls}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-8">
+              <label className={labelCls}>
+                Reference / Case No. (Bill No., Notice Ref, Instalment No.)
+              </label>
+              <input
+                maxLength={120}
+                disabled={isReadOnly}
+                value={referenceCaseNo}
+                onChange={(e) => setReferenceCaseNo(e.target.value)}
+                placeholder="e.g. Bill No. 20260415-001 / Instalment #4"
+                className={inputCls}
+              />
+            </div>
+            <div className="sm:col-span-4">
+              <label className={labelCls}>PIC</label>
+              <select
+                disabled={isReadOnly}
+                value={pic}
+                onChange={(e) => setPic(e.target.value)}
+                className={inputCls}
+              >
+                {staffOptions.map((opt) => (
+                  <option key={opt.value || '__blank__'} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Financial Calculation Strip */}
@@ -478,8 +509,29 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
 // =============================================================================
 export const TaxPaymentMonitorView: React.FC = () => {
   const { isReadOnly, isManagerOrAdmin } = useAuth();
-  const { clients, taxPayments, deleteTaxPayment, refreshAll, refreshing } = useData();
+  const {
+    clients,
+    jobs,
+    taxPayments,
+    saveTaxPayment,
+    deleteTaxPayment,
+    batchDeleteTaxPayments,
+    refreshAll,
+    refreshing,
+  } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
+  const [syncingFormC, setSyncingFormC] = useState(false);
+
+  // Bulk selection & cleanup modal states
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [cleanSyncedModalOpen, setCleanSyncedModalOpen] = useState(false);
+  const [cleaningSynced, setCleaningSynced] = useState(false);
+
+  // Sync Unpaid Form C preview checklist modal state
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncSelection, setSyncSelection] = useState<Record<string, boolean>>({});
 
   const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
     const matched = findClientRecordForRow(clients, { clientId, clientName });
@@ -510,7 +562,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
   } = useColumnVisibility('tax_payments', PAYMENT_COLUMNS, ['paymentId', 'clientName']);
   const { headerRowRef, getHeaderStickyProps, getCellStickyProps } = usePinnedColumnOffsets(
     pinnedActiveKeys,
-    PAYMENT_COL_FALLBACK_WIDTHS
+    PAYMENT_COL_FALLBACK_WIDTHS,
+    isManagerOrAdmin ? 38 : 0
   );
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -519,6 +572,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const in14DaysStr = useMemo(() => addCalendarDays(todayStr, 14), [todayStr]);
 
   const distinctYas = useMemo(() => {
     const set = new Set<string>();
@@ -536,7 +590,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       if (followUpFilter && p.followUpStatus !== followUpFilter) return false;
       if (yaFilter && (p.ya || '').trim() !== yaFilter) return false;
       if (q) {
-        const hay = `${p.paymentId} ${p.clientName} ${p.clientId} ${p.paymentType} ${p.ya} ${p.referenceCaseNo} ${p.paymentReference} ${p.remarks}`.toLowerCase();
+        const hay = `${p.paymentId} ${p.clientName} ${p.clientId} ${p.paymentType} ${p.ya} ${p.pic || ''} ${p.referenceCaseNo} ${p.paymentReference} ${p.remarks}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -549,6 +603,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       clientName: (p: TaxPaymentRecord) => p.clientName,
       paymentType: (p: TaxPaymentRecord) => p.paymentType,
       ya: (p: TaxPaymentRecord) => p.ya || '',
+      pic: (p: TaxPaymentRecord) => p.pic || '',
       referenceCaseNo: (p: TaxPaymentRecord) => p.referenceCaseNo || '',
       dueDate: (p: TaxPaymentRecord) => formatDateDDMMYYYY(p.dueDate),
       amountDue: (p: TaxPaymentRecord) => p.amountDue,
@@ -570,17 +625,383 @@ export const TaxPaymentMonitorView: React.FC = () => {
     let totalDue = 0;
     let totalPaid = 0;
     let totalOutstanding = 0;
+    let dueWithin14Amount = 0;
+    let dueWithin14Count = 0;
     let overdueCount = 0;
+    let overdueAmount = 0;
     for (const p of displayedPayments) {
       totalDue += safeNum(p.amountDue);
       totalPaid += safeNum(p.amountPaid);
-      totalOutstanding += safeNum(p.outstandingAmount);
-      if (p.outstandingAmount > 0 && p.dueDate && p.dueDate < todayStr) {
-        overdueCount += 1;
+      const out = safeNum(p.outstandingAmount);
+      totalOutstanding += out;
+      if (out > 0 && p.dueDate) {
+        if (p.dueDate < todayStr) {
+          overdueCount += 1;
+          overdueAmount += out;
+        } else if (p.dueDate <= in14DaysStr) {
+          dueWithin14Count += 1;
+          dueWithin14Amount += out;
+        }
       }
     }
-    return { totalDue, totalPaid, totalOutstanding, overdueCount };
-  }, [displayedPayments, todayStr]);
+    return {
+      totalDue,
+      totalPaid,
+      totalOutstanding,
+      dueWithin14Amount,
+      dueWithin14Count,
+      overdueCount,
+      overdueAmount,
+    };
+  }, [displayedPayments, todayStr, in14DaysStr]);
+
+  // Prune stale selectedIds whenever taxPayments changes
+  useEffect(() => {
+    const existingSet = new Set(taxPayments.map((p) => p.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, checked] of Object.entries(prev)) {
+        if (checked && existingSet.has(id)) {
+          next[id] = true;
+        } else if (checked) {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [taxPayments]);
+
+  const selectedDisplayedRecords = useMemo(
+    () => displayedPayments.filter((p) => Boolean(selectedIds[p.id])),
+    [displayedPayments, selectedIds]
+  );
+
+  const allDisplayedSelected =
+    displayedPayments.length > 0 && selectedDisplayedRecords.length === displayedPayments.length;
+  const someDisplayedSelected =
+    selectedDisplayedRecords.length > 0 && selectedDisplayedRecords.length < displayedPayments.length;
+
+  const toggleSelectAllDisplayed = () => {
+    if (allDisplayedSelected) {
+      setSelectedIds((prev) => {
+        const next = { ...prev };
+        for (const p of displayedPayments) delete next[p.id];
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = { ...prev };
+        for (const p of displayedPayments) next[p.id] = true;
+        return next;
+      });
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => {
+      if (prev[id]) {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      }
+      return { ...prev, [id]: true };
+    });
+  };
+
+  // Lookup helpers for engaged clients & tracked jobs
+  const trackedJobKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const j of jobs) {
+      if (j.trackTaxPayment === true) {
+        set.add(`${normalizeClientIdKey(j.clientId)}|${(j.ya || '').trim()}`);
+      }
+    }
+    return set;
+  }, [jobs]);
+
+  const autoSyncedFormCRecords = useMemo(
+    () =>
+      taxPayments.filter(
+        (p) => p.paymentType === 'Form C Balance Tax' || p.paymentType === 'Form C Balance'
+      ),
+    [taxPayments]
+  );
+
+  const nonEngagedFormCRecords = useMemo(() => {
+    return autoSyncedFormCRecords.filter((p) => {
+      const matchedClient = findClientRecordForRow(clients, {
+        clientId: p.clientId,
+        clientName: p.clientName,
+      });
+      if (matchedClient?.taxPaymentService === 'Yes') return false;
+      const jobKey = `${normalizeClientIdKey(p.clientId)}|${(p.ya || '').trim()}`;
+      if (trackedJobKeySet.has(jobKey)) return false;
+      return true;
+    });
+  }, [autoSyncedFormCRecords, clients, trackedJobKeySet]);
+
+  interface FormCSyncCandidate {
+    key: string;
+    jobId: string;
+    jobCode: string;
+    clientId: string;
+    clientName: string;
+    ya: string;
+    dueAmount: number;
+    dueDate: string;
+    pic: string;
+    sourceLabel: 'Client Master' | 'Job Override';
+    syncState: 'new' | 'update' | 'synced';
+    existing?: TaxPaymentRecord;
+  }
+
+  const formCSyncCandidates = useMemo<FormCSyncCandidate[]>(() => {
+    const existingByKey = new Map<string, TaxPaymentRecord>();
+    for (const p of taxPayments) {
+      if (p.paymentType === 'Form C Balance Tax' || p.paymentType === 'Form C Balance') {
+        const key = `${normalizeClientIdKey(p.clientId)}|${(p.ya || '').trim()}`;
+        if (!existingByKey.has(key)) {
+          existingByKey.set(key, p);
+        }
+      }
+    }
+
+    const dedup = new Map<string, FormCSyncCandidate>();
+    for (const job of jobs) {
+      const isCorporateFormC =
+        job.module === 'Corporate' || (job.jobType || '').trim().toLowerCase() === 'form c';
+      if (!isCorporateFormC) continue;
+      const dueAmount = Math.round(safeNum(job.finalTaxPayable) * 100) / 100;
+      if (dueAmount <= 0) continue;
+
+      const matchedClient = findClientRecordForRow(clients, {
+        clientId: job.clientId,
+        clientName: job.clientName,
+      });
+      const clientEngaged = matchedClient?.taxPaymentService === 'Yes';
+      const jobTracked = job.trackTaxPayment === true;
+      if (!clientEngaged && !jobTracked) continue;
+
+      const key = `${normalizeClientIdKey(job.clientId)}|${(job.ya || '').trim()}`;
+      if (dedup.has(key)) continue;
+
+      const jobDueDate = (job.finalTaxPayableDate || '').trim();
+      const jobPic = (job.taxPic || matchedClient?.taxPic || '').trim();
+      const jobRef = (job.jobCode || '').trim();
+      const existing = existingByKey.get(key);
+
+      let syncState: 'new' | 'update' | 'synced' = 'new';
+      if (existing) {
+        const nextDueDate = jobDueDate || existing.dueDate || '';
+        const nextPic = existing.pic || jobPic;
+        const nextRef = existing.referenceCaseNo || jobRef;
+        const needsUpdate =
+          Math.abs(safeNum(existing.amountDue) - dueAmount) > 0.005 ||
+          nextDueDate !== (existing.dueDate || '') ||
+          nextPic !== (existing.pic || '') ||
+          nextRef !== (existing.referenceCaseNo || '');
+        syncState = needsUpdate ? 'update' : 'synced';
+      }
+
+      dedup.set(key, {
+        key,
+        jobId: job.id,
+        jobCode: jobRef,
+        clientId: job.clientId,
+        clientName: job.clientName,
+        ya: (job.ya || '').trim(),
+        dueAmount,
+        dueDate: jobDueDate,
+        pic: jobPic,
+        sourceLabel: clientEngaged ? 'Client Master' : 'Job Override',
+        syncState,
+        existing,
+      });
+    }
+
+    return Array.from(dedup.values()).sort((a, b) => {
+      const order = { new: 0, update: 1, synced: 2 };
+      if (order[a.syncState] !== order[b.syncState]) {
+        return order[a.syncState] - order[b.syncState];
+      }
+      return a.clientName.localeCompare(b.clientName);
+    });
+  }, [jobs, clients, taxPayments]);
+
+  const actionableSyncCandidates = useMemo(
+    () => formCSyncCandidates.filter((c) => c.syncState !== 'synced'),
+    [formCSyncCandidates]
+  );
+
+  const selectedSyncCandidates = useMemo(
+    () => actionableSyncCandidates.filter((c) => Boolean(syncSelection[c.key])),
+    [actionableSyncCandidates, syncSelection]
+  );
+
+  const handleOpenSyncModal = () => {
+    if (isReadOnly) return;
+    const initial: Record<string, boolean> = {};
+    for (const c of actionableSyncCandidates) {
+      initial[c.key] = true;
+    }
+    setSyncSelection(initial);
+    setSyncModalOpen(true);
+  };
+
+  const handleConfirmSyncFormC = async () => {
+    if (isReadOnly || syncingFormC || selectedSyncCandidates.length === 0) return;
+
+    setSyncingFormC(true);
+    try {
+      let maxSeq = 0;
+      for (const p of taxPayments) {
+        const m = /(\d+)$/.exec((p.paymentId || p.id || '').trim());
+        if (m) {
+          const n = Number(m[1]);
+          if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+        }
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+
+      for (const candidate of selectedSyncCandidates) {
+        if (candidate.existing) {
+          const existing = candidate.existing;
+          const nextDueDate = candidate.dueDate || existing.dueDate || '';
+          const nextPic = existing.pic || candidate.pic;
+          const nextRef = existing.referenceCaseNo || candidate.jobCode;
+          await saveTaxPayment(
+            {
+              paymentId: existing.paymentId,
+              clientId: existing.clientId,
+              clientName: existing.clientName,
+              paymentType: existing.paymentType,
+              ya: existing.ya,
+              referenceCaseNo: nextRef,
+              dueDate: nextDueDate,
+              amountDue: candidate.dueAmount,
+              amountPaid: safeNum(existing.amountPaid),
+              paymentDate: existing.paymentDate || '',
+              paymentReference: existing.paymentReference || '',
+              verificationStatus: existing.verificationStatus,
+              followUpStatus: existing.followUpStatus,
+              pic: nextPic,
+              remarks: existing.remarks || '',
+            },
+            existing.id
+          );
+          updatedCount += 1;
+        } else {
+          maxSeq += 1;
+          const nextPaymentId = `TAXPAY-${String(maxSeq).padStart(4, '0')}`;
+          const initialFollowUp: TaxPaymentFollowUpStatus =
+            candidate.dueDate && candidate.dueDate < todayStr ? 'Overdue' : 'Pending';
+          await saveTaxPayment({
+            paymentId: nextPaymentId,
+            clientId: candidate.clientId,
+            clientName: candidate.clientName,
+            paymentType: 'Form C Balance Tax',
+            ya: candidate.ya,
+            referenceCaseNo: candidate.jobCode,
+            dueDate: candidate.dueDate,
+            amountDue: candidate.dueAmount,
+            amountPaid: 0,
+            paymentDate: '',
+            paymentReference: '',
+            verificationStatus: 'Not Verified',
+            followUpStatus: initialFollowUp,
+            pic: candidate.pic,
+            remarks: `Synced from Form C job ${candidate.jobCode || candidate.jobId}`,
+          });
+          createdCount += 1;
+        }
+      }
+
+      setSyncModalOpen(false);
+      showToast(
+        `Form C Sync complete: ${createdCount} created, ${updatedCount} updated.`,
+        'success',
+        4000
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to sync Form C balances.',
+        'error',
+        4000
+      );
+    } finally {
+      setSyncingFormC(false);
+    }
+  };
+
+  const handleConfirmBulkDeleteSelected = async () => {
+    if (!isManagerOrAdmin || bulkDeleting) return;
+    const ids = selectedDisplayedRecords.map((p) => p.id);
+    if (ids.length === 0) return;
+
+    setBulkDeleting(true);
+    try {
+      const deletedCount = await batchDeleteTaxPayments(
+        ids,
+        `Bulk deleted ${ids.length} selected tax payment record(s) from Tax Payment Monitor`
+      );
+      setSelectedIds((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setBulkDeleteModalOpen(false);
+      showToast(`Deleted ${deletedCount} selected tax payment record(s).`, 'success', 3500);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to delete selected records.',
+        'error',
+        4000
+      );
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleCleanAutoSynced = async (mode: 'non_engaged' | 'all') => {
+    if (!isManagerOrAdmin || cleaningSynced) return;
+    const targets = mode === 'non_engaged' ? nonEngagedFormCRecords : autoSyncedFormCRecords;
+    const ids = targets.map((p) => p.id);
+    if (ids.length === 0) {
+      showToast('No matching auto-synced Form C balance records to remove.', 'info', 3000);
+      return;
+    }
+
+    setCleaningSynced(true);
+    try {
+      const summary =
+        mode === 'non_engaged'
+          ? `Cleaned ${ids.length} auto-synced Form C Balance Tax record(s) for non-engaged clients`
+          : `Cleaned all ${ids.length} auto-synced Form C Balance Tax record(s)`;
+      const deletedCount = await batchDeleteTaxPayments(ids, summary);
+      setSelectedIds((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setCleanSyncedModalOpen(false);
+      showToast(
+        `Removed ${deletedCount} auto-synced Form C balance tax record(s).`,
+        'success',
+        4000
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to clean auto-synced records.',
+        'error',
+        4000
+      );
+    } finally {
+      setCleaningSynced(false);
+    }
+  };
 
   const hasActiveFilters = Boolean(
     search.trim() ||
@@ -610,6 +1031,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       clientName: `${p.clientName} (${p.clientId})`,
       paymentType: p.paymentType,
       ya: p.ya || '—',
+      pic: p.pic || '—',
       referenceCaseNo: p.referenceCaseNo || '—',
       dueDate: formatDateDDMMYYYY(p.dueDate),
       amountDue: formatCurrencyRM(p.amountDue),
@@ -721,19 +1143,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       {/* Summary KPI Bar */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Total Due (Filtered)</div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-slate-900">
-            {formatCurrencyRM(totals.totalDue)}
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Total Paid (Filtered)</div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-emerald-700">
-            {formatCurrencyRM(totals.totalPaid)}
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Total Outstanding</div>
+          <div className="text-[11px] font-medium text-slate-500">Total Unpaid Tax (RM)</div>
           <div
             className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
               totals.totalOutstanding > 0 ? 'text-rose-700' : 'text-emerald-700'
@@ -741,9 +1151,25 @@ export const TaxPaymentMonitorView: React.FC = () => {
           >
             {formatCurrencyRM(totals.totalOutstanding)}
           </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            Total Due: {formatCurrencyRM(totals.totalDue)}
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Overdue Unpaid Items</div>
+          <div className="text-[11px] font-medium text-slate-500">Due Within 14 Days (RM)</div>
+          <div
+            className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
+              totals.dueWithin14Amount > 0 ? 'text-amber-700' : 'text-slate-800'
+            }`}
+          >
+            {formatCurrencyRM(totals.dueWithin14Amount)}
+          </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {totals.dueWithin14Count} item{totals.dueWithin14Count === 1 ? '' : 's'} due ≤ 14 days
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
+          <div className="text-[11px] font-medium text-slate-500">Overdue Payments</div>
           <div
             className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
               totals.overdueCount > 0 ? 'text-rose-700' : 'text-slate-800'
@@ -751,6 +1177,16 @@ export const TaxPaymentMonitorView: React.FC = () => {
           >
             {totals.overdueCount.toLocaleString()}
           </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {formatCurrencyRM(totals.overdueAmount)} past due
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
+          <div className="text-[11px] font-medium text-slate-500">Settled / Paid (RM)</div>
+          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-emerald-700">
+            {formatCurrencyRM(totals.totalPaid)}
+          </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">Filtered register total</div>
         </div>
       </div>
 
@@ -758,7 +1194,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       <RegisterToolbar
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search Payment ID, client, reference/case no., FPX receipt, or remarks..."
+        searchPlaceholder="Search Payment ID, client, PIC, reference/case no., FPX receipt, or remarks..."
         hasActiveFilters={hasActiveFilters}
         onResetFilters={handleResetFilters}
         columns={orderedColumns}
@@ -776,17 +1212,51 @@ export const TaxPaymentMonitorView: React.FC = () => {
         totalCount={taxPayments.length}
         primaryAction={
           !isReadOnly ? (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingRecord(null);
-                setModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Record Tax Payment
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {isManagerOrAdmin && selectedDisplayedRecords.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBulkDeleteModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md whitespace-nowrap shadow-xs"
+                  title="Delete all checked rows from Tax Payment Monitor"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Selected ({selectedDisplayedRecords.length})
+                </button>
+              )}
+              {isManagerOrAdmin && autoSyncedFormCRecords.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCleanSyncedModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-md whitespace-nowrap"
+                  title="Clean up auto-synced Form C Balance Tax records"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clean Auto-Synced ({autoSyncedFormCRecords.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenSyncModal}
+                disabled={syncingFormC}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                title="Preview and sync engaged Form C jobs with Final Tax Payable > 0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingFormC ? 'animate-spin' : ''}`} />
+                Sync Unpaid Form C Balances
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingRecord(null);
+                  setModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Record Tax Payment
+              </button>
+            </div>
           ) : undefined
         }
         filters={
@@ -851,6 +1321,20 @@ export const TaxPaymentMonitorView: React.FC = () => {
         <table className="w-full text-xs border-collapse">
           <thead className="sticky top-0 z-20 bg-slate-50 shadow-sm border-b border-slate-200 text-slate-700">
             <tr ref={headerRowRef}>
+              {isManagerOrAdmin && (
+                <th className="sticky top-0 left-0 z-30 bg-slate-50 w-[38px] min-w-[38px] px-2 py-2 text-center border-b border-slate-200 shadow-[inset_-1px_0_0_#e2e8f0] no-print">
+                  <input
+                    type="checkbox"
+                    checked={allDisplayedSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someDisplayedSelected;
+                    }}
+                    onChange={toggleSelectAllDisplayed}
+                    aria-label="Select all displayed tax payments"
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30 cursor-pointer"
+                  />
+                </th>
+              )}
               {activeColumns.map((col) => {
                 const stickyTh = getHeaderStickyProps(col.key);
                 return (
@@ -885,7 +1369,10 @@ export const TaxPaymentMonitorView: React.FC = () => {
           <tbody className="divide-y divide-slate-100">
               {displayedPayments.length === 0 ? (
                 <tr>
-                  <td colSpan={activeColumns.length + 1} className="px-4 py-12 text-center text-slate-500">
+                  <td
+                    colSpan={activeColumns.length + (isManagerOrAdmin ? 2 : 1)}
+                    className="px-4 py-12 text-center text-slate-500"
+                  >
                     {taxPayments.length === 0
                       ? 'No tax payments recorded yet. Click "+ Record Tax Payment" to log an entry.'
                       : 'No tax payments match the current filters.'}
@@ -894,6 +1381,10 @@ export const TaxPaymentMonitorView: React.FC = () => {
               ) : (
                 displayedPayments.map((p) => {
                   const isOverdue = p.outstandingAmount > 0 && Boolean(p.dueDate) && p.dueDate < todayStr;
+                  const isSelected = Boolean(selectedIds[p.id]);
+                  const stickyRowBg = isSelected
+                    ? 'bg-teal-50/70 group-hover:bg-teal-50'
+                    : 'bg-white group-hover:bg-slate-50';
                   return (
                     <tr
                       key={p.id}
@@ -903,11 +1394,24 @@ export const TaxPaymentMonitorView: React.FC = () => {
                         setEditingRecord(p);
                         setModalOpen(true);
                       }}
-                      className="group hover:bg-slate-50 align-top"
+                      className={`group align-top ${isSelected ? 'bg-teal-50/40 hover:bg-teal-50/70' : 'hover:bg-slate-50'}`}
                     >
+                      {isManagerOrAdmin && (
+                        <td
+                          className={`sticky left-0 z-10 w-[38px] min-w-[38px] px-2 py-2 text-center shadow-[inset_-1px_0_0_#e2e8f0] no-print ${stickyRowBg}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectOne(p.id)}
+                            aria-label={`Select ${p.paymentId}`}
+                            className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30 cursor-pointer"
+                          />
+                        </td>
+                      )}
                       {activeColumns.map((col) => {
                         const key = col.key;
-                        const stickyTd = getCellStickyProps(key);
+                        const stickyTd = getCellStickyProps(key, stickyRowBg);
                         const colWidth = PAYMENT_COL_WIDTHS[key] || 'min-w-[120px]';
                         const wrapTd = (
                           cls: string,
@@ -933,23 +1437,38 @@ export const TaxPaymentMonitorView: React.FC = () => {
                           case 'clientName':
                             return wrapTd(
                               'px-3 py-2',
-                              <>
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenClientProfile(p.clientId, p.clientName)}
+                                    className="text-left font-medium text-slate-900 leading-snug hover:underline hover:text-teal-700 cursor-pointer block"
+                                    title={`${p.clientName} — Click to open Client Profile`}
+                                  >
+                                    {p.clientName}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenClientProfile(p.clientId, p.clientName)}
+                                    className="text-[11px] font-mono text-slate-400 hover:underline hover:text-teal-700 cursor-pointer block"
+                                  >
+                                    {p.clientId}
+                                  </button>
+                                </div>
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenClientProfile(p.clientId, p.clientName)}
-                                  className="text-left font-medium text-slate-900 leading-snug hover:underline hover:text-teal-700 cursor-pointer block"
-                                  title={`${p.clientName} — Click to open Client Profile`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingRecord(p);
+                                    setModalOpen(true);
+                                  }}
+                                  className="shrink-0 p-1 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors no-print"
+                                  title={isReadOnly ? 'View Tax Payment' : 'Edit Tax Payment'}
+                                  aria-label={isReadOnly ? 'View Tax Payment' : 'Edit Tax Payment'}
                                 >
-                                  {p.clientName}
+                                  <Pencil className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenClientProfile(p.clientId, p.clientName)}
-                                  className="text-[11px] font-mono text-slate-400 hover:underline hover:text-teal-700 cursor-pointer block"
-                                >
-                                  {p.clientId}
-                                </button>
-                              </>
+                              </div>
                             );
                           case 'paymentType':
                             return wrapTd(
@@ -960,6 +1479,11 @@ export const TaxPaymentMonitorView: React.FC = () => {
                             return wrapTd(
                               'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
                               p.ya || '—'
+                            );
+                          case 'pic':
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 whitespace-nowrap',
+                              p.pic || '—'
                             );
                           case 'referenceCaseNo':
                             return wrapTd(
@@ -1113,6 +1637,349 @@ export const TaxPaymentMonitorView: React.FC = () => {
         client={profileClient}
         onClose={() => setProfileClient(null)}
       />
+
+      {/* Sync Unpaid Form C Balances — Engaged Clients Preview Checklist Modal */}
+      {syncModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+              <div>
+                <h3 className="font-display font-bold text-sm text-slate-900">
+                  Sync Unpaid Form C Balances — Engaged Clients
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Only clients with <span className="font-semibold text-slate-700">Tax Payment Service = Yes</span> in Client Master (or jobs with <span className="font-semibold text-slate-700">Track in Tax Payment Monitor</span> checked) are eligible.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={syncingFormC}
+                onClick={() => setSyncModalOpen(false)}
+                className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3">
+              {formCSyncCandidates.length === 0 ? (
+                <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-lg bg-slate-50/50 px-6">
+                  <p className="text-xs font-semibold text-slate-800">
+                    No eligible engaged Form C balance tax jobs found
+                  </p>
+                  <p className="text-[11px] text-slate-500 max-w-lg mx-auto">
+                    Enable <span className="font-semibold text-slate-700">Tax Payment Service = Yes</span> in Client Master (or toggle the column directly in Client Master), or check{' '}
+                    <span className="font-semibold text-slate-700">Track in Tax Payment Monitor</span> inside a Corporate Form C job with Balance Tax Payable &gt; RM 0.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2">
+                    <div className="text-slate-700">
+                      <span className="font-semibold">{formCSyncCandidates.length}</span> eligible job(s) ·{' '}
+                      <span className="font-semibold text-teal-800">{actionableSyncCandidates.length}</span> ready to sync ·{' '}
+                      <span className="text-slate-500">
+                        {formCSyncCandidates.length - actionableSyncCandidates.length} already up to date
+                      </span>
+                    </div>
+                    {actionableSyncCandidates.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            for (const c of actionableSyncCandidates) next[c.key] = true;
+                            setSyncSelection(next);
+                          }}
+                          className="text-[11px] font-medium text-teal-700 hover:underline"
+                        >
+                          Select All ({actionableSyncCandidates.length})
+                        </button>
+                        <span className="text-slate-300">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setSyncSelection({})}
+                          className="text-[11px] font-medium text-slate-600 hover:underline"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="w-9 px-2.5 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              disabled={actionableSyncCandidates.length === 0}
+                              checked={
+                                actionableSyncCandidates.length > 0 &&
+                                selectedSyncCandidates.length === actionableSyncCandidates.length
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  const next: Record<string, boolean> = {};
+                                  for (const c of actionableSyncCandidates) next[c.key] = true;
+                                  setSyncSelection(next);
+                                } else {
+                                  setSyncSelection({});
+                                }
+                              }}
+                              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30"
+                            />
+                          </th>
+                          <th className="px-3 py-2 text-left font-semibold">Client</th>
+                          <th className="px-3 py-2 text-left font-semibold">YA</th>
+                          <th className="px-3 py-2 text-left font-semibold">Engagement</th>
+                          <th className="px-3 py-2 text-right font-semibold">Balance Tax (RM)</th>
+                          <th className="px-3 py-2 text-left font-semibold">Due Date</th>
+                          <th className="px-3 py-2 text-left font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {formCSyncCandidates.map((c) => {
+                          const disabled = c.syncState === 'synced';
+                          const checked = !disabled && Boolean(syncSelection[c.key]);
+                          return (
+                            <tr
+                              key={c.key}
+                              className={disabled ? 'bg-slate-50/60 text-slate-400' : 'hover:bg-slate-50'}
+                            >
+                              <td className="px-2.5 py-2 text-center">
+                                <input
+                                  type="checkbox"
+                                  disabled={disabled || syncingFormC}
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSyncSelection((prev) => ({
+                                      ...prev,
+                                      [c.key]: e.target.checked,
+                                    }))
+                                  }
+                                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30 disabled:opacity-40"
+                                />
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="font-medium text-slate-900">{c.clientName}</div>
+                                <div className="text-[11px] font-mono text-slate-400">
+                                  {c.clientId} {c.jobCode ? `· ${c.jobCode}` : ''}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 font-mono whitespace-nowrap">{c.ya || '—'}</td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                    c.sourceLabel === 'Client Master'
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-sky-50 text-sky-700 border-sky-200'
+                                  }`}
+                                >
+                                  {c.sourceLabel}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
+                                {formatCurrencyRM(c.dueAmount)}
+                              </td>
+                              <td className="px-3 py-2 font-mono whitespace-nowrap">
+                                {formatDateDDMMYYYY(c.dueDate)}
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                {c.syncState === 'new' ? (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200">
+                                    New
+                                  </span>
+                                ) : c.syncState === 'update' ? (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                    Update
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                                    Already Synced
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={syncingFormC}
+                onClick={() => setSyncModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={syncingFormC || selectedSyncCandidates.length === 0}
+                onClick={() => void handleConfirmSyncFormC()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingFormC ? 'animate-spin' : ''}`} />
+                {syncingFormC
+                  ? 'Syncing...'
+                  : `Sync Selected (${selectedSyncCandidates.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Selected Confirmation Modal */}
+      {bulkDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center gap-2.5 bg-rose-50/70">
+              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+              <h3 className="font-display font-bold text-sm text-slate-900">
+                Delete {selectedDisplayedRecords.length} Selected Record
+                {selectedDisplayedRecords.length === 1 ? '' : 's'}?
+              </h3>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-600">
+              <p>
+                This will permanently remove{' '}
+                <span className="font-semibold text-slate-900">
+                  {selectedDisplayedRecords.length}
+                </span>{' '}
+                selected tax payment record{selectedDisplayedRecords.length === 1 ? '' : 's'} from
+                Tax Payment Monitor and record the bulk deletion in the Audit Trail.
+              </p>
+              <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                Underlying Corporate Form C jobs and Client Master records will not be affected.
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => void handleConfirmBulkDeleteSelected()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {bulkDeleting ? 'Deleting...' : `Delete ${selectedDisplayedRecords.length} Record(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Auto-Synced Form C Balance Records Modal */}
+      {cleanSyncedModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <h3 className="font-display font-bold text-sm text-slate-900">
+                  Clean Auto-Synced Form C Balance Tax Records
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={cleaningSynced}
+                onClick={() => setCleanSyncedModalOpen(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-white/60"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs text-slate-600">
+              <p>
+                Found{' '}
+                <span className="font-semibold text-slate-900">
+                  {autoSyncedFormCRecords.length}
+                </span>{' '}
+                Form C Balance Tax record(s) in Tax Payment Monitor, including{' '}
+                <span className="font-semibold text-rose-700">
+                  {nonEngagedFormCRecords.length}
+                </span>{' '}
+                for clients who are not flagged for Tax Payment Service.
+              </p>
+
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      Remove Non-Engaged Clients Only
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Deletes Form C Balance Tax rows where Client Master{' '}
+                      <span className="font-mono">Tax Payment Service ≠ Yes</span> and job tracking is off.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={cleaningSynced || nonEngagedFormCRecords.length === 0}
+                    onClick={() => void handleCleanAutoSynced('non_engaged')}
+                    className="shrink-0 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white border border-rose-300 hover:bg-rose-50 rounded-md disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {cleaningSynced
+                      ? 'Cleaning...'
+                      : `Delete (${nonEngagedFormCRecords.length})`}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-lg border border-rose-200 bg-rose-50/40 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-rose-900">
+                      Delete All Synced Form C Balance Tax Records
+                    </div>
+                    <div className="text-[11px] text-rose-700/80 mt-0.5">
+                      Clears all {autoSyncedFormCRecords.length} Form C Balance Tax records so you can start completely clean and re-sync only engaged clients.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={cleaningSynced || autoSyncedFormCRecords.length === 0}
+                    onClick={() => void handleCleanAutoSynced('all')}
+                    className="shrink-0 px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {cleaningSynced
+                      ? 'Cleaning...'
+                      : `Delete All (${autoSyncedFormCRecords.length})`}
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                All bulk removals are logged to the Admin Audit Trail. Corporate Form C jobs are never deleted.
+              </p>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end">
+              <button
+                type="button"
+                disabled={cleaningSynced}
+                onClick={() => setCleanSyncedModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
