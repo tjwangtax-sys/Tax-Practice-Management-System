@@ -714,7 +714,7 @@ export const WorkDoneFinanceView: React.FC = () => {
                   </th>
                 );
               })}
-              <th className="sticky top-0 z-20 bg-slate-50 py-2 px-3 text-xs font-semibold text-right whitespace-nowrap border-b border-slate-200 min-w-[175px]">
+              <th className="sticky top-0 right-0 z-30 bg-slate-50 py-2 px-3 text-xs font-semibold text-right whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[175px] no-print">
                 Actions
               </th>
             </tr>
@@ -742,6 +742,12 @@ export const WorkDoneFinanceView: React.FC = () => {
                 return (
                   <tr
                     key={rec.id}
+                    onDoubleClick={(e) => {
+                      if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea'))
+                        return;
+                      setEditingRecord(rec);
+                      setModalOpen(true);
+                    }}
                     className={`group hover:bg-slate-50 transition-colors ${
                       isChecked ? 'bg-teal-50/40' : ''
                     }`}
@@ -924,7 +930,7 @@ export const WorkDoneFinanceView: React.FC = () => {
                           return wrapTd('py-2 px-2.5 text-slate-600 whitespace-nowrap', '—');
                       }
                     })}
-                      <td className="py-2 px-3 text-xs text-right whitespace-nowrap">
+                      <td className={`sticky right-0 z-10 ${stickyBg} border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] py-2 px-3 text-xs text-right whitespace-nowrap no-print`}>
                         <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <button
                             type="button"

@@ -10,6 +10,7 @@ import {
   Calendar,
   RefreshCw,
   X,
+  Pencil,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -1786,7 +1787,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                   </th>
                 );
               })}
-              <th className="sticky top-0 z-20 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-slate-200 min-w-[155px] no-print">
+              <th className="sticky top-0 right-0 z-30 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[155px] no-print">
                 Action
               </th>
             </tr>
@@ -1836,7 +1837,15 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                     j.mitrsDueDate || deadlineAnalysis.mitrsApplicableDeadline || '';
 
                   return (
-                    <tr key={j.id} className="group hover:bg-slate-50 transition-colors align-middle">
+                    <tr
+                      key={j.id}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea'))
+                          return;
+                        openJobModal(j, 'basic');
+                      }}
+                      className="group hover:bg-slate-50 transition-colors align-middle"
+                    >
                       {activeCols.map((col) => {
                         const key = col.key;
                         const stickyTd = getCellStickyProps(key);
@@ -1897,14 +1906,28 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         if (key === 'clientName') {
                           return wrapTd(
                             'px-3 py-2 text-xs font-medium text-slate-900 whitespace-nowrap',
-                            <button
-                              type="button"
-                              onClick={() => handleOpenClientProfile(j)}
-                              className="text-left hover:text-teal-700 hover:underline cursor-pointer font-medium max-w-[260px] truncate block"
-                              title={`${j.clientName} — Click to open Client Profile`}
-                            >
-                              {j.clientName}
-                            </button>
+                            <div className="flex items-center justify-between gap-1.5 max-w-[270px]">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenClientProfile(j)}
+                                className="text-left hover:text-teal-700 hover:underline cursor-pointer font-medium truncate min-w-0 flex-1"
+                                title={`${j.clientName} — Click to open Client Profile`}
+                              >
+                                {j.clientName}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openJobModal(j, 'basic');
+                                }}
+                                title={isReadOnly ? 'View Job' : 'Edit Job'}
+                                aria-label={isReadOnly ? 'View Job' : 'Edit Job'}
+                                className="shrink-0 p-1 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors no-print"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           );
                         }
 
@@ -2243,7 +2266,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         );
                       })}
 
-                      <td className="px-3 py-2 text-xs text-right whitespace-nowrap no-print">
+                      <td className="sticky right-0 z-10 bg-white group-hover:bg-slate-50 border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] px-3 py-2 text-xs text-right whitespace-nowrap no-print">
                         <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <button
                             type="button"

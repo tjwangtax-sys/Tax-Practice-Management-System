@@ -907,7 +907,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                         />
                       </th>
                     ))}
-                    <th className="sticky top-0 z-20 bg-slate-50 px-2.5 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-slate-200 w-[110px]">
+                    <th className="sticky top-0 right-0 z-30 bg-slate-50 px-2.5 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] w-[110px]">
                       Action
                     </th>
                   </tr>
@@ -922,7 +922,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                     </tr>
                   ) : (
                     displayedMissing.map((client) => (
-                      <tr key={client.id} className="group hover:bg-slate-50">
+                      <tr
+                        key={client.id}
+                        onDoubleClick={(e) => {
+                          if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea'))
+                            return;
+                          if (!isReadOnly) openQuickInitial(client.clientId, targetMissingYa);
+                        }}
+                        className="group hover:bg-slate-50"
+                      >
                         <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 w-[240px] min-w-[210px] px-2.5 py-2 shadow-[inset_-1px_0_0_#e2e8f0,2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                           <button
                             type="button"
@@ -988,7 +996,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                             CP204 record missing
                           </span>
                         </td>
-                        <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                        <td className="sticky right-0 z-10 bg-white group-hover:bg-slate-50 border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] px-2.5 py-2 text-right whitespace-nowrap">
                           {!isReadOnly && (
                             <button
                               type="button"
@@ -1044,7 +1052,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                       </th>
                     );
                   })}
-                  <th className="sticky top-0 z-20 bg-slate-50 px-2.5 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-slate-200 w-[116px] min-w-[108px] no-print">
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50 px-2.5 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] w-[116px] min-w-[108px] no-print">
                     Action
                   </th>
                 </tr>
@@ -1073,7 +1081,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                     ).length;
 
                     return (
-                      <tr key={rec.id} className="group hover:bg-slate-50 align-top">
+                      <tr
+                        key={rec.id}
+                        onDoubleClick={(e) => {
+                          if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea'))
+                            return;
+                          openAdvanced('initial', rec.id);
+                        }}
+                        className="group hover:bg-slate-50 align-top"
+                      >
                         {activeColumns.map((col) => {
                           const key = col.key;
                           const stickyTd = getCellStickyProps(key);
@@ -1248,7 +1264,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                               return wrapTd('px-2.5 py-2 text-slate-600 whitespace-nowrap', '—');
                           }
                         })}
-                        <td className="px-2.5 py-2 text-right whitespace-nowrap no-print">
+                        <td className="sticky right-0 z-10 bg-white group-hover:bg-slate-50 border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] px-2.5 py-2 text-right whitespace-nowrap no-print">
                           {confirmDeleteId === rec.id ? (
                             <div className="inline-flex items-center gap-1">
                               <span className="text-[11px] text-rose-700 font-medium mr-0.5">

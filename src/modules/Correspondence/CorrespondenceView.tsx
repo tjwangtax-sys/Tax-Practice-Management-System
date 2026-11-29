@@ -998,7 +998,7 @@ export const CorrespondenceView: React.FC = () => {
                   </th>
                 );
               })}
-              <th className="sticky top-0 z-20 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-slate-200 min-w-[115px] no-print">
+              <th className="sticky top-0 right-0 z-30 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[115px] no-print">
                 Action
               </th>
             </tr>
@@ -1020,7 +1020,16 @@ export const CorrespondenceView: React.FC = () => {
                     isOpen && Boolean(r.dueDate) && r.dueDate >= todayStr && r.dueDate <= in7DaysStr;
 
                   return (
-                    <tr key={r.id} className="group hover:bg-slate-50 align-top">
+                    <tr
+                      key={r.id}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea'))
+                          return;
+                        setEditingRecord(r);
+                        setModalOpen(true);
+                      }}
+                      className="group hover:bg-slate-50 align-top"
+                    >
                       {activeColumns.map((col) => {
                         const key = col.key;
                         const stickyTd = getCellStickyProps(key);
@@ -1188,7 +1197,7 @@ export const CorrespondenceView: React.FC = () => {
                             return wrapTd('px-3 py-2 text-slate-600 whitespace-nowrap', '—');
                         }
                       })}
-                      <td className="px-3 py-2 text-right whitespace-nowrap no-print">
+                      <td className="sticky right-0 z-10 bg-white group-hover:bg-slate-50 border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] px-3 py-2 text-right whitespace-nowrap no-print">
                         {confirmDeleteId === r.id ? (
                           <div className="inline-flex items-center gap-1">
                             <span className="text-[11px] text-rose-700 font-medium mr-1">
