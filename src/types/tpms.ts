@@ -1,6 +1,12 @@
 import { Timestamp } from 'firebase/firestore';
 
-export type StaffRole = 'Admin' | 'Manager-HOD' | 'Staff' | 'Report Viewer';
+export type StaffRole =
+  | 'Admin'
+  | 'Manager-HOD'
+  | 'Senior'
+  | 'Reviewer'
+  | 'Staff'
+  | 'Report Viewer';
 
 export type NavRoute =
   | 'dashboard'
@@ -326,6 +332,7 @@ export interface ClientRecord {
   lastAgmDate?: string;
   auditor: string;
   account: string;
+  accountPic?: string;
   eNumber: string;
   specialRemarks: string;
   personNo: string;
@@ -428,6 +435,8 @@ export interface TaxJob {
   clientConfirmationDate?: string;
   yaStatus?: string;
   auditor?: string;
+  accountPic?: string;
+  smeStatus?: string;
   accountsStatus?: string;
   accountBookInDate?: string;
   accountReturnDate?: string;
@@ -441,6 +450,8 @@ export interface TaxJob {
   underEstimatePenalty?: number;
   finalTaxPayable?: number;
   finalTaxPayableDate?: string;
+  taxPaymentDate?: string;
+  taxPaymentStatus?: 'Unpaid' | 'Partial' | 'Paid' | '';
   trackTaxPayment?: boolean;
   // Form E sub-statuses
   formEStatus?: string;
@@ -619,6 +630,7 @@ export type TaxPaymentFollowUpStatus = (typeof TAX_PAYMENT_FOLLOWUP_STATUSES)[nu
 export interface TaxPaymentRecord {
   id: string;
   paymentId: string;
+  jobId?: string;
   clientId: string;
   clientName: string;
   paymentType: TaxPaymentType;

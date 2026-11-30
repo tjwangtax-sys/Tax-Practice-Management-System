@@ -86,7 +86,9 @@ const JOB_PDF_COLUMN_WEIGHTS: Record<string, number> = {
   ya: 9,
   yaSequence: 9,
   taxPic: 12,
+  accountPic: 13,
   reviewer: 12,
+  smeStatus: 12,
   finalApplicableDeadline: 20,
   ssmEot: 14,
   status: 17,
@@ -117,6 +119,7 @@ const JOB_PDF_COLUMN_WEIGHTS: Record<string, number> = {
   serviceDescription: 24,
   completedDate: 13,
   finalTaxPayableDate: 13,
+  taxPaymentDate: 14,
 };
 
 function getJobColumnMinWidth(key: string): string {
@@ -138,8 +141,11 @@ function getJobColumnMinWidth(key: string): string {
     case 'yaSequence':
       return 'min-w-[95px]';
     case 'taxPic':
+    case 'accountPic':
     case 'reviewer':
-      return 'min-w-[125px]';
+      return 'min-w-[130px]';
+    case 'smeStatus':
+      return 'min-w-[130px]';
     case 'status':
     case 'workDoneStatus':
     case 'billingStatus':
@@ -189,7 +195,8 @@ function getJobColumnMinWidth(key: string): string {
       return 'min-w-[165px]';
     case 'completedDate':
     case 'finalTaxPayableDate':
-      return 'min-w-[130px]';
+    case 'taxPaymentDate':
+      return 'min-w-[135px]';
     case 'totalTax':
     case 'cp204Payment':
     case 'underEstimatePenalty':
@@ -218,7 +225,9 @@ const JOB_COL_FALLBACK_WIDTHS: Record<string, number> = {
   ya: 90,
   yaSequence: 95,
   taxPic: 125,
+  accountPic: 135,
   reviewer: 125,
+  smeStatus: 130,
   status: 140,
   workDoneStatus: 140,
   billingStatus: 140,
@@ -269,6 +278,7 @@ const JOB_COL_FALLBACK_WIDTHS: Record<string, number> = {
   serviceDescription: 220,
   completedDate: 130,
   finalTaxPayableDate: 130,
+  taxPaymentDate: 135,
 };
 
 function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
@@ -293,6 +303,10 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'mitrsDueDate', label: 'MITRS Due Date', defaultVisible: true },
       { key: 'workDoneStatus', label: 'Work Done Status', defaultVisible: true },
       // Optional toggleable columns
+      { key: 'accountPic', label: 'Account PIC', defaultVisible: false, optional: true },
+      { key: 'smeStatus', label: 'SME Status', defaultVisible: false, optional: true },
+      { key: 'taxPaymentDate', label: 'Tax Payment Date', defaultVisible: false, optional: true },
+      { key: 'finalTaxPayableDate', label: 'Balance Tax Due Date', defaultVisible: false, optional: true },
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
       { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
       { key: 'yaSequence', label: '1st / 2nd YA', defaultVisible: false, optional: true },
@@ -378,6 +392,8 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'cp8dEaStatus', label: 'CP8D / EA Status', defaultVisible: true },
       { key: 'remarks', label: 'Job Remarks', defaultVisible: true },
       // Optional toggleable columns
+      { key: 'accountPic', label: 'Account PIC', defaultVisible: false, optional: true },
+      { key: 'smeStatus', label: 'SME Status', defaultVisible: false, optional: true },
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
       { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
       { key: 'originalStatutoryDeadline', label: 'Statutory Due Date', defaultVisible: false, optional: true },
@@ -403,6 +419,9 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'finalTaxPayable', label: 'Final Tax Payable (RM)', defaultVisible: true, align: 'right' },
       { key: 'remarks', label: 'Job Remarks', defaultVisible: true },
       // Optional toggleable columns
+      { key: 'accountPic', label: 'Account PIC', defaultVisible: false, optional: true },
+      { key: 'smeStatus', label: 'SME Status', defaultVisible: false, optional: true },
+      { key: 'taxPaymentDate', label: 'Tax Payment Date', defaultVisible: false, optional: true },
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
       { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
       { key: 'personNo', label: 'Person No.', defaultVisible: false, optional: true },
@@ -430,6 +449,9 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       { key: 'feeAmount', label: 'Fee (RM)', defaultVisible: true, align: 'right' },
       { key: 'remarks', label: 'Job Remarks', defaultVisible: true },
       // Optional toggleable columns
+      { key: 'accountPic', label: 'Account PIC', defaultVisible: false, optional: true },
+      { key: 'smeStatus', label: 'SME Status', defaultVisible: false, optional: true },
+      { key: 'taxPaymentDate', label: 'Tax Payment Date', defaultVisible: false, optional: true },
       { key: 'jobCode', label: 'Job Code', defaultVisible: false, optional: true },
       { key: 'groupId', label: 'Group ID', defaultVisible: false, optional: true },
       { key: 'jobType', label: 'Form / Task Type', defaultVisible: false, optional: true },
@@ -514,6 +536,10 @@ function getColumnsForMode(mode: 'ALL' | JobModule): ColumnDef[] {
       align: 'right',
     },
     { key: 'finalTaxPayable', label: 'Final Tax Payable (RM)', defaultVisible: true, align: 'right' },
+    { key: 'finalTaxPayableDate', label: 'Balance Tax Due Date', defaultVisible: false, optional: true },
+    { key: 'taxPaymentDate', label: 'Tax Payment Date', defaultVisible: false, optional: true },
+    { key: 'accountPic', label: 'Account PIC', defaultVisible: false, optional: true },
+    { key: 'smeStatus', label: 'SME Status', defaultVisible: false, optional: true },
     { key: 'checklistProgress', label: 'Checklist', defaultVisible: true },
     {
       key: 'auditBookInDate',
@@ -653,7 +679,7 @@ function getStatusEffectiveDate(
 }
 
 export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFilter }) => {
-  const { user, staffProfile, isReadOnly, isManagerOrAdmin } = useAuth();
+  const { user, staffProfile, isReadOnly, hasFullOperationalAccess } = useAuth();
   const {
     jobs,
     clients,
@@ -1009,6 +1035,8 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
           j.reviewer,
           j.auditType,
           j.auditor || clientRec?.auditor,
+          j.accountPic || clientRec?.accountPic || clientRec?.account,
+          j.smeStatus || clientRec?.smeStatus,
           clientRec?.eNumber,
           j.serviceDescription,
           j.actionNotes,
@@ -1064,6 +1092,18 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
     if (j.auditor && j.auditor.trim()) return j.auditor.trim();
     const clientRec = findMatchedClient(j, clientLookup);
     return clientRec?.auditor || '';
+  };
+
+  const resolveAccountPic = (j: TaxJob) => {
+    if (j.accountPic && j.accountPic.trim()) return j.accountPic.trim();
+    const clientRec = findMatchedClient(j, clientLookup);
+    return (clientRec?.accountPic || clientRec?.account || '').trim();
+  };
+
+  const resolveSmeStatus = (j: TaxJob) => {
+    if (j.smeStatus && j.smeStatus.trim()) return j.smeStatus.trim();
+    const clientRec = findMatchedClient(j, clientLookup);
+    return (clientRec?.smeStatus || '').trim();
   };
 
   const resolveGroupId = (j: TaxJob) => {
@@ -1127,7 +1167,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         return isCorporateView && m !== null ? String(m) : displayFye;
       },
       taxPic: (j: TaxJob) => j.taxPic ?? '',
+      accountPic: (j: TaxJob) => resolveAccountPic(j),
       reviewer: (j: TaxJob) => j.reviewer ?? '',
+      smeStatus: (j: TaxJob) => resolveSmeStatus(j),
       status: (j: TaxJob) => j.status ?? '',
       priority: (j: TaxJob) => j.priority ?? '',
       internalDeadline: (j: TaxJob) => formatDateDDMMYYYY(j.internalDeadline),
@@ -1215,6 +1257,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       serviceDescription: (j: TaxJob) => resolveServiceDescription(j),
       completedDate: (j: TaxJob) => formatDateDDMMYYYY(j.completedDate || j.submissionDate),
       finalTaxPayableDate: (j: TaxJob) => formatDateDDMMYYYY(j.finalTaxPayableDate),
+      taxPaymentDate: (j: TaxJob) => formatDateDDMMYYYY(j.taxPaymentDate),
     }),
     [isCorporateView, clientLookup, workDoneStatusByJobKey] // eslint-disable-line react-hooks/exhaustive-deps
   );
@@ -1425,7 +1468,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
             : displayFye
           : '-',
         taxPic: j.taxPic ?? '',
+        accountPic: resolveAccountPic(j) || '—',
         reviewer: j.reviewer ?? '',
+        smeStatus: resolveSmeStatus(j) || '—',
         status: statusCell,
         priority: j.priority ?? '',
         internalDeadline: formatDateDDMMYYYY(j.internalDeadline),
@@ -1495,6 +1540,11 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         serviceDescription: resolveServiceDescription(j) || '—',
         completedDate: formatDateDDMMYYYY(j.completedDate || j.submissionDate),
         finalTaxPayableDate: formatDateDDMMYYYY(j.finalTaxPayableDate),
+        taxPaymentDate: j.taxPaymentDate
+          ? `${formatDateDDMMYYYY(j.taxPaymentDate)}${
+              j.taxPaymentStatus ? ` (${j.taxPaymentStatus})` : ''
+            }`
+          : j.taxPaymentStatus || '—',
       };
     });
 
@@ -2452,6 +2502,57 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                           );
                         }
 
+                        if (key === 'accountPic') {
+                          const accPic = resolveAccountPic(j);
+                          return wrapTd(
+                            'px-3 py-2 text-slate-700 whitespace-nowrap max-w-[160px] truncate',
+                            accPic || '—',
+                            accPic || undefined
+                          );
+                        }
+
+                        if (key === 'smeStatus') {
+                          const smeVal = resolveSmeStatus(j);
+                          return wrapTd(
+                            'px-3 py-2 whitespace-nowrap',
+                            smeVal ? (
+                              <StatusPill group="SME_STATUS" value={smeVal} />
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )
+                          );
+                        }
+
+                        if (key === 'taxPaymentDate') {
+                          const formattedPayDate = formatDateDDMMYYYY(j.taxPaymentDate);
+                          const payStatus = (j.taxPaymentStatus || '').trim();
+                          const statusBadgeCls =
+                            payStatus === 'Paid'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : payStatus === 'Partial'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200';
+                          return wrapTd(
+                            'px-3 py-2 text-xs whitespace-nowrap',
+                            formattedPayDate !== '—' || payStatus ? (
+                              <div className="flex flex-col items-start gap-1">
+                                <span className="font-mono tabular-nums text-slate-800 leading-tight">
+                                  {formattedPayDate}
+                                </span>
+                                {payStatus && (
+                                  <span
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[10px] font-semibold leading-none ${statusBadgeCls}`}
+                                  >
+                                    {payStatus}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )
+                          );
+                        }
+
                         if (key === 'mitrsDueDate') {
                           const mitrsLower = mitrsStatusText.toLowerCase();
                           const mitrsClosed =
@@ -2692,7 +2793,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                               </button>
                             </>
                           )}
-                          {isManagerOrAdmin && (
+                          {hasFullOperationalAccess && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button

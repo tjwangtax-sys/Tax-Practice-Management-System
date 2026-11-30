@@ -274,6 +274,8 @@ function createEmptyJob(module: JobModule): JobSavePayload {
     underEstimatePenalty: 0,
     finalTaxPayable: 0,
     finalTaxPayableDate: '',
+    taxPaymentDate: '',
+    taxPaymentStatus: '',
     trackTaxPayment: false,
     formEStatus: safeModule === 'Form E' ? 'Pending' : '',
     cp8dStatus: safeModule === 'Form E' ? 'Pending' : '',
@@ -304,7 +306,7 @@ export const JobModal: React.FC<JobModalProps> = ({
   initialTab = 'basic',
   onClose,
 }) => {
-  const { isReadOnly, isManagerOrAdmin, role } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess, role } = useAuth();
   const { clients, jobs, staff, cp204Records, saveJob, getSettingsByGroup, getHistoryForJob } = useData();
 
   const [tab, setTab] = useState<JobModalTab>(initialTab);
@@ -389,6 +391,8 @@ export const JobModal: React.FC<JobModalProps> = ({
           underEstimatePenalty: job.underEstimatePenalty ?? 0,
           finalTaxPayable: job.finalTaxPayable ?? job.taxPayable ?? 0,
           finalTaxPayableDate: job.finalTaxPayableDate ?? '',
+          taxPaymentDate: job.taxPaymentDate ?? '',
+          taxPaymentStatus: job.taxPaymentStatus ?? '',
           trackTaxPayment: resolvedTrackTaxPayment,
           formEStatus: job.formEStatus ?? '',
           cp8dStatus: job.cp8dStatus ?? '',
@@ -561,7 +565,12 @@ export const JobModal: React.FC<JobModalProps> = ({
 
   if (!open) return null;
 
-  const isCompletedLocked = Boolean(job && job.status === 'Completed' && role === 'Staff');
+  const isCompletedLocked = Boolean(
+    job &&
+      job.status === 'Completed' &&
+      !hasFullOperationalAccess &&
+      (role === 'Staff' || role === 'Reviewer')
+  );
   const effectiveReadOnly = isReadOnly || isCompletedLocked;
 
   const isFormC = isFormCJob(liveForm);
@@ -1739,6 +1748,70 @@ export const JobModal: React.FC<JobModalProps> = ({
                     className={`${inputCls} font-mono tabular-nums`}
                   />
                 </div>
+                <div>
+                  <label className={labelCls}>Tax Payment Date</label>
+                  <input
+                    type="date"
+                    disabled={effectiveReadOnly}
+                    value={liveForm.taxPaymentDate || ''}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      patchForm({
+                        taxPaymentDate: nextDate,
+                        ...(nextDate && (!liveForm.taxPaymentStatus || liveForm.taxPaymentStatus === 'Unpaid')
+                          ? { taxPaymentStatus: 'Paid' }
+                          : {}),
+                      });
+                    }}
+                    className={`${inputCls} font-mono tabular-nums`}
+                  />
+                  {liveForm.taxPaymentDate && (
+                    <p className="mt-1 text-[10px] font-mono text-slate-400">
+                      {formatDateDDMMYYYY(liveForm.taxPaymentDate)}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className={labelCls}>Tax Payment Status</label>
+                  <select
+                    disabled={effectiveReadOnly}
+                    value={liveForm.taxPaymentStatus || ''}
+                    onChange={(e) =>
+                      patchForm({
+                        taxPaymentStatus: e.target.value as 'Unpaid' | 'Partial' | 'Paid' | '',
+                      })
+                    }
+                    className={inputCls}
+                  >
+                    <option value="">— Select Status —</option>
+                    <option value="Unpaid">Unpaid</option>
+                    <option value="Partial">Partial</option>
+                    <option value="Paid">Paid</option>
+                  </select>
+                </div>
+                <div className="sm:pt-5">
+                  <label
+                    className={`flex items-start gap-2 px-2.5 py-1.5 rounded-md border text-xs transition-colors ${
+                      liveForm.trackTaxPayment
+                        ? 'bg-teal-50/70 border-teal-200 text-teal-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    } ${effectiveReadOnly ? 'opacity-70' : 'cursor-pointer hover:border-teal-300'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={effectiveReadOnly}
+                      checked={Boolean(liveForm.trackTaxPayment)}
+                      onChange={(e) => patchForm({ trackTaxPayment: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600/30"
+                    />
+                    <span className="leading-tight">
+                      <span className="font-semibold block">Track in Tax Payment Monitor</span>
+                      <span className="text-[10px] text-slate-500 block mt-0.5">
+                        Syncs Tax Payment Date &amp; Status two-way with Tax Payment Monitor
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
             )}
 
@@ -2850,7 +2923,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start">
                     <div>
                       <label className={labelCls}>Balance Tax Due Date</label>
                       <input
@@ -2860,6 +2933,48 @@ export const JobModal: React.FC<JobModalProps> = ({
                         onChange={(e) => patchForm({ finalTaxPayableDate: e.target.value })}
                         className={`${inputCls} font-mono tabular-nums`}
                       />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Tax Payment Date</label>
+                      <input
+                        type="date"
+                        disabled={effectiveReadOnly}
+                        value={liveForm.taxPaymentDate || ''}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          patchForm({
+                            taxPaymentDate: nextDate,
+                            ...(nextDate &&
+                            (!liveForm.taxPaymentStatus || liveForm.taxPaymentStatus === 'Unpaid')
+                              ? { taxPaymentStatus: 'Paid' }
+                              : {}),
+                          });
+                        }}
+                        className={`${inputCls} font-mono tabular-nums`}
+                      />
+                      {liveForm.taxPaymentDate && (
+                        <div className="mt-1 text-[10px] font-mono text-slate-400">
+                          {formatDateDDMMYYYY(liveForm.taxPaymentDate)}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <label className={labelCls}>Tax Payment Status</label>
+                      <select
+                        disabled={effectiveReadOnly}
+                        value={liveForm.taxPaymentStatus || ''}
+                        onChange={(e) =>
+                          patchForm({
+                            taxPaymentStatus: e.target.value as 'Unpaid' | 'Partial' | 'Paid' | '',
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="">— Select Status —</option>
+                        <option value="Unpaid">Unpaid</option>
+                        <option value="Partial">Partial</option>
+                        <option value="Paid">Paid</option>
+                      </select>
                     </div>
                     <div className="sm:pt-5">
                       <label
@@ -2882,7 +2997,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                             {matchedClientRecord?.taxPaymentService === 'Yes'
                               ? 'Auto-checked (Client Master: Tax Payment Service = Yes)'
                               : liveForm.trackTaxPayment
-                              ? 'One-off tracking enabled for this job'
+                              ? 'One-off tracking enabled — syncs two-way'
                               : 'Client self-pays — check to track this balance tax'}
                           </span>
                         </span>
@@ -2987,8 +3102,8 @@ export const JobModal: React.FC<JobModalProps> = ({
           <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
             <span className="text-[11px] text-slate-500">
               {effectiveReadOnly
-                ? isCompletedLocked && !isManagerOrAdmin
-                  ? 'Completed jobs are locked for Staff edits.'
+                ? isCompletedLocked && !hasFullOperationalAccess
+                  ? 'Completed jobs are locked for Staff / Reviewer edits.'
                   : 'Read-only preview.'
                 : 'Changes are automatically saved with an immutable audit trail entry.'}
             </span>

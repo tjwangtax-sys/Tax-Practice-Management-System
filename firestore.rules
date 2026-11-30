@@ -79,16 +79,22 @@ service cloud.firestore {
 
     // All active staff roles (including Report Viewer — read-only access)
     function isActiveStaff() {
-      return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Staff', 'Report Viewer']);
+      return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Senior', 'Reviewer', 'Staff', 'Report Viewer']);
     }
 
     // Active working staff roles (excludes Report Viewer)
     function isWorkingStaff() {
-      return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Staff']);
+      return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Senior', 'Reviewer', 'Staff']);
     }
 
+    // Full Administration authority (Staff Directory, Controlled Values, Data Import, Audit Trail)
     function isManagerOrAdmin() {
       return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD']);
+    }
+
+    // Full Operational authority across all practice modules (excludes Administration)
+    function isOperationalAdmin() {
+      return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Senior']);
     }
 
     function isAdmin() {
@@ -111,7 +117,7 @@ service cloud.firestore {
         && d.staffId is string && d.staffId.size() >= 1 && d.staffId.size() <= 32
         && d.staffName is string && d.staffName.size() >= 1 && d.staffName.size() <= 120
         && d.email is string && (d.email == '' || (d.email.size() >= 3 && d.email.size() <= 160))
-        && d.role in ['Admin', 'Manager-HOD', 'Staff', 'Report Viewer']
+        && d.role in ['Admin', 'Manager-HOD', 'Senior', 'Reviewer', 'Staff', 'Report Viewer']
         && d.active is bool
         && (!('noLogin' in d) || d.noLogin is bool)
         && (!('department' in d) || (d.department is string && d.department.size() <= 80))
@@ -207,7 +213,7 @@ service cloud.firestore {
     // Collection Rules
     // -------------------------------------------------------------------------
 
-    // 1. Staff Directory & RBAC Master (Strict field & role protection)
+    // 1. Staff Directory & RBAC Master (Admin & Manager-HOD only; Senior blocked)
     match /staff/{sKey} {
       allow get: if isVerifiedUser() && isValidId(sKey) && (
         sKey == staffKey()
@@ -219,12 +225,12 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(sKey)
         && isValidStaff(incoming())
-        && isAdmin();
+        && isManagerOrAdmin();
       allow update: if isVerifiedUser()
         && isValidId(sKey)
         && isValidStaff(incoming())
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           ((sKey == staffKey() || sKey == stfPrefixUpperKey() || sKey == stfEmailKey())
             && existing().active == true
             && existing().email is string
@@ -232,10 +238,10 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt'])
             && incoming().uid == request.auth.uid)
         );
-      allow delete: if isVerifiedUser() && isValidId(sKey) && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(sKey) && isManagerOrAdmin();
     }
 
-    // 2. Controlled Values & Status Settings
+    // 2. Controlled Values & Status Settings (Admin & Manager-HOD only; Senior blocked)
     match /settings/{settingId} {
       allow get: if isActiveStaff() && isValidId(settingId);
       allow list: if isActiveStaff();
@@ -243,7 +249,7 @@ service cloud.firestore {
         && isValidId(settingId)
         && isValidSetting(incoming())
         && isManagerOrAdmin();
-      allow delete: if isVerifiedUser() && isValidId(settingId) && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(settingId) && isManagerOrAdmin();
     }
 
     // 3. Client Master
@@ -253,8 +259,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(clientDocId)
         && isValidClient(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(clientDocId) && isAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(clientDocId) && isOperationalAdmin();
     }
 
     // 4. Unified Tax Compliance Jobs
@@ -264,8 +270,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(jobId)
         && isValidJob(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(jobId) && isManagerOrAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(jobId) && isOperationalAdmin();
     }
 
     // 5. Immutable Job Audit History (Append-Only)
@@ -275,7 +281,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(historyId)
         && isValidHistory(incoming())
-        && (isAdmin() || isWorkingStaff());
+        && (isOperationalAdmin() || isWorkingStaff());
       allow update, delete: if false;
     }
 
@@ -286,8 +292,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(eventId)
         && isValidCalendarEvent(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(eventId) && isManagerOrAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(eventId) && isOperationalAdmin();
     }
 
     // 7. Notifications (Announcements & Staff Suggestions)
@@ -301,9 +307,9 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (incoming().type == 'announcement' && isManagerOrAdmin()) ||
+          (incoming().type == 'announcement' && isOperationalAdmin()) ||
           (incoming().type == 'suggestion' && isWorkingStaff()) ||
-          (incoming().type == 'system' && isAdmin())
+          (incoming().type == 'system' && isManagerOrAdmin())
         );
       allow update: if isVerifiedUser()
         && isValidId(notificationId)
@@ -312,11 +318,11 @@ service cloud.firestore {
         && incoming().authorEmail == existing().authorEmail
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isOperationalAdmin() ||
           (isWorkingStaff()
             && incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'updatedAt']))
         );
-      allow delete: if isVerifiedUser() && isValidId(notificationId) && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(notificationId) && isOperationalAdmin();
     }
 
     // 8. CP204 Monitoring (Initial Estimates, CP204A Revisions & Instalments)
@@ -326,8 +332,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(cp204DocId)
         && isValidCp204(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(cp204DocId) && isManagerOrAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(cp204DocId) && isOperationalAdmin();
     }
 
     // 9. Tax Payment Monitor
@@ -337,8 +343,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(paymentDocId)
         && isValidTaxPayment(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(paymentDocId) && isManagerOrAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(paymentDocId) && isOperationalAdmin();
     }
 
     // 10. Correspondence Register
@@ -348,8 +354,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(correspondenceDocId)
         && isValidCorrespondence(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(correspondenceDocId) && isManagerOrAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(correspondenceDocId) && isOperationalAdmin();
     }
 
     // 11. Work Done & Finance
@@ -359,8 +365,8 @@ service cloud.firestore {
       allow create, update: if isVerifiedUser()
         && isValidId(workDoneDocId)
         && isValidWorkDone(incoming())
-        && (isAdmin() || isWorkingStaff());
-      allow delete: if isVerifiedUser() && isValidId(workDoneDocId) && isAdmin();
+        && (isOperationalAdmin() || isWorkingStaff());
+      allow delete: if isVerifiedUser() && isValidId(workDoneDocId) && isOperationalAdmin();
     }
 
     // 12. Per-User UI Preferences (Table Column Visibility, Pins & Sequence)
@@ -408,20 +414,20 @@ service cloud.firestore {
         && isValidId(settingDocId)
         && settingDocId == 'calendar'
         && isValidSystemCalendarSettings(incoming())
-        && isManagerOrAdmin();
+        && isOperationalAdmin();
       allow update: if isVerifiedUser()
         && isValidId(settingDocId)
         && settingDocId == 'calendar'
         && isValidSystemCalendarSettings(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['excludedHolidays', 'updatedBy', 'updatedAt'])
-        && isManagerOrAdmin();
+        && isOperationalAdmin();
       allow delete: if isVerifiedUser()
         && isValidId(settingDocId)
         && settingDocId == 'calendar'
-        && isAdmin();
+        && isOperationalAdmin();
     }
 
-    // 14. Practice-Wide Immutable Audit Trail (Append-Only, Admin Read-Only)
+    // 14. Practice-Wide Immutable Audit Trail (Append-Only, Admin & Manager-HOD Read-Only; Senior Blocked from Reading)
     function isValidAuditLog(d) {
       let k = d.keys();
       return k.hasAll(['timestamp', 'userEmail', 'userName', 'module', 'action', 'recordId', 'details'])
@@ -442,14 +448,14 @@ service cloud.firestore {
     }
 
     match /auditLogs/{logId} {
-      allow get: if isAdmin() && isValidId(logId);
-      allow list: if isAdmin();
+      allow get: if isManagerOrAdmin() && isValidId(logId);
+      allow list: if isManagerOrAdmin();
       allow create: if isVerifiedUser()
         && isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().userEmail.lower() == userEmailLower()
         && incoming().timestamp == request.time
-        && (isAdmin() || isWorkingStaff());
+        && (isOperationalAdmin() || isWorkingStaff());
       allow update, delete: if false;
     }
   }

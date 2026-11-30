@@ -13,6 +13,8 @@ interface HeaderProps {
 const ROLE_STYLES: Record<StaffRole, string> = {
   Admin: 'bg-teal-50 text-teal-800 border-teal-200',
   'Manager-HOD': 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  Senior: 'bg-violet-50 text-violet-800 border-violet-200',
+  Reviewer: 'bg-amber-50 text-amber-800 border-amber-200',
   Staff: 'bg-sky-50 text-sky-800 border-sky-200',
   'Report Viewer': 'bg-slate-100 text-slate-700 border-slate-300',
 };

@@ -34,7 +34,10 @@ interface AuthContextValue {
   accessStatus: AuthAccessStatus;
   authError: string | null;
   isAdmin: boolean;
+  isSenior: boolean;
   isManagerOrAdmin: boolean;
+  canAccessAdmin: boolean;
+  hasFullOperationalAccess: boolean;
   isWorkingStaff: boolean;
   isReadOnly: boolean;
   signInWithGoogle: () => Promise<void>;
@@ -211,8 +214,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const role: StaffRole | null = staffProfile?.active ? staffProfile.role : null;
   const isAdmin = role === 'Admin';
+  const isSenior = role === 'Senior';
   const isManagerOrAdmin = role === 'Admin' || role === 'Manager-HOD';
-  const isWorkingStaff = role === 'Admin' || role === 'Manager-HOD' || role === 'Staff';
+  const canAccessAdmin = role === 'Admin' || role === 'Manager-HOD';
+  const hasFullOperationalAccess =
+    role === 'Admin' || role === 'Manager-HOD' || role === 'Senior';
+  const isWorkingStaff =
+    role === 'Admin' ||
+    role === 'Manager-HOD' ||
+    role === 'Senior' ||
+    role === 'Reviewer' ||
+    role === 'Staff';
   const isReadOnly = role === 'Report Viewer';
 
   return (
@@ -224,7 +236,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         accessStatus,
         authError,
         isAdmin,
+        isSenior,
         isManagerOrAdmin,
+        canAccessAdmin,
+        hasFullOperationalAccess,
         isWorkingStaff,
         isReadOnly,
         signInWithGoogle,

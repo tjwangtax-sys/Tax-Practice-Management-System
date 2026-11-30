@@ -157,7 +157,7 @@ function formatOptionalMoney(val: number | null | undefined): string {
 }
 
 export const WorkDoneFinanceView: React.FC = () => {
-  const { isAdmin, isReadOnly } = useAuth();
+  const { hasFullOperationalAccess, isReadOnly } = useAuth();
   const { clients, workDoneRecords, deleteWorkDone } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
 
@@ -974,7 +974,7 @@ export const WorkDoneFinanceView: React.FC = () => {
                           >
                             {isReadOnly ? 'View' : 'Edit'}
                           </button>
-                          {isAdmin &&
+                          {hasFullOperationalAccess &&
                             (isDeletingConfirm ? (
                               <span className="inline-flex items-center gap-0.5 ml-1 bg-rose-50 border border-rose-200 rounded px-1 py-0.5">
                                 <button

@@ -67,7 +67,7 @@ interface StaffSettingsViewProps {
 }
 
 export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate }) => {
-  const { isAdmin, isManagerOrAdmin, user } = useAuth();
+  const { canAccessAdmin, user } = useAuth();
   const {
     staff,
     clients,
@@ -81,9 +81,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
     seedDefaultSettings,
   } = useData();
 
-  const [tab, setTab] = useState<'staff' | 'settings' | 'import' | 'audit'>(() =>
-    isAdmin ? 'staff' : 'settings'
-  );
+  const [tab, setTab] = useState<'staff' | 'settings' | 'import' | 'audit'>('staff');
 
   // Staff filters & modal
   const [staffSearch, setStaffSearch] = useState('');
@@ -212,9 +210,9 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   const displayedStaff = staffExcel.rows;
   const displayedSettings = settingsExcel.rows;
 
-  const activeTab: 'staff' | 'settings' | 'import' | 'audit' = isAdmin ? tab : 'settings';
+  const activeTab: 'staff' | 'settings' | 'import' | 'audit' = tab;
 
-  if (!isManagerOrAdmin) {
+  if (!canAccessAdmin) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
         <ShieldAlert className="w-8 h-8 text-amber-600 mx-auto mb-2" />
@@ -435,7 +433,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   };
 
   const handleMergeDuplicateGroups = async () => {
-    if (!isAdmin || mergingDuplicates || busy) return;
+    if (!canAccessAdmin || mergingDuplicates || busy) return;
     setMergingDuplicates(true);
     setSeedMessage(null);
 
@@ -587,7 +585,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
         </div>
 
         <div className="inline-flex p-1 bg-slate-200/70 rounded-lg no-print">
-          {isAdmin && (
+          {canAccessAdmin && (
             <button
               type="button"
               onClick={() => setTab('staff')}
@@ -612,7 +610,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
             Controlled Values{' '}
             <span className="ml-1 font-mono text-slate-400">({settings.length})</span>
           </button>
-          {isAdmin && (
+          {canAccessAdmin && (
             <button
               type="button"
               onClick={() => setTab('import')}
@@ -626,7 +624,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
               Data Import
             </button>
           )}
-          {isAdmin && (
+          {canAccessAdmin && (
             <button
               type="button"
               onClick={() => setTab('audit')}
@@ -646,8 +644,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
         </div>
       </div>
 
-      {/* TAB 1: STAFF DIRECTORY (Admin Only) */}
-      {isAdmin && activeTab === 'staff' && (
+      {/* TAB 1: STAFF DIRECTORY (Admin & Manager-HOD) */}
+      {canAccessAdmin && activeTab === 'staff' && (
         <div className="space-y-3">
           {handoverPrompt && (
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3 shadow-xs">
@@ -764,6 +762,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   <option value="">All Roles</option>
                   <option value="Admin">Admin</option>
                   <option value="Manager-HOD">Manager-HOD</option>
+                  <option value="Senior">Senior</option>
+                  <option value="Reviewer">Reviewer</option>
                   <option value="Staff">Staff</option>
                   <option value="Report Viewer">Report Viewer</option>
                 </select>
@@ -880,6 +880,10 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                                   ? '#0F766E'
                                   : s.role === 'Manager-HOD'
                                   ? '#4338CA'
+                                  : s.role === 'Senior'
+                                  ? '#7C3AED'
+                                  : s.role === 'Reviewer'
+                                  ? '#B45309'
                                   : s.role === 'Staff'
                                   ? '#0369A1'
                                   : '#475569'
@@ -1073,7 +1077,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   <Database className="w-3.5 h-3.5" />
                   {busy ? 'Seeding...' : 'Seed Default Malaysian Tax Settings'}
                 </button>
-                {isAdmin && (
+                {canAccessAdmin && (
                   <button
                     type="button"
                     disabled={busy || mergingDuplicates || settings.length === 0}
@@ -1221,7 +1225,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                             >
                               Edit
                             </button>
-                            {isAdmin && (
+                            {canAccessAdmin && (
                               <>
                                 <span className="text-slate-300">·</span>
                                 <button
@@ -1245,11 +1249,11 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
         </div>
       )}
 
-      {/* TAB 3: BULK DATA IMPORT (Admin Only) */}
-      {isAdmin && activeTab === 'import' && <DataImportTab />}
+      {/* TAB 3: BULK DATA IMPORT (Admin & Manager-HOD) */}
+      {canAccessAdmin && activeTab === 'import' && <DataImportTab />}
 
-      {/* TAB 4: READ-ONLY AUDIT TRAIL (Admin Only) */}
-      {isAdmin && activeTab === 'audit' && <AuditTrailTab />}
+      {/* TAB 4: READ-ONLY AUDIT TRAIL (Admin & Manager-HOD) */}
+      {canAccessAdmin && activeTab === 'audit' && <AuditTrailTab />}
 
       {/* Add/Edit Staff Modal */}
       {staffModalOpen && (
@@ -1301,6 +1305,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   >
                     <option value="Admin">Admin</option>
                     <option value="Manager-HOD">Manager-HOD</option>
+                    <option value="Senior">Senior</option>
+                    <option value="Reviewer">Reviewer</option>
                     <option value="Staff">Staff</option>
                     <option value="Report Viewer">Report Viewer (Read-Only)</option>
                   </select>

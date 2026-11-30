@@ -177,7 +177,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   onRequestInactivate,
   onRequestReactivate,
 }) => {
-  const { isReadOnly, isManagerOrAdmin, role } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess, role } = useAuth();
   const { jobs, cp204Records, saveClient, getSettingsByGroup } = useData();
 
   const [tab, setTab] = useState<ModalTab>('details');
@@ -357,7 +357,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     setForm((prev) => ({ ...prev, [key]: val }));
   };
 
-  const canEditStatus = !isEdit || isManagerOrAdmin;
+  const canEditStatus = !isEdit || hasFullOperationalAccess;
   const inputCls =
     'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
   const labelCls = 'block text-[11px] font-medium text-slate-600 mb-1';
@@ -562,7 +562,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {isEdit && client && isManagerOrAdmin && !isResigned && onRequestInactivate && (
+            {isEdit && client && hasFullOperationalAccess && !isResigned && onRequestInactivate && (
               <button
                 type="button"
                 onClick={() => onRequestInactivate(client)}
@@ -572,7 +572,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 Inactivate (Resigned)
               </button>
             )}
-            {isEdit && client && isManagerOrAdmin && isResigned && onRequestReactivate && (
+            {isEdit && client && hasFullOperationalAccess && isResigned && onRequestReactivate && (
               <button
                 type="button"
                 onClick={() => onRequestReactivate(client)}
@@ -702,8 +702,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       <div>
                         <label className={labelCls}>
                           Client Status{' '}
-                          {!canEditStatus && role === 'Staff' && (
-                            <span className="text-[10px] text-slate-400">(Admin/Manager-HOD)</span>
+                          {!canEditStatus && (role === 'Staff' || role === 'Reviewer') && (
+                            <span className="text-[10px] text-slate-400">(Admin/Manager-HOD/Senior)</span>
                           )}
                         </label>
                         <select

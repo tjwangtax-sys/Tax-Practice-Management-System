@@ -583,7 +583,7 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
 // Correspondence Register Main View
 // =============================================================================
 export const CorrespondenceView: React.FC = () => {
-  const { isReadOnly, isManagerOrAdmin } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess } = useAuth();
   const { clients, correspondenceRecords, deleteCorrespondence, refreshAll, refreshing, getSettingsByGroup } =
     useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
@@ -1321,7 +1321,7 @@ export const CorrespondenceView: React.FC = () => {
                             >
                               {isReadOnly ? 'View' : 'Edit'}
                             </button>
-                            {isManagerOrAdmin && (
+                            {hasFullOperationalAccess && (
                               <>
                                 <span className="text-slate-300">·</span>
                                 <button

@@ -177,7 +177,7 @@ function exportCalendarCsv(events: ParsedCalendarEvent[]): void {
 }
 
 export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }) => {
-  const { isReadOnly, isManagerOrAdmin } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess: isManagerOrAdmin } = useAuth();
   const {
     calendarEvents,
     clients,

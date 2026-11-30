@@ -84,16 +84,16 @@ function syncAllocationsToDescription(
 }
 
 export const WorkDoneModal: React.FC<WorkDoneModalProps> = ({ open, record, onClose }) => {
-  const { isAdmin, isManagerOrAdmin, isReadOnly } = useAuth();
+  const { hasFullOperationalAccess, isReadOnly } = useAuth();
   const { jobs, clients, staff, getSettingsByGroup, saveWorkDone } = useData();
 
   const isEdit = Boolean(record);
   const wasAlreadyInvoiced = record?.workDoneStatus === 'Invoiced';
-  const isLockedBecauseInvoiced = wasAlreadyInvoiced && !isAdmin;
+  const isLockedBecauseInvoiced = wasAlreadyInvoiced && !hasFullOperationalAccess;
   const formDisabled = isReadOnly || isLockedBecauseInvoiced;
 
-  const canEditHodPricing = isManagerOrAdmin && !formDisabled;
-  const canEditAdminFinance = isAdmin && !isReadOnly;
+  const canEditHodPricing = hasFullOperationalAccess && !formDisabled;
+  const canEditAdminFinance = hasFullOperationalAccess && !isReadOnly;
 
   // Form state
   const [jobSearch, setJobSearch] = useState('');
@@ -360,7 +360,7 @@ export const WorkDoneModal: React.FC<WorkDoneModalProps> = ({ open, record, onCl
     }
 
     if (
-      !isAdmin &&
+      !hasFullOperationalAccess &&
       ADMIN_ONLY_WD_STATUSES.includes(workDoneStatus) &&
       record?.workDoneStatus !== workDoneStatus
     ) {
@@ -400,7 +400,7 @@ export const WorkDoneModal: React.FC<WorkDoneModalProps> = ({ open, record, onCl
     }
 
     if (workDoneStatus === 'Invoiced') {
-      if (!isAdmin) {
+      if (!hasFullOperationalAccess) {
         setError('Only Admin can mark a record as Invoiced.');
         return;
       }
@@ -718,7 +718,7 @@ export const WorkDoneModal: React.FC<WorkDoneModalProps> = ({ open, record, onCl
                 <Calculator className="w-3.5 h-3.5 text-teal-700" />
                 3. Pricing & Fee Computation
               </h3>
-              {!isManagerOrAdmin && (
+              {!hasFullOperationalAccess && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
                   <Lock className="w-3 h-3" />
                   HOD Price & Pricing Mode restricted to Manager-HOD / Admin
@@ -927,7 +927,7 @@ export const WorkDoneModal: React.FC<WorkDoneModalProps> = ({ open, record, onCl
                 >
                   {WORK_DONE_STATUSES.map((st) => {
                     const adminRestricted =
-                      ADMIN_ONLY_WD_STATUSES.includes(st) && !isAdmin;
+                      ADMIN_ONLY_WD_STATUSES.includes(st) && !hasFullOperationalAccess;
                     return (
                       <option key={st} value={st} disabled={adminRestricted}>
                         {st}

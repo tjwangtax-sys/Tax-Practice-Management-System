@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataProvider } from './context/DataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -21,19 +21,28 @@ import { StaffSettingsView } from './modules/Admin/StaffSettingsView';
 import { NavigationFilterPreset, NavRoute } from './types/tpms';
 
 const AppWorkspace: React.FC = () => {
-  const { accessStatus, isManagerOrAdmin } = useAuth();
+  const { accessStatus, canAccessAdmin } = useAuth();
   const [activeRoute, setActiveRoute] = useState<NavRoute>('dashboard');
   const [navPreset, setNavPreset] = useState<NavigationFilterPreset | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
+  useEffect(() => {
+    if (activeRoute === 'staff-settings' && !canAccessAdmin) {
+      setActiveRoute('dashboard');
+    }
+  }, [activeRoute, canAccessAdmin]);
+
   if (accessStatus !== 'authorized') {
     return <LoginScreen />;
   }
 
   const handleSelectRoute = (route: NavRoute, preset?: Omit<NavigationFilterPreset, 'nonce'>) => {
-    if (route === 'staff-settings' && !isManagerOrAdmin) return;
+    if (route === 'staff-settings' && !canAccessAdmin) {
+      setActiveRoute('dashboard');
+      return;
+    }
     if (preset) {
       setNavPreset({ ...preset, nonce: Date.now() });
     } else {
@@ -74,7 +83,11 @@ const AppWorkspace: React.FC = () => {
       case 'kpi-performance':
         return <KpiPerformanceView />;
       case 'staff-settings':
-        return <StaffSettingsView onNavigate={handleSelectRoute} />;
+        return canAccessAdmin ? (
+          <StaffSettingsView onNavigate={handleSelectRoute} />
+        ) : (
+          <DashboardView onNavigate={handleSelectRoute} />
+        );
       default:
         return <DashboardView onNavigate={handleSelectRoute} />;
     }

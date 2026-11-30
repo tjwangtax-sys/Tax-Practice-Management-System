@@ -124,7 +124,7 @@ function parseLegacyUserLabel(rawUser: string): { name: string; email: string } 
 }
 
 export const AuditTrailTab: React.FC = () => {
-  const { isAdmin } = useAuth();
+  const { canAccessAdmin } = useAuth();
   const { auditLogs, history, jobs, staff } = useData();
 
   const [search, setSearch] = useState('');
@@ -353,15 +353,15 @@ export const AuditTrailTab: React.FC = () => {
       details: r.details,
     }));
 
-  if (!isAdmin) {
+  if (!canAccessAdmin) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
         <ShieldAlert className="w-8 h-8 text-amber-600 mx-auto mb-2" />
         <h3 className="font-display font-bold text-sm text-slate-900">
-          Administrator Privileges Required
+          Admin / Manager-HOD Privileges Required
         </h3>
         <p className="text-xs text-slate-500 mt-1">
-          The practice-wide Audit Trail is strictly restricted to Admin users.
+          The practice-wide Audit Trail is restricted to Admin and Manager-HOD users.
         </p>
       </div>
     );

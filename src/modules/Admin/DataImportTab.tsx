@@ -142,7 +142,7 @@ function getOrderIndex(target: ImportTargetKey | null): number {
 }
 
 export const DataImportTab: React.FC = () => {
-  const { isAdmin, user } = useAuth();
+  const { canAccessAdmin, user } = useAuth();
   const {
     clients,
     jobs,
@@ -987,15 +987,15 @@ export const DataImportTab: React.FC = () => {
     return matched ?? combinedPlans.find((p) => p.target !== null) ?? combinedPlans[0];
   }, [mode, singlePlan, combinedPlans, previewSheetName]);
 
-  if (!isAdmin) {
+  if (!canAccessAdmin) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
         <ShieldAlert className="w-8 h-8 text-amber-600 mx-auto mb-2" />
         <h3 className="font-display font-bold text-sm text-slate-900">
-          Administrator Privileges Required
+          Admin / Manager-HOD Privileges Required
         </h3>
         <p className="text-xs text-slate-500 mt-1">
-          Bulk Data Import is strictly restricted to Admin users.
+          Bulk Data Import is restricted to Admin and Manager-HOD users.
         </p>
       </div>
     );
@@ -1144,7 +1144,7 @@ export const DataImportTab: React.FC = () => {
 
   // Core reusable executor for a list of ValidatedSheetPlans in strict dependency order
   const executePlans = async (plansToRun: ValidatedSheetPlan[]) => {
-    if (!isAdmin || committing) return;
+    if (!canAccessAdmin || committing) return;
     const runnable = plansToRun
       .filter((p): p is ValidatedSheetPlan & { target: ImportTargetKey } => p.target !== null)
       .sort((a, b) => a.orderIndex - b.orderIndex);

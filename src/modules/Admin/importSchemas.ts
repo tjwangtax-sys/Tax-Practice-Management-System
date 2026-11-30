@@ -705,7 +705,14 @@ const WD_STATUSES: readonly WorkDoneStatus[] = [
 const FIN_STATUSES: readonly FinanceInvoiceStatus[] = [
   'Not Submitted', 'Pending Review', 'Returned', 'Ready for Invoicing', 'Invoiced', 'Cancelled',
 ];
-const STAFF_ROLES: readonly StaffRole[] = ['Admin', 'Manager-HOD', 'Staff', 'Report Viewer'];
+const STAFF_ROLES: readonly StaffRole[] = [
+  'Admin',
+  'Manager-HOD',
+  'Senior',
+  'Reviewer',
+  'Staff',
+  'Report Viewer',
+];
 
 function inferModuleFromJobType(jobType: JobType): JobModule {
   if (jobType === 'Form C' || jobType === 'MITRS') return 'Corporate';
@@ -1716,6 +1723,8 @@ export function parseAndValidateRow(
         const rl = roleRaw.toLowerCase();
         if (rl.includes('admin')) role = 'Admin';
         else if (rl.includes('manager') || rl.includes('hod') || rl.includes('partner')) role = 'Manager-HOD';
+        else if (rl.includes('senior') || rl === 'snr') role = 'Senior';
+        else if (rl.includes('review')) role = 'Reviewer';
         else if (rl.includes('viewer') || rl.includes('read')) role = 'Report Viewer';
         else role = matchEnum<StaffRole>(roleRaw, STAFF_ROLES, 'Staff');
       }

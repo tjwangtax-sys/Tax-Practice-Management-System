@@ -239,7 +239,7 @@ const PRESET_OPTIONS: Array<{ id: PeriodPreset; label: string }> = [
 ];
 
 export const KpiPerformanceView: React.FC = () => {
-  const { isManagerOrAdmin, staffProfile, user } = useAuth();
+  const { hasFullOperationalAccess: isManagerOrAdmin, staffProfile, user } = useAuth();
   const { jobs, staff, clients, history } = useData();
 
   const [preset, setPreset] = useState<PeriodPreset>('this-month');

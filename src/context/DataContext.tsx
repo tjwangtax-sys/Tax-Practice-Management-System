@@ -40,6 +40,7 @@ import {
   StaffMember,
   StoredColumnPrefsV2,
   TaxJob,
+  TaxPaymentFollowUpStatus,
   TaxPaymentRecord,
   WorkDoneFeeAllocation,
   WorkDoneRecord,
@@ -270,7 +271,8 @@ function hydrateClientRecord(id: string, raw: Partial<ClientRecord>): ClientReco
     dateOfResigned: raw.dateOfResigned ?? '',
     lastAgmDate: raw.lastAgmDate ?? '',
     auditor: raw.auditor ?? '',
-    account: raw.account ?? '',
+    account: raw.account || raw.accountPic || '',
+    accountPic: raw.accountPic || raw.account || '',
     eNumber: raw.eNumber ?? '',
     specialRemarks: raw.specialRemarks ?? '',
     personNo: raw.personNo ?? '',
@@ -376,6 +378,8 @@ function buildSanitizedJobDocument(
     clientConfirmationDate: clampStr(computed.clientConfirmationDate, 20),
     yaStatus: clampStr(computed.yaStatus, 60),
     auditor: clampStr(computed.auditor, 120),
+    accountPic: clampStr(computed.accountPic, 120),
+    smeStatus: clampStr(computed.smeStatus, 40),
     accountsStatus: clampStr(computed.accountsStatus, 60),
     accountBookInDate: clampStr(computed.accountBookInDate, 20),
     accountReturnDate: clampStr(computed.accountReturnDate, 20),
@@ -389,6 +393,8 @@ function buildSanitizedJobDocument(
     underEstimatePenalty: safeNum(computed.underEstimatePenalty),
     finalTaxPayable: safeNum(computed.finalTaxPayable),
     finalTaxPayableDate: clampStr(computed.finalTaxPayableDate, 20),
+    taxPaymentDate: clampStr(computed.taxPaymentDate, 20),
+    taxPaymentStatus: clampStr(computed.taxPaymentStatus, 20),
     trackTaxPayment: Boolean(computed.trackTaxPayment),
     // Form E sub-statuses
     formEStatus: clampStr(computed.formEStatus, 60),
@@ -446,7 +452,7 @@ function buildSanitizedJobDocument(
 }
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, staffProfile, accessStatus, isAdmin, isReadOnly } = useAuth();
+  const { user, staffProfile, accessStatus, canAccessAdmin, isReadOnly } = useAuth();
 
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [settings, setSettings] = useState<SettingValue[]>([]);
@@ -1015,9 +1021,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [accessStatus, user, refreshNonce]);
 
-  // Admin-only real-time listener for practice-wide immutable auditLogs (sorted newest first)
+  // Admin & Manager-HOD real-time listener for practice-wide immutable auditLogs (sorted newest first)
   useEffect(() => {
-    if (accessStatus !== 'authorized' || !user || !isAdmin) {
+    if (accessStatus !== 'authorized' || !user || !canAccessAdmin) {
       setAuditLogs([]);
       return;
     }
@@ -1067,7 +1073,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     return () => unsubAuditLogs();
-  }, [accessStatus, user, isAdmin, refreshNonce]);
+  }, [accessStatus, user, canAccessAdmin, refreshNonce]);
 
   const writeAuditLog = useCallback(
     async (entry: AuditLogWritePayload): Promise<void> => {
@@ -1512,7 +1518,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dateOfResigned: clampStr(client.dateOfResigned, 20),
         lastAgmDate: clampStr(client.lastAgmDate, 20),
         auditor: clampStr(client.auditor, 120),
-        account: clampStr(client.account, 120),
+        account: clampStr(client.accountPic ?? client.account, 120),
+        accountPic: clampStr(client.accountPic ?? client.account, 120),
         eNumber: clampStr(client.eNumber, 60),
         specialRemarks: clampStr(client.specialRemarks, 2000),
         personNo: clampStr(client.personNo, 60),
@@ -1568,7 +1575,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             true,
             false
           );
-          if (staffProfile?.role === 'Staff') {
+          if (staffProfile?.role === 'Staff' || staffProfile?.role === 'Reviewer') {
             const { clientStatus: _cs, dateOfResigned: _dr, ...staffAllowed } = compacted;
             await updateDoc(ref, staffAllowed);
           } else {
@@ -1716,12 +1723,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         Boolean(existingId)
       );
 
+      const prevTaxPayDate = (existingJob?.taxPaymentDate || '').trim();
+      const nextTaxPayDate = clampStr(job.taxPaymentDate, 20);
+      const prevTaxPayStatus = (existingJob?.taxPaymentStatus || '').trim();
+      const nextTaxPayStatus = clampStr(job.taxPaymentStatus, 20);
+      const taxPaymentChanged = Boolean(
+        existingJob
+          ? prevTaxPayDate !== nextTaxPayDate || prevTaxPayStatus !== nextTaxPayStatus
+          : nextTaxPayDate !== '' || nextTaxPayStatus !== ''
+      );
+      const taxPaymentNote = taxPaymentChanged
+        ? `Tax Payment Updated${
+            nextTaxPayDate !== prevTaxPayDate
+              ? ` (Date: ${prevTaxPayDate || '—'} → ${nextTaxPayDate || '—'})`
+              : ''
+          }${
+            nextTaxPayStatus !== prevTaxPayStatus
+              ? ` (Status: ${prevTaxPayStatus || '—'} → ${nextTaxPayStatus || '—'})`
+              : ''
+          }`
+        : '';
+
       const action = !existingId
         ? 'CREATED'
         : oldStatus !== computedStatus
         ? 'STATUS_CHANGED'
         : picChanged
         ? 'PIC_HANDOVER'
+        : taxPaymentChanged
+        ? 'TAX_PAYMENT_UPDATED'
         : 'UPDATED';
 
       const handoverRemark = `PIC Handover: ${prevJobPic || 'Unassigned'} → ${
@@ -1729,16 +1759,38 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } — Continued by ${nextJobPic || 'Unassigned'}${auditRemarks ? ` · ${auditRemarks}` : ''}`;
 
       const defaultRemark = !existingId
-        ? `Created ${meta.jobType || meta.module} job (${meta.jobCode}) for ${meta.clientName}`
+        ? `Created ${meta.jobType || meta.module} job (${meta.jobCode}) for ${meta.clientName}${
+            taxPaymentNote ? ` · ${taxPaymentNote}` : ''
+          }`
         : oldStatus !== computedStatus
-        ? `Status updated from "${oldStatus}" to "${computedStatus}"`
+        ? `Status updated from "${oldStatus}" to "${computedStatus}"${
+            taxPaymentNote ? ` · ${taxPaymentNote}` : ''
+          }`
         : picChanged
-        ? handoverRemark
+        ? `${handoverRemark}${taxPaymentNote ? ` · ${taxPaymentNote}` : ''}`
+        : taxPaymentChanged
+        ? taxPaymentNote
         : `Updated job fields for ${meta.jobCode}`;
 
       const historyDocId = sanitizeDocId(
         `HIST_${docId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
       );
+
+      // Two-way sync: Job -> Tax Payment Monitor when Track in Tax Payment Monitor is enabled (or already linked)
+      const normJobClientId = (job.clientId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      const normJobYa = (job.ya || '').trim();
+      const balanceTypes = new Set(['Form C Balance Tax', 'Form C Balance', 'Final Tax']);
+      const linkedPayment =
+        taxPayments.find((p) => p.jobId && p.jobId === docId) ||
+        taxPayments.find(
+          (p) =>
+            balanceTypes.has(p.paymentType) &&
+            (p.clientId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === normJobClientId &&
+            (p.ya || '').trim() === normJobYa &&
+            normJobClientId !== ''
+        );
+
+      const shouldSyncToMonitor = Boolean(job.trackTaxPayment || linkedPayment);
 
       try {
         const batch = writeBatch(db);
@@ -1751,6 +1803,98 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdBy: actorEmail,
             createdAt: serverTimestamp(),
           });
+        }
+
+        if (shouldSyncToMonitor) {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const jobDueAmt = Math.max(0, Math.round(safeNum(job.finalTaxPayable) * 100) / 100);
+          const jobDueDate = clampStr(job.finalTaxPayableDate, 20);
+
+          if (linkedPayment) {
+            const nextAmtDue = jobDueAmt > 0 ? jobDueAmt : safeNum(linkedPayment.amountDue);
+            const nextDueDate = jobDueDate || linkedPayment.dueDate || '';
+            const nextPayDate =
+              nextTaxPayDate !== prevTaxPayDate
+                ? nextTaxPayDate
+                : linkedPayment.paymentDate || nextTaxPayDate;
+            let nextAmtPaid = safeNum(linkedPayment.amountPaid);
+            let nextFollowUp: TaxPaymentFollowUpStatus = linkedPayment.followUpStatus;
+
+            if (nextTaxPayStatus === 'Paid') {
+              if (nextAmtPaid <= 0 && nextAmtDue > 0) nextAmtPaid = nextAmtDue;
+              nextFollowUp =
+                linkedPayment.verificationStatus === 'Verified'
+                  ? 'Verified Paid'
+                  : 'Paid - Pending Verification';
+            } else if (nextTaxPayStatus === 'Partial') {
+              nextFollowUp = 'Partially Paid';
+            } else if (nextTaxPayStatus === 'Unpaid') {
+              if (prevTaxPayStatus !== 'Unpaid') nextAmtPaid = 0;
+              nextFollowUp = nextDueDate && nextDueDate < todayIso ? 'Overdue' : 'Pending';
+            }
+
+            const nextOutstanding = Math.max(0, Math.round((nextAmtDue - nextAmtPaid) * 100) / 100);
+
+            batch.update(doc(db, 'taxPayments', linkedPayment.id), {
+              jobId: docId,
+              dueDate: nextDueDate,
+              amountDue: nextAmtDue,
+              amountPaid: nextAmtPaid,
+              outstandingAmount: nextOutstanding,
+              paymentDate: nextPayDate,
+              followUpStatus: nextFollowUp,
+              referenceCaseNo: linkedPayment.referenceCaseNo || clampStr(job.jobCode, 80),
+              pic: linkedPayment.pic || nextJobPic,
+              updatedBy: actorEmail,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (Boolean(job.trackTaxPayment) && (jobDueAmt > 0 || nextTaxPayDate !== '')) {
+            const nextPaymentId = generateNextSequentialId(
+              'TAXPAY',
+              taxPayments.map((p) => p.paymentId || p.id)
+            );
+            const payDocId = sanitizeDocId(nextPaymentId);
+            const initialAmtPaid = nextTaxPayStatus === 'Paid' ? jobDueAmt : 0;
+            const initialOutstanding = Math.max(
+              0,
+              Math.round((jobDueAmt - initialAmtPaid) * 100) / 100
+            );
+            const initialFollowUp: TaxPaymentFollowUpStatus =
+              nextTaxPayStatus === 'Paid'
+                ? 'Paid - Pending Verification'
+                : nextTaxPayStatus === 'Partial'
+                ? 'Partially Paid'
+                : jobDueDate && jobDueDate < todayIso
+                ? 'Overdue'
+                : 'Pending';
+
+            batch.set(doc(db, 'taxPayments', payDocId), {
+              paymentId: nextPaymentId,
+              jobId: docId,
+              clientId: clampStr(job.clientId, 40),
+              clientName: clampStr(job.clientName, 200),
+              paymentType:
+                job.module === 'Corporate' || job.jobType === 'Form C'
+                  ? 'Form C Balance Tax'
+                  : 'Final Tax',
+              ya: clampStr(job.ya, 16),
+              referenceCaseNo: clampStr(job.jobCode, 80),
+              dueDate: jobDueDate,
+              amountDue: jobDueAmt,
+              amountPaid: initialAmtPaid,
+              outstandingAmount: initialOutstanding,
+              paymentDate: nextTaxPayDate,
+              paymentReference: '',
+              verificationStatus: 'Not Verified',
+              followUpStatus: initialFollowUp,
+              pic: nextJobPic,
+              remarks: `Synced from ${meta.jobType || meta.module} job ${meta.jobCode || docId}`,
+              createdBy: actorEmail,
+              createdAt: serverTimestamp(),
+              updatedBy: actorEmail,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
 
         if (picChanged && action === 'PIC_HANDOVER') {
@@ -1771,7 +1915,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             oldStatus: clampStr(oldStatus, 60),
             newStatus: clampStr(computedStatus, 60),
             user: actorLabel,
-            remarks: clampStr(auditRemarks || defaultRemark, 1000),
+            remarks: clampStr(
+              auditRemarks ? `${auditRemarks}${taxPaymentNote ? ` · ${taxPaymentNote}` : ''}` : defaultRemark,
+              1000
+            ),
           });
 
           if (picChanged) {
@@ -1800,11 +1947,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? 'Status Changed'
               : action === 'PIC_HANDOVER'
               ? 'PIC Handover'
+              : action === 'TAX_PAYMENT_UPDATED'
+              ? 'Tax Payment Updated'
               : 'Updated',
           recordId: meta.jobCode || docId,
           clientId: clampStr(job.clientId, 60),
           clientName: meta.clientName,
-          details: clampStr(auditRemarks || defaultRemark, 1500),
+          details: clampStr(
+            auditRemarks ? `${auditRemarks}${taxPaymentNote ? ` · ${taxPaymentNote}` : ''}` : defaultRemark,
+            1500
+          ),
         });
         return docId;
       } catch (err) {
@@ -1815,7 +1967,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     },
-    [user, staffProfile, jobs, writeAuditLog]
+    [user, staffProfile, jobs, taxPayments, writeAuditLog]
   );
 
   const batchCreateJobs = useCallback(
@@ -2474,8 +2626,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = existingId || sanitizeDocId(paymentId);
       const ref = doc(db, 'taxPayments', docId);
 
+      const resolvedJobId = clampStr(record.jobId || existingRec?.jobId, 128);
       const basePayload = {
         paymentId,
+        ...(resolvedJobId ? { jobId: resolvedJobId } : {}),
         clientId: clampStr(record.clientId, 40),
         clientName: clampStr(record.clientName, 200),
         paymentType: record.paymentType || 'CP204 Instalment',
@@ -2505,6 +2659,78 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdAt: serverTimestamp(),
           });
         }
+
+        // Two-way sync: Tax Payment Monitor -> Linked Tax Job
+        const balanceTypes = new Set(['Form C Balance Tax', 'Form C Balance', 'Final Tax']);
+        const normPayClient = basePayload.clientId.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const linkedJob =
+          (resolvedJobId ? jobs.find((j) => j.id === resolvedJobId) : undefined) ||
+          (balanceTypes.has(basePayload.paymentType)
+            ? jobs.find(
+                (j) =>
+                  basePayload.referenceCaseNo &&
+                  (j.jobCode || '').trim().toLowerCase() ===
+                    basePayload.referenceCaseNo.toLowerCase()
+              ) ||
+              jobs.find(
+                (j) =>
+                  (j.clientId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') ===
+                    normPayClient &&
+                  (j.ya || '').trim() === basePayload.ya &&
+                  normPayClient !== '' &&
+                  (j.module === 'Corporate' ||
+                    j.jobType === 'Form C' ||
+                    j.module === 'Individual')
+              )
+            : undefined);
+
+        if (linkedJob) {
+          const derivedJobPayStatus: 'Paid' | 'Partial' | 'Unpaid' =
+            basePayload.followUpStatus === 'Verified Paid' ||
+            basePayload.followUpStatus === 'Paid - Pending Verification' ||
+            (amountDue > 0 && amountPaid >= amountDue - 0.005)
+              ? 'Paid'
+              : basePayload.followUpStatus === 'Partially Paid' || amountPaid > 0
+              ? 'Partial'
+              : 'Unpaid';
+
+          const prevJobDate = (linkedJob.taxPaymentDate || '').trim();
+          const prevJobStatus = (linkedJob.taxPaymentStatus || '').trim();
+          if (prevJobDate !== paymentDate || prevJobStatus !== derivedJobPayStatus) {
+            const actorLabel = clampStr(
+              staffProfile ? `${staffProfile.staffName} (${actorEmail})` : actorEmail,
+              160
+            );
+            const syncBatch = writeBatch(db);
+            syncBatch.update(doc(db, 'jobs', linkedJob.id), {
+              taxPaymentDate: paymentDate ? paymentDate : deleteField(),
+              taxPaymentStatus: derivedJobPayStatus,
+              updatedBy: actorEmail,
+              updatedAt: serverTimestamp(),
+            });
+            const histId = sanitizeDocId(
+              `HIST_PAY_${linkedJob.id}_${Date.now().toString(36)}_${Math.random()
+                .toString(36)
+                .slice(2, 5)}`
+            );
+            syncBatch.set(doc(db, 'history', histId), {
+              timestamp: serverTimestamp(),
+              jobId: linkedJob.id,
+              action: 'TAX_PAYMENT_SYNCED',
+              oldStatus: clampStr(prevJobStatus || 'Unpaid', 60),
+              newStatus: clampStr(derivedJobPayStatus, 60),
+              user: actorLabel,
+              remarks: clampStr(
+                `Synced from Tax Payment Monitor (${paymentId}): Date ${
+                  paymentDate || '—'
+                }, Status ${derivedJobPayStatus} (Paid RM ${amountPaid.toFixed(2)} / Due RM ${amountDue.toFixed(2)})`,
+                1000
+              ),
+            });
+            await syncBatch.commit();
+          }
+        }
+
         void writeAuditLog({
           module: 'Tax Payment Monitor',
           action: existingId ? 'Updated' : 'Created',
@@ -2522,7 +2748,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     },
-    [user, taxPayments, writeAuditLog]
+    [user, staffProfile, jobs, taxPayments, writeAuditLog]
   );
 
   const deleteTaxPayment = useCallback(
@@ -2692,8 +2918,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (record: WorkDoneSavePayload, existingId?: string): Promise<string> => {
       const actorEmail = clampStr(user?.email || '', 160);
       const role = staffProfile?.role || (actorEmail.toLowerCase() === 'tjwang.tax@gmail.com' ? 'Admin' : 'Report Viewer');
-      const isRoleAdmin = role === 'Admin';
-      const isRoleMgrOrAdmin = role === 'Admin' || role === 'Manager-HOD';
+      const isRoleAdmin =
+        role === 'Admin' || role === 'Manager-HOD' || role === 'Senior';
+      const isRoleMgrOrAdmin =
+        role === 'Admin' || role === 'Manager-HOD' || role === 'Senior';
 
       if (role === 'Report Viewer') {
         throw new Error('Report Viewer role is strictly read-only.');

@@ -35,7 +35,9 @@ const CLIENT_COLUMNS: ColumnDef[] = [
   { key: 'fye', label: 'FYE', defaultVisible: true },
   { key: 'firstYA', label: '1st YA', defaultVisible: true },
   { key: 'taxPic', label: 'TAX PIC', defaultVisible: true },
+  { key: 'accountPic', label: 'Account PIC', defaultVisible: false, optional: true },
   { key: 'clientStatus', label: 'Client Status', defaultVisible: true },
+  { key: 'smeStatus', label: 'SME Status', defaultVisible: false, optional: true },
   { key: 'taxPaymentService', label: 'Tax Payment Service', defaultVisible: true, optional: true },
   { key: 'taxAgent', label: 'Tax Agent', defaultVisible: false, optional: true },
   { key: 'companyNo', label: 'Company No.', defaultVisible: true, optional: true },
@@ -69,7 +71,9 @@ const CLIENT_COL_WIDTHS: Record<string, string> = {
   fye: 'min-w-[75px]',
   firstYA: 'min-w-[85px]',
   taxPic: 'min-w-[130px]',
+  accountPic: 'min-w-[140px]',
   clientStatus: 'min-w-[130px]',
+  smeStatus: 'min-w-[135px]',
   taxPaymentService: 'min-w-[150px]',
   taxAgent: 'min-w-[160px]',
   companyNo: 'min-w-[165px]',
@@ -93,7 +97,9 @@ const CLIENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   fye: 75,
   firstYA: 85,
   taxPic: 130,
+  accountPic: 140,
   clientStatus: 130,
+  smeStatus: 135,
   taxPaymentService: 150,
   taxAgent: 160,
   companyNo: 165,
@@ -128,7 +134,7 @@ interface ClientMasterViewProps {
 }
 
 export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilter }) => {
-  const { isAdmin, isManagerOrAdmin, isReadOnly } = useAuth();
+  const { hasFullOperationalAccess, isReadOnly } = useAuth();
   const {
     clients,
     loading,
@@ -258,6 +264,8 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           c.tin,
           c.eNumber,
           c.firstYA || c.firstYa,
+          c.accountPic || c.account,
+          c.smeStatus,
           ...getClientActivities(c),
           ...getClientMsicCodes(c),
         ]
@@ -287,7 +295,9 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       fye: (c: ClientRecord) => c.fye,
       firstYA: (c: ClientRecord) => c.firstYA || c.firstYa || '',
       taxPic: (c: ClientRecord) => c.taxPic,
+      accountPic: (c: ClientRecord) => (c.accountPic || c.account || '').trim(),
       clientStatus: (c: ClientRecord) => c.clientStatus,
+      smeStatus: (c: ClientRecord) => (c.smeStatus || '').trim(),
       taxPaymentService: (c: ClientRecord) => (c.taxPaymentService === 'Yes' ? 'Yes' : 'No'),
       taxAgent: (c: ClientRecord) => c.taxAgent,
       companyNo: (c: ClientRecord) => c.companyNo,
@@ -339,7 +349,9 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       fye: c.fye,
       firstYA: c.firstYA || c.firstYa || '',
       taxPic: c.taxPic,
+      accountPic: (c.accountPic || c.account || '').trim(),
       clientStatus: c.clientStatus,
+      smeStatus: (c.smeStatus || '').trim(),
       taxPaymentService: c.taxPaymentService === 'Yes' ? 'Yes' : 'No',
       taxAgent: c.taxAgent,
       companyNo: c.companyNo,
@@ -583,7 +595,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
         primaryAction={
           !isReadOnly ? (
             <div className="flex items-center gap-2 shrink-0">
-              {isManagerOrAdmin && (
+              {hasFullOperationalAccess && (
                 <button
                   type="button"
                   onClick={() => {
@@ -759,10 +771,24 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               'px-3 py-2 text-slate-700 whitespace-nowrap',
                               c.taxPic || '—'
                             );
+                          case 'accountPic':
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 whitespace-nowrap',
+                              (c.accountPic || c.account || '').trim() || '—'
+                            );
                           case 'clientStatus':
                             return wrapTd(
                               'px-3 py-2 whitespace-nowrap',
                               <StatusPill group="CLIENT_STATUS" value={c.clientStatus} />
+                            );
+                          case 'smeStatus':
+                            return wrapTd(
+                              'px-3 py-2 whitespace-nowrap',
+                              c.smeStatus ? (
+                                <StatusPill group="SME_STATUS" value={c.smeStatus} />
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )
                             );
                           case 'taxPaymentService': {
                             const engaged = c.taxPaymentService === 'Yes';
@@ -909,7 +935,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             {isReadOnly ? 'View' : 'Edit'}
                           </button>
 
-                          {isManagerOrAdmin && !isResigned && (
+                          {hasFullOperationalAccess && !isResigned && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button
@@ -926,7 +952,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             </>
                           )}
 
-                          {isManagerOrAdmin && isResigned && (
+                          {hasFullOperationalAccess && isResigned && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button
@@ -940,7 +966,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             </>
                           )}
 
-                          {isAdmin && (
+                          {hasFullOperationalAccess && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button

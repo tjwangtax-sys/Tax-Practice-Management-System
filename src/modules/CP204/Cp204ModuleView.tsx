@@ -138,7 +138,7 @@ interface Cp204ModuleViewProps {
 }
 
 export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter }) => {
-  const { isReadOnly, isManagerOrAdmin } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess } = useAuth();
   const { clients, jobs, cp204Records, deleteCp204, refreshAll, refreshing, getSettingsByGroup } =
     useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
@@ -1316,7 +1316,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                               >
                                 <CalendarRange className="w-3.5 h-3.5" />
                               </button>
-                              {isManagerOrAdmin && (
+                              {hasFullOperationalAccess && (
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(rec.id)}

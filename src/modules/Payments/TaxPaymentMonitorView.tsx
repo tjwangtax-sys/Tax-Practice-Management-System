@@ -508,7 +508,7 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
 // Tax Payment Monitor Main View
 // =============================================================================
 export const TaxPaymentMonitorView: React.FC = () => {
-  const { isReadOnly, isManagerOrAdmin } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess: isManagerOrAdmin } = useAuth();
   const {
     clients,
     jobs,
@@ -750,6 +750,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
     ya: string;
     dueAmount: number;
     dueDate: string;
+    taxPaymentDate: string;
+    taxPaymentStatus: 'Unpaid' | 'Partial' | 'Paid' | '';
     pic: string;
     sourceLabel: 'Client Master' | 'Job Override';
     syncState: 'new' | 'update' | 'synced';
@@ -787,6 +789,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
       if (dedup.has(key)) continue;
 
       const jobDueDate = (job.finalTaxPayableDate || '').trim();
+      const jobPaymentDate = (job.taxPaymentDate || '').trim();
+      const jobPaymentStatus = job.taxPaymentStatus || '';
       const jobPic = (job.taxPic || matchedClient?.taxPic || '').trim();
       const jobRef = (job.jobCode || '').trim();
       const existing = existingByKey.get(key);
@@ -794,13 +798,16 @@ export const TaxPaymentMonitorView: React.FC = () => {
       let syncState: 'new' | 'update' | 'synced' = 'new';
       if (existing) {
         const nextDueDate = jobDueDate || existing.dueDate || '';
+        const nextPayDate = jobPaymentDate || existing.paymentDate || '';
         const nextPic = existing.pic || jobPic;
         const nextRef = existing.referenceCaseNo || jobRef;
         const needsUpdate =
           Math.abs(safeNum(existing.amountDue) - dueAmount) > 0.005 ||
           nextDueDate !== (existing.dueDate || '') ||
+          nextPayDate !== (existing.paymentDate || '') ||
           nextPic !== (existing.pic || '') ||
-          nextRef !== (existing.referenceCaseNo || '');
+          nextRef !== (existing.referenceCaseNo || '') ||
+          (!existing.jobId && Boolean(job.id));
         syncState = needsUpdate ? 'update' : 'synced';
       }
 
@@ -813,6 +820,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
         ya: (job.ya || '').trim(),
         dueAmount,
         dueDate: jobDueDate,
+        taxPaymentDate: jobPaymentDate,
+        taxPaymentStatus: jobPaymentStatus,
         pic: jobPic,
         sourceLabel: clientEngaged ? 'Client Master' : 'Job Override',
         syncState,
@@ -870,11 +879,25 @@ export const TaxPaymentMonitorView: React.FC = () => {
         if (candidate.existing) {
           const existing = candidate.existing;
           const nextDueDate = candidate.dueDate || existing.dueDate || '';
+          const nextPayDate = candidate.taxPaymentDate || existing.paymentDate || '';
           const nextPic = existing.pic || candidate.pic;
           const nextRef = existing.referenceCaseNo || candidate.jobCode;
+          const nextAmountPaid =
+            candidate.taxPaymentStatus === 'Paid' && safeNum(existing.amountPaid) <= 0
+              ? candidate.dueAmount
+              : safeNum(existing.amountPaid);
+          const nextFollowUp: TaxPaymentFollowUpStatus =
+            candidate.taxPaymentStatus === 'Paid'
+              ? existing.verificationStatus === 'Verified'
+                ? 'Verified Paid'
+                : 'Paid - Pending Verification'
+              : candidate.taxPaymentStatus === 'Partial'
+              ? 'Partially Paid'
+              : existing.followUpStatus;
           await saveTaxPayment(
             {
               paymentId: existing.paymentId,
+              jobId: existing.jobId || candidate.jobId,
               clientId: existing.clientId,
               clientName: existing.clientName,
               paymentType: existing.paymentType,
@@ -882,11 +905,11 @@ export const TaxPaymentMonitorView: React.FC = () => {
               referenceCaseNo: nextRef,
               dueDate: nextDueDate,
               amountDue: candidate.dueAmount,
-              amountPaid: safeNum(existing.amountPaid),
-              paymentDate: existing.paymentDate || '',
+              amountPaid: nextAmountPaid,
+              paymentDate: nextPayDate,
               paymentReference: existing.paymentReference || '',
               verificationStatus: existing.verificationStatus,
-              followUpStatus: existing.followUpStatus,
+              followUpStatus: nextFollowUp,
               pic: nextPic,
               remarks: existing.remarks || '',
             },
@@ -896,10 +919,19 @@ export const TaxPaymentMonitorView: React.FC = () => {
         } else {
           maxSeq += 1;
           const nextPaymentId = `TAXPAY-${String(maxSeq).padStart(4, '0')}`;
+          const initialAmountPaid =
+            candidate.taxPaymentStatus === 'Paid' ? candidate.dueAmount : 0;
           const initialFollowUp: TaxPaymentFollowUpStatus =
-            candidate.dueDate && candidate.dueDate < todayStr ? 'Overdue' : 'Pending';
+            candidate.taxPaymentStatus === 'Paid'
+              ? 'Paid - Pending Verification'
+              : candidate.taxPaymentStatus === 'Partial'
+              ? 'Partially Paid'
+              : candidate.dueDate && candidate.dueDate < todayStr
+              ? 'Overdue'
+              : 'Pending';
           await saveTaxPayment({
             paymentId: nextPaymentId,
+            jobId: candidate.jobId,
             clientId: candidate.clientId,
             clientName: candidate.clientName,
             paymentType: 'Form C Balance Tax',
@@ -907,8 +939,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
             referenceCaseNo: candidate.jobCode,
             dueDate: candidate.dueDate,
             amountDue: candidate.dueAmount,
-            amountPaid: 0,
-            paymentDate: '',
+            amountPaid: initialAmountPaid,
+            paymentDate: candidate.taxPaymentDate,
             paymentReference: '',
             verificationStatus: 'Not Verified',
             followUpStatus: initialFollowUp,

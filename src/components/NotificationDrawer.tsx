@@ -10,7 +10,7 @@ interface NotificationDrawerProps {
 }
 
 export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({ open, onClose }) => {
-  const { user, role, isManagerOrAdmin, isReadOnly } = useAuth();
+  const { user, role, hasFullOperationalAccess, isReadOnly } = useAuth();
   const {
     notifications,
     publishAnnouncement,
@@ -63,7 +63,7 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({ open, on
 
   const handlePublishAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!annTitle.trim() || !annMessage.trim() || !isManagerOrAdmin) return;
+    if (!annTitle.trim() || !annMessage.trim() || !hasFullOperationalAccess) return;
     setAnnBusy(true);
     setAnnFeedback(null);
     try {
@@ -195,8 +195,8 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({ open, on
             )}
           </div>
 
-          {/* Publish Announcement Box (Admin / Manager-HOD only) */}
-          {isManagerOrAdmin && (
+          {/* Publish Announcement Box (Admin / Manager-HOD / Senior) */}
+          {hasFullOperationalAccess && (
             <form
               onSubmit={(e) => void handlePublishAnnouncement(e)}
               className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/80 space-y-2.5"
