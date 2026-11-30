@@ -26,6 +26,7 @@ interface RegisterToolbarProps {
   onMoveColumn?: (key: string, direction: 'up' | 'down') => void;
   onReorderColumn?: (fromKey: string, toKey: string) => void;
   onExportExcel: () => void;
+  onExportCsv?: () => void;
   onPrint: () => void;
   onSavePdf: () => void;
   primaryAction?: React.ReactNode;
@@ -50,6 +51,7 @@ export const RegisterToolbar: React.FC<RegisterToolbarProps> = ({
   onMoveColumn,
   onReorderColumn,
   onExportExcel,
+  onExportCsv,
   onPrint,
   onSavePdf,
   primaryAction,
@@ -138,6 +140,19 @@ export const RegisterToolbar: React.FC<RegisterToolbarProps> = ({
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
                   Export Excel (.xlsx)
                 </button>
+                {onExportCsv && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onExportCsv();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-sky-700" />
+                    Export CSV (.csv)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

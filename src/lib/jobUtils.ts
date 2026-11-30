@@ -1,4 +1,11 @@
-import { ClientRecord, DocumentProvidedItem, JobModule, JobType, TaxJob } from '../types/tpms';
+import {
+  ClientRecord,
+  DocumentProvidedItem,
+  JobModule,
+  JobType,
+  TaxJob,
+  isClientInactive,
+} from '../types/tpms';
 import {
   addCalendarDays,
   addMonthsToFyeEnd,
@@ -45,6 +52,7 @@ export {
   isFormCSubmittedStatus,
   isIsoDateString,
   isMitrsCompletedStatus,
+  isClientInactive,
   latestIsoDate,
   normalizeComplianceChecklist,
 };
@@ -812,41 +820,30 @@ export function isJobAssignedToLoggedInStaff(
 
 /**
  * Special Client Status filter value representing all active compliance clients
- * (Active / blank, Re-appoint, WIP-Strike Off, WIP-Winding Up), excluding only
- * Resigned, Inactive, Struck Off, and Wound Up.
+ * (Active / blank and Re-appoint only), excluding Inactive, Strike-Off, Winding-Up,
+ * Resigned, Struck Off, Wound Up, Tax File Cancelled, and other inactive statuses.
  */
 export const ACTIVE_COMPLIANCE_STATUS_FILTER = '__ACTIVE_COMPLIANCE__';
 
-const EXCLUDED_COMPLIANCE_CLIENT_STATUSES = new Set([
-  'resigned',
-  'inactive',
-  'struck off',
-  'wound up',
-]);
-
 /**
- * Returns true ONLY when a client's status is explicitly Resigned, Inactive, Struck Off, or Wound Up.
- * Active, blank, Re-appoint, WIP-Strike Off, and WIP-Winding Up return false (in-scope).
+ * Returns true when a client's status is inactive (Inactive, Strike-Off, Winding-Up,
+ * Winding Up, Resigned, Struck Off, Wound Up, etc.).
+ * Only Active (or blank) and Re-appoint return false (in-scope active clients).
  */
 export function isExcludedComplianceClientStatus(status: string | undefined | null): boolean {
-  const normalized = (status ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ');
-  return EXCLUDED_COMPLIANCE_CLIENT_STATUSES.has(normalized);
+  return isClientInactive(status);
 }
 
 /**
- * Returns true if a client is an in-scope Corporate client for CP204 / CP204A compliance
- * (Active/blank, Re-appoint, WIP-Strike Off, WIP-Winding Up — excluding Resigned, Inactive, Struck Off, Wound Up).
+ * Returns true if a client is an active in-scope Corporate client for CP204 / CP204A compliance
+ * (Active / blank or Re-appoint — excluding Inactive, Strike-Off, Winding-Up, Resigned, etc.).
  */
 export function isCp204InScopeCorporateClient(
   status: string | undefined | null,
   category: string | undefined | null
 ): boolean {
   if (category !== 'Corporate') return false;
-  return !isExcludedComplianceClientStatus(status);
+  return !isClientInactive(status);
 }
 
 /**

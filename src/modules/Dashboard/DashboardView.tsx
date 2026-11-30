@@ -25,8 +25,8 @@ import {
   findMatchedClient,
   getCurrentWeekRangeIso,
   getEffectiveJobDeadline,
+  isClientInactive,
   isCp204InScopeCorporateClient,
-  isExcludedComplianceClientStatus,
   isFormCSubmittedStatus,
   isJobAssignedToLoggedInStaff,
   isJobDueThisWeek,
@@ -77,12 +77,7 @@ function daysBetweenIso(earlierIso: string, laterIso: string): number {
 
 function isSpecialIncludedStatus(status: string | undefined): boolean {
   const s = (status || '').trim().toLowerCase();
-  return (
-    s.includes('strike') ||
-    s.includes('winding') ||
-    s.includes('re-appoint') ||
-    s.includes('reappoint')
-  );
+  return s.includes('re-appoint') || s.includes('reappoint');
 }
 
 type PanelKey = 'cp204' | 'formC' | 'overdueJobs' | 'overdueCorr';
@@ -144,19 +139,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     refreshAll();
   };
 
-  // In-scope Corporate clients for CP204 timeline:
-  // Active (or blank), Re-appoint, WIP-Strike Off, WIP-Winding Up (excluding Resigned, Inactive, Struck Off, Wound Up)
+  // Active Corporate clients for CP204 timeline (Active / blank and Re-appoint only)
   const inScopeCp204Clients = useMemo(
     () => clients.filter((c) => isCp204InScopeCorporateClient(c.clientStatus, c.category)),
     [clients]
   );
 
-  // Explicitly excluded Corporate clients (Resigned, Inactive, Struck Off, Wound Up) for CP204 sub-note
+  // Inactive / excluded Corporate clients (Inactive, Strike-Off, Winding-Up, Resigned, etc.)
   const excludedCorporateClients = useMemo(
     () =>
-      clients.filter(
-        (c) => c.category === 'Corporate' && isExcludedComplianceClientStatus(c.clientStatus)
-      ),
+      clients.filter((c) => c.category === 'Corporate' && isClientInactive(c.clientStatus)),
     [clients]
   );
 
@@ -361,7 +353,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         if (extractFyeMonth(displayFye) !== target.month) return false;
 
         const matchedClient = findMatchedClient(j, clientLookup);
-        if (matchedClient && isExcludedComplianceClientStatus(matchedClient.clientStatus)) {
+        if (matchedClient && isClientInactive(matchedClient.clientStatus)) {
           return false;
         }
         return true;
@@ -642,7 +634,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
               Current Month Focus — CP204 / CP204A Timeline
             </h2>
             <p className="text-[11px] text-slate-500">
-              Active &amp; WIP corporate clients (incl. Re-appoint, WIP-Strike Off &amp; WIP-Winding Up) with CP204 Initial or Revision due in {currentMonthLabel}.
+              Active corporate clients (Active &amp; Re-appoint; excluding Inactive, Strike-Off, Winding-Up &amp; Resigned) with CP204 Initial or Revision due in {currentMonthLabel}.
               {lastRefreshedAt ? ` Updated ${lastRefreshedAt.toLocaleTimeString('en-MY', { hour: '2-digit', minute: '2-digit' })}.` : ''}
             </p>
           </div>

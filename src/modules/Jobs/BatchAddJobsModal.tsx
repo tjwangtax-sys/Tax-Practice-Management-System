@@ -7,6 +7,7 @@ import {
   INDIVIDUAL_BATCH_JOB_TYPES,
   JobModule,
   JobType,
+  isClientInactive,
   isSocietyCategory,
 } from '../../types/tpms';
 import {
@@ -216,7 +217,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       }
       // Ad Hoc & All Jobs general: all client categories are eligible
 
-      if (onlyActiveClients && (c.clientStatus || '').trim().toLowerCase() !== 'active') {
+      if (onlyActiveClients && isClientInactive(c.clientStatus)) {
         return false;
       }
 

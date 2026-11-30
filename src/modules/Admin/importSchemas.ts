@@ -137,7 +137,8 @@ export const IMPORT_TARGETS: ImportTargetDefinition[] = [
       'Client ID', 'Client Name', 'Company No', 'TIN', 'FYE', 'Tax PIC', 'Category', 'Client Status',
       'SME Status', 'Tax Agent', 'MyTax Appointment', 'e-Invoice Status', 'SST Registered', 'SST No',
       'Email', 'Phone', 'Date of Incorporation', 'Date of Commencement Business', 'Date of Engagement',
-      'Date of Resigned', 'Last AGM Date', 'Auditor', 'Account', 'E Number', 'Special Remarks', 'Person No', 'Relationship',
+      'Date of Resigned', 'Last AGM Date', 'C Number Cancellation Date', 'E Number Cancellation Date', 'Tax Cancellation Remarks',
+      'Auditor', 'Account', 'E Number', 'Special Remarks', 'Person No', 'Relationship',
       'Engagement Status', 'Tax Payment Service', 'Business Name', 'Business Type', 'Business SSM No', 'Business E Number',
       'Business Start Date', 'Business Status', '1st YA', '1st YA Status', '2nd YA', '2nd YA Status',
       'Group ID', 'Company Secretary', 'Registered Address',
@@ -838,6 +839,9 @@ export function parseAndValidateRow(
         ['contactPerson', pickStr(m, ['Contact Person', 'contactPerson'], 120)],
         ['correspondenceAddress', pickStr(m, ['Correspondence Address', 'correspondenceAddress'], 500)],
         ['lastAgmDate', normalizeImportDate(pickRaw(m, ['Last AGM Date', 'AGM Date', 'lastAgmDate']))],
+        ['cNumberCancellationDate', normalizeImportDate(pickRaw(m, ['C Number Cancellation Date', 'C Number / TIN Cancellation Date', 'TIN Cancellation Date', 'cNumberCancellationDate']))],
+        ['eNumberCancellationDate', normalizeImportDate(pickRaw(m, ['E Number Cancellation Date', 'Employer Cancellation Date', 'eNumberCancellationDate']))],
+        ['taxCancellationRemarks', pickStr(m, ['Tax Cancellation Remarks', 'Cancellation Reference / Remarks', 'Cancellation Remarks', 'taxCancellationRemarks'], 500)],
       ];
       for (const [k, v] of optionalClientExtras) {
         if (v) payload[k] = v;

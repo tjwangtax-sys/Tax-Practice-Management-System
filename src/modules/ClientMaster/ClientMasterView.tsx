@@ -7,6 +7,7 @@ import {
   ColumnDef,
   FYE_MONTHS,
   NavigationFilterPreset,
+  isClientInactive,
   isSocietyCategory,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
@@ -17,8 +18,8 @@ import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
-import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
-import { extractFyeMonth } from '../../lib/deadlineUtils';
+import { exportToCsv, exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
+import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
   matchesClientStatusFilterValue,
@@ -57,6 +58,18 @@ const CLIENT_COLUMNS: ColumnDef[] = [
     optional: true,
   },
   { key: 'lastAgmDate', label: 'Last AGM Date', defaultVisible: false, optional: true },
+  {
+    key: 'cNumberCancellationDate',
+    label: 'C Number Cancellation Date',
+    defaultVisible: false,
+    optional: true,
+  },
+  {
+    key: 'eNumberCancellationDate',
+    label: 'E Number Cancellation Date',
+    defaultVisible: false,
+    optional: true,
+  },
   { key: 'companySecretary', label: 'Company Secretary', defaultVisible: false, optional: true },
   { key: 'principalActivity', label: 'Principal Activity', defaultVisible: false, optional: true },
   { key: 'msicCode', label: 'MSIC Code', defaultVisible: false, optional: true },
@@ -83,6 +96,8 @@ const CLIENT_COL_WIDTHS: Record<string, string> = {
   dateOfIncorporation: 'min-w-[145px]',
   dateOfCommencementBusiness: 'min-w-[160px]',
   lastAgmDate: 'min-w-[130px]',
+  cNumberCancellationDate: 'min-w-[185px]',
+  eNumberCancellationDate: 'min-w-[185px]',
   companySecretary: 'min-w-[175px]',
   principalActivity: 'min-w-[240px]',
   msicCode: 'min-w-[145px]',
@@ -109,6 +124,8 @@ const CLIENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   dateOfIncorporation: 145,
   dateOfCommencementBusiness: 160,
   lastAgmDate: 130,
+  cNumberCancellationDate: 185,
+  eNumberCancellationDate: 185,
   companySecretary: 175,
   principalActivity: 240,
   msicCode: 145,
@@ -225,12 +242,21 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     let corp = 0;
     let indiv = 0;
     let society = 0;
+    let activeCount = 0;
     for (const c of clients) {
       if (c.category === 'Corporate') corp += 1;
       else if (c.category === 'Individual') indiv += 1;
       else if (isSocietyCategory(c.category)) society += 1;
+      if (!isClientInactive(c.clientStatus)) activeCount += 1;
     }
-    return { Corporate: corp, Individual: indiv, Society: society, All: clients.length };
+    return {
+      Corporate: corp,
+      Individual: indiv,
+      Society: society,
+      All: clients.length,
+      Active: activeCount,
+      Inactive: clients.length - activeCount,
+    };
   }, [clients]);
 
   const filteredClients = useMemo(() => {
@@ -266,6 +292,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           c.firstYA || c.firstYa,
           c.accountPic || c.account,
           c.smeStatus,
+          c.taxCancellationRemarks,
           ...getClientActivities(c),
           ...getClientMsicCodes(c),
         ]
@@ -307,6 +334,10 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       dateOfIncorporation: (c: ClientRecord) => c.dateOfIncorporation,
       dateOfCommencementBusiness: (c: ClientRecord) => c.dateOfCommencementBusiness,
       lastAgmDate: (c: ClientRecord) => c.lastAgmDate || '',
+      cNumberCancellationDate: (c: ClientRecord) =>
+        c.cNumberCancellationDate ? formatDateDDMMYYYY(c.cNumberCancellationDate) : '',
+      eNumberCancellationDate: (c: ClientRecord) =>
+        c.eNumberCancellationDate ? formatDateDDMMYYYY(c.eNumberCancellationDate) : '',
       companySecretary: (c: ClientRecord) => c.companySecretary,
       principalActivity: (c: ClientRecord) => getClientActivities(c).join(' | '),
       msicCode: (c: ClientRecord) => getClientMsicCodes(c).join(', '),
@@ -361,6 +392,12 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       dateOfIncorporation: c.dateOfIncorporation,
       dateOfCommencementBusiness: c.dateOfCommencementBusiness,
       lastAgmDate: c.lastAgmDate || '',
+      cNumberCancellationDate: c.cNumberCancellationDate
+        ? formatDateDDMMYYYY(c.cNumberCancellationDate)
+        : '',
+      eNumberCancellationDate: c.eNumberCancellationDate
+        ? formatDateDDMMYYYY(c.eNumberCancellationDate)
+        : '',
       companySecretary: c.companySecretary,
       principalActivity: getClientActivities(c).join(' | '),
       msicCode: getClientMsicCodes(c).join(', '),
@@ -439,7 +476,10 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
         <div>
           <h2 className="font-display font-bold text-lg text-slate-900">Client Master</h2>
           <p className="text-xs text-slate-500">
-            Central Malaysian corporate, individual, society, and group tax client register
+            Central Malaysian corporate, individual, society, and group tax client register ·{' '}
+            <span className="font-mono font-medium text-emerald-700">{tabCounts.Active} Active</span>{' '}
+            ·{' '}
+            <span className="font-mono text-slate-500">{tabCounts.Inactive} Inactive</span>
           </p>
         </div>
 
@@ -491,6 +531,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           exportToExcel(
             `TPMS_Client_Master_${activeTab}_${new Date().toISOString().slice(0, 10)}.xlsx`,
             `Clients_${activeTab}`,
+            activeExportCols,
+            buildExportRows()
+          )
+        }
+        onExportCsv={() =>
+          exportToCsv(
+            `TPMS_Client_Master_${activeTab}_${new Date().toISOString().slice(0, 10)}.csv`,
             activeExportCols,
             buildExportRows()
           )
@@ -571,7 +618,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
             >
               <option value="">All Client Statuses</option>
               <option value={ACTIVE_COMPLIANCE_STATUS_FILTER}>
-                Active &amp; WIP (Non-Resigned)
+                Active Clients (Active &amp; Re-appoint)
               </option>
               {statusOptions.map((s) => (
                 <option key={s} value={s}>
@@ -695,7 +742,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                 </tr>
               ) : (
                 displayedClients.map((c) => {
-                  const isResigned = c.clientStatus.toLowerCase() === 'resigned';
+                  const isInactive = isClientInactive(c.clientStatus);
                   return (
                     <tr key={c.id} className="group hover:bg-slate-50 transition-colors">
                       {activeExportCols.map((col) => {
@@ -874,6 +921,22 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               'px-3 py-2 font-mono text-slate-600 whitespace-nowrap',
                               c.lastAgmDate || '—'
                             );
+                          case 'cNumberCancellationDate':
+                            return wrapTd(
+                              'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
+                              c.cNumberCancellationDate
+                                ? formatDateDDMMYYYY(c.cNumberCancellationDate)
+                                : '—',
+                              c.taxCancellationRemarks || undefined
+                            );
+                          case 'eNumberCancellationDate':
+                            return wrapTd(
+                              'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
+                              c.eNumberCancellationDate
+                                ? formatDateDDMMYYYY(c.eNumberCancellationDate)
+                                : '—',
+                              c.taxCancellationRemarks || undefined
+                            );
                           case 'companySecretary':
                             return wrapTd(
                               'px-3 py-2 text-slate-600 whitespace-nowrap',
@@ -935,7 +998,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             {isReadOnly ? 'View' : 'Edit'}
                           </button>
 
-                          {hasFullOperationalAccess && !isResigned && (
+                          {hasFullOperationalAccess && !isInactive && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button
@@ -952,7 +1015,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             </>
                           )}
 
-                          {hasFullOperationalAccess && isResigned && (
+                          {hasFullOperationalAccess && isInactive && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button

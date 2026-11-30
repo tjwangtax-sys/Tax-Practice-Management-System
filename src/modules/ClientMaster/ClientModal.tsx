@@ -24,6 +24,7 @@ import {
   RelatedPersonItem,
   YaMonitoringItem,
   formatCurrencyRM,
+  isClientInactive,
   isSocietyCategory,
   normalizeClientCategory,
 } from '../../types/tpms';
@@ -119,6 +120,9 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     dateOfEngagement: new Date().toISOString().slice(0, 10),
     dateOfResigned: '',
     lastAgmDate: '',
+    cNumberCancellationDate: '',
+    eNumberCancellationDate: '',
+    taxCancellationRemarks: '',
     auditor: '',
     account: '',
     eNumber: '',
@@ -178,13 +182,14 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   onRequestReactivate,
 }) => {
   const { isReadOnly, hasFullOperationalAccess, role } = useAuth();
-  const { jobs, cp204Records, saveClient, getSettingsByGroup } = useData();
+  const { jobs, cp204Records, saveClient, reactivateClient, getSettingsByGroup } = useData();
 
   const [tab, setTab] = useState<ModalTab>('details');
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>('basic');
   const [form, setForm] = useState<ClientFormState>(() => createEmptyClient(defaultCategory));
   const [editingManualYaId, setEditingManualYaId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reactivating, setReactivating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -218,6 +223,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         dateOfEngagement: client.dateOfEngagement ?? '',
         dateOfResigned: client.dateOfResigned ?? '',
         lastAgmDate: client.lastAgmDate ?? '',
+        cNumberCancellationDate: client.cNumberCancellationDate ?? '',
+        eNumberCancellationDate: client.eNumberCancellationDate ?? '',
+        taxCancellationRemarks: client.taxCancellationRemarks ?? '',
         auditor: client.auditor ?? '',
         account: client.account ?? '',
         eNumber: client.eNumber ?? '',
@@ -514,8 +522,99 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     );
   };
 
-  const isResigned = (client?.clientStatus || '').toLowerCase() === 'resigned';
+  const isInactive = isClientInactive(client?.clientStatus);
   const isSociety = isSocietyCategory(form.category);
+  const showCancellationInBasic =
+    isClientInactive(form.clientStatus) ||
+    Boolean(
+      (form.cNumberCancellationDate || '').trim() ||
+        (form.eNumberCancellationDate || '').trim() ||
+        (form.taxCancellationRemarks || '').trim()
+    );
+
+  const handleReactivateClick = async () => {
+    if (!client) return;
+    if (onRequestReactivate) {
+      onRequestReactivate(client);
+      return;
+    }
+    setReactivating(true);
+    setError(null);
+    try {
+      await reactivateClient(client.id);
+      setForm((prev) => ({ ...prev, clientStatus: 'Active', dateOfResigned: '' }));
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reactivate client.');
+    } finally {
+      setReactivating(false);
+    }
+  };
+
+  const renderTaxFileCancellationCard = () => (
+    <div className="mt-4 rounded-lg border border-amber-200/80 bg-amber-50/40 p-3.5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200/70">
+        <div>
+          <h4 className="text-xs font-semibold text-slate-900">
+            LHDN Tax File Cancellation (C / TIN &amp; E Number)
+          </h4>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Track official LHDN cancellation dates for C Number / TIN and Employer E Number upon
+            Strike-Off, Winding-Up, or cessation.
+          </p>
+        </div>
+        {(form.cNumberCancellationDate || form.eNumberCancellationDate) && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-semibold">
+            Cancellation Recorded
+          </span>
+        )}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        <div>
+          <label className={labelCls}>C Number / TIN Cancellation Date</label>
+          <input
+            type="date"
+            disabled={isReadOnly}
+            value={form.cNumberCancellationDate ?? ''}
+            onChange={(e) => setField('cNumberCancellationDate', e.target.value)}
+            className={`${inputCls} font-mono`}
+          />
+          {form.cNumberCancellationDate && (
+            <p className="mt-1 text-[10px] font-mono text-slate-500">
+              {formatDateDDMMYYYY(form.cNumberCancellationDate)}
+            </p>
+          )}
+        </div>
+        <div>
+          <label className={labelCls}>E Number Cancellation Date</label>
+          <input
+            type="date"
+            disabled={isReadOnly}
+            value={form.eNumberCancellationDate ?? ''}
+            onChange={(e) => setField('eNumberCancellationDate', e.target.value)}
+            className={`${inputCls} font-mono`}
+          />
+          {form.eNumberCancellationDate && (
+            <p className="mt-1 text-[10px] font-mono text-slate-500">
+              {formatDateDDMMYYYY(form.eNumberCancellationDate)}
+            </p>
+          )}
+        </div>
+        <div className="sm:col-span-2 lg:col-span-1">
+          <label className={labelCls}>Cancellation Reference / Remarks</label>
+          <input
+            type="text"
+            maxLength={500}
+            disabled={isReadOnly}
+            value={form.taxCancellationRemarks ?? ''}
+            onChange={(e) => setField('taxCancellationRemarks', e.target.value)}
+            placeholder="e.g. LHDN ref no. / MyTax cancellation ack."
+            className={inputCls}
+          />
+        </div>
+      </div>
+    </div>
+  );
 
   const computedRosDueDate = (() => {
     const raw = (form.lastAgmDate || '').trim();
@@ -562,7 +661,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {isEdit && client && hasFullOperationalAccess && !isResigned && onRequestInactivate && (
+            {isEdit && client && hasFullOperationalAccess && !isInactive && onRequestInactivate && (
               <button
                 type="button"
                 onClick={() => onRequestInactivate(client)}
@@ -572,14 +671,15 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 Inactivate (Resigned)
               </button>
             )}
-            {isEdit && client && hasFullOperationalAccess && isResigned && onRequestReactivate && (
+            {isEdit && client && hasFullOperationalAccess && isInactive && (
               <button
                 type="button"
-                onClick={() => onRequestReactivate(client)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md transition-colors"
+                disabled={reactivating}
+                onClick={() => void handleReactivateClick()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md transition-colors disabled:opacity-60"
               >
                 <UserCheck className="w-3.5 h-3.5" />
-                Reactivate Client
+                {reactivating ? 'Reactivating...' : 'Reactivate Client'}
               </button>
             )}
             <button
@@ -820,6 +920,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         />
                       </div>
                     </div>
+                    {showCancellationInBasic && renderTaxFileCancellationCard()}
                   </section>
                 )}
 
@@ -1040,6 +1141,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       </div>
                       )}
                     </div>
+                    {renderTaxFileCancellationCard()}
                   </section>
                 )}
 

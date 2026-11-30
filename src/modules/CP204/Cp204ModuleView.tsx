@@ -814,7 +814,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
             >
               <option value="">All Client Statuses</option>
               <option value={ACTIVE_COMPLIANCE_STATUS_FILTER}>
-                Active &amp; WIP (Non-Resigned)
+                Active Clients (Active &amp; Re-appoint)
               </option>
               {CLIENT_STATUS_OPTIONS.map((s) => (
                 <option key={s} value={s}>

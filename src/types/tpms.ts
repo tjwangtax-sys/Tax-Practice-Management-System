@@ -205,6 +205,23 @@ export const CLIENT_STATUS_OPTIONS = [
   'Transfer T.Agent',
 ] as const;
 
+const ACTIVE_CLIENT_STATUSES = new Set(['', 'active', 're appoint', 'reappoint']);
+
+/**
+ * Shared helper across TPMS: returns true when a client status is Inactive,
+ * Strike-Off, Winding-Up, Winding Up, Resigned, Struck Off, Wound Up,
+ * Tax File Cancelled, Transfer T.Agent, or any non-Active / non-Re-appoint status.
+ * Only "Active" (or blank default) and "Re-appoint" count as active clients.
+ */
+export function isClientInactive(status?: string | null): boolean {
+  const normalized = (status ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ');
+  return !ACTIVE_CLIENT_STATUSES.has(normalized);
+}
+
 export const FYE_MONTHS = [
   '01', '02', '03', '04', '05', '06',
   '07', '08', '09', '10', '11', '12',
@@ -330,6 +347,9 @@ export interface ClientRecord {
   dateOfEngagement: string;
   dateOfResigned: string;
   lastAgmDate?: string;
+  cNumberCancellationDate?: string;
+  eNumberCancellationDate?: string;
+  taxCancellationRemarks?: string;
   auditor: string;
   account: string;
   accountPic?: string;

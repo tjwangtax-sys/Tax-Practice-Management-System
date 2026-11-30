@@ -918,13 +918,13 @@ export const BasicReportsView: React.FC = () => {
               {clientMasterKpis.inScopeCorporate.toLocaleString()}
             </div>
             <div className="text-[10px] text-slate-400 mt-0.5">
-              Active, Re-appoint, WIP-Strike Off &amp; Winding Up
+              Active &amp; Re-appoint corporate clients
             </div>
           </button>
 
           <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
             <div className="text-[11px] font-medium text-slate-500">
-              Active / Re-appoint vs WIP
+              Active / Re-appoint vs Other
             </div>
             <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
               {clientMasterKpis.activeReappointCorp.toLocaleString()}{' '}
@@ -932,7 +932,7 @@ export const BasicReportsView: React.FC = () => {
               <span className="text-amber-700">{clientMasterKpis.wipCorp.toLocaleString()}</span>
             </div>
             <div className="text-[10px] text-slate-400 mt-0.5">
-              Active &amp; Re-appoint · WIP-Strike Off / Winding Up
+              Active &amp; Re-appoint corporate breakdown
             </div>
           </div>
 
@@ -947,12 +947,12 @@ export const BasicReportsView: React.FC = () => {
                 : 'border-slate-200 hover:border-rose-300'
             }`}
           >
-            <div className="text-[11px] font-medium text-slate-500">Excluded / Resigned</div>
+            <div className="text-[11px] font-medium text-slate-500">Inactive / Excluded</div>
             <div className="text-lg font-bold font-mono tabular-nums text-slate-700 mt-0.5">
               {clientMasterKpis.excludedTotal.toLocaleString()}
             </div>
             <div className="text-[10px] text-slate-400 mt-0.5">
-              {clientMasterKpis.excludedCorp} Corporate (Resigned / Inactive / Struck Off / Wound Up)
+              {clientMasterKpis.excludedCorp} Corporate (Inactive / Strike-Off / Winding-Up / Resigned)
             </div>
           </button>
 
