@@ -2,7 +2,7 @@ import React from 'react';
 import { Bell, RefreshCw, LogOut, Menu } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { emailToStaffKey } from '../lib/firebase';
+import { isNotificationUnreadForUser } from '../lib/notificationUtils';
 import { StaffRole } from '../types/tpms';
 
 interface HeaderProps {
@@ -26,13 +26,9 @@ export const Header: React.FC<HeaderProps> = ({
   const { user, staffProfile, role, logout } = useAuth();
   const { notifications, refreshing, refreshAll, localReadIds } = useData();
 
-  const staffKey = user?.email ? emailToStaffKey(user.email) : '';
-  const unreadCount = notifications.filter((n) => {
-    if (role === 'Report Viewer') {
-      return !localReadIds.includes(n.id);
-    }
-    return !n.readBy.includes(staffKey);
-  }).length;
+  const unreadCount = notifications.filter((n) =>
+    isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds)
+  ).length;
 
   return (
     <header className="no-print h-13 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-4 shrink-0">

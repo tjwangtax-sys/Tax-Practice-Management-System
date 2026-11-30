@@ -16,6 +16,11 @@ import { normalizeSettingGroup } from '../lib/settingsDropdown';
 import { applyMalaysianJobRules } from '../lib/deadlineUtils';
 import { isJobOpenForWork, normalizeClientIdKey } from '../lib/jobUtils';
 import {
+  isNotificationUnreadForUser,
+  jobModuleToNavRoute,
+  resolveStaffTargets,
+} from '../lib/notificationUtils';
+import {
   computeCp204CurrentEstimatedTax,
   generateNextSequentialId,
   normalizeCp204Instalments,
@@ -31,14 +36,18 @@ import {
   CorrespondenceRecord,
   Cp204Record,
   JobHistoryEntry,
+  NavRoute,
   normalizeClientCategory,
   NotificationItem,
+  NotificationTargetRole,
+  NotificationType,
   PicHistoryEntry,
   safeNum,
   sanitizeDocId,
   SettingValue,
   StaffMember,
   StoredColumnPrefsV2,
+  SuggestionReviewStatus,
   TaxJob,
   TaxPaymentFollowUpStatus,
   TaxPaymentRecord,
@@ -176,6 +185,12 @@ interface DataContextValue {
     targetRole?: 'ALL' | 'Admin' | 'Manager-HOD'
   ) => Promise<void>;
   sendSuggestion: (title: string, message: string) => Promise<void>;
+  reviewSuggestion: (
+    notificationId: string,
+    reviewStatus: SuggestionReviewStatus,
+    reviewNote: string
+  ) => Promise<void>;
+  deleteNotification: (notificationId: string) => Promise<void>;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   localReadIds: string[];
@@ -1118,6 +1133,81 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [accessStatus, user, staffProfile, isReadOnly]
   );
 
+  const emitNotification = useCallback(
+    async (params: {
+      type: Exclude<NotificationType, 'announcement' | 'suggestion' | 'system'>;
+      title: string;
+      message: string;
+      targetRole: NotificationTargetRole;
+      targetPics?: Array<string | undefined | null>;
+      relatedModule?: NavRoute;
+      relatedRecordId?: string;
+      relatedClientName?: string;
+    }): Promise<void> => {
+      if (accessStatus !== 'authorized' || !user?.email || !staffProfile || isReadOnly) return;
+      const actorEmail = clampStr(user.email.trim(), 160);
+      if (actorEmail.length < 3) return;
+      const actorName = clampStr(
+        staffProfile.staffName || user.displayName || actorEmail.split('@')[0] || 'Staff',
+        120
+      );
+      const actorRole = clampStr(staffProfile.role || 'Staff', 40) || 'Staff';
+      const authorKey = emailToStaffKey(actorEmail);
+      const resolvedTargets = resolveStaffTargets(params.targetPics || [], staff);
+
+      const prefixMap: Record<typeof params.type, string> = {
+        new_client: 'NCL',
+        client_status_changed: 'CST',
+        job_assigned: 'JAS',
+        job_reassigned: 'JRE',
+      };
+      const docId = sanitizeDocId(
+        `${prefixMap[params.type]}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      );
+
+      const cleanTitle = clampStr(params.title, 160) || 'Practice Notification';
+      const cleanMessage = clampStr(params.message, 2000) || cleanTitle;
+
+      const payload: Record<string, unknown> = {
+        type: params.type,
+        title: cleanTitle,
+        message: cleanMessage,
+        authorEmail: actorEmail,
+        authorName: actorName || 'Staff',
+        authorRole: actorRole,
+        targetRole: params.targetRole,
+        readBy: [authorKey],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (resolvedTargets.targetStaffKeys.length > 0) {
+        payload.targetStaffKeys = resolvedTargets.targetStaffKeys;
+      }
+      if (resolvedTargets.targetStaffNames.length > 0) {
+        payload.targetStaffNames = resolvedTargets.targetStaffNames;
+      }
+      if (params.relatedModule) {
+        payload.relatedModule = clampStr(params.relatedModule, 40);
+      }
+      if (params.relatedRecordId) {
+        const cleanRecId = clampStr(params.relatedRecordId, 128);
+        if (cleanRecId) payload.relatedRecordId = cleanRecId;
+      }
+      if (params.relatedClientName) {
+        const cleanClientName = clampStr(params.relatedClientName, 200);
+        if (cleanClientName) payload.relatedClientName = cleanClientName;
+      }
+
+      try {
+        await setDoc(doc(db, 'notifications', docId), payload);
+      } catch (err) {
+        console.warn('Failed to emit workflow notification:', err);
+      }
+    },
+    [accessStatus, user, staffProfile, isReadOnly, staff]
+  );
+
   const refreshAll = useCallback(() => {
     setRefreshing(true);
     setRefreshNonce((n) => n + 1);
@@ -1597,18 +1687,74 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const prevPic = (existingClient?.taxPic || '').trim();
         const nextPic = clampStr(client.taxPic, 120);
         const picChangedInModal = Boolean(existingClient && prevPic !== nextPic);
+        const prevClientStatus = (existingClient?.clientStatus || 'Active').trim();
+        const nextClientStatus = clampStr(client.clientStatus || 'Active', 60);
+        const canChangeStatus =
+          staffProfile?.role !== 'Staff' && staffProfile?.role !== 'Reviewer';
+        const statusChangedInModal = Boolean(
+          existingClient && canChangeStatus && prevClientStatus !== nextClientStatus
+        );
+        const actorDisplay = staffProfile?.staffName || actorEmail || 'Staff';
+
         void writeAuditLog({
           module: 'Client Master',
-          action: !existingId ? 'Created' : picChangedInModal ? 'PIC Handover' : 'Updated',
+          action: !existingId
+            ? 'Created'
+            : statusChangedInModal
+            ? 'Status Changed'
+            : picChangedInModal
+            ? 'PIC Handover'
+            : 'Updated',
           recordId: clampStr(client.clientId, 40) || docId,
           clientId: clampStr(client.clientId, 40),
           clientName: clampStr(client.clientName, 200),
           details: !existingId
-            ? `Created ${client.category} client ${client.clientId} — ${client.clientName} (Status: ${client.clientStatus || 'Active'}, PIC: ${nextPic || 'Unassigned'})`
+            ? `Created ${client.category} client ${client.clientId} — ${client.clientName} (Status: ${nextClientStatus}, PIC: ${nextPic || 'Unassigned'})`
+            : statusChangedInModal
+            ? `Changed client status for ${client.clientName} from "${prevClientStatus}" to "${nextClientStatus}"`
             : picChangedInModal
             ? `PIC changed from "${prevPic || 'Unassigned'}" to "${nextPic || 'Unassigned'}" and updated profile for ${client.clientName}`
-            : `Updated client profile for ${client.clientName} (Status: ${client.clientStatus || 'Active'}, FYE: ${client.fye || '—'}, PIC: ${nextPic || 'Unassigned'})`,
+            : `Updated client profile for ${client.clientName} (Status: ${nextClientStatus}, FYE: ${client.fye || '—'}, PIC: ${nextPic || 'Unassigned'})`,
         });
+
+        if (!existingId) {
+          const relevantPics = [
+            nextPic,
+            clampStr(client.accountPic ?? client.account, 120),
+          ].filter(Boolean);
+          void emitNotification({
+            type: 'new_client',
+            title: `New Client Added: ${clampStr(client.clientName, 120)}`,
+            message: `${normalizeClientCategory(client.category)} client ${clampStr(client.clientId, 40)} — ${clampStr(client.clientName, 160)} was created by ${actorDisplay}. FYE: ${clampStr(client.fye, 10) || '—'} · Tax PIC: ${nextPic || 'Unassigned'}${
+              client.accountPic || client.account
+                ? ` · Account PIC: ${clampStr(client.accountPic ?? client.account, 80)}`
+                : ''
+            } · Status: ${nextClientStatus}.`,
+            targetRole: relevantPics.length > 0 ? 'TARGETED' : 'ALL',
+            targetPics: relevantPics,
+            relatedModule: 'client-master',
+            relatedRecordId: clampStr(client.clientId, 40) || docId,
+            relatedClientName: clampStr(client.clientName, 200),
+          });
+        } else if (statusChangedInModal) {
+          const relevantPics = [
+            nextPic,
+            clampStr(client.accountPic ?? client.account, 120),
+          ].filter(Boolean);
+          void emitNotification({
+            type: 'client_status_changed',
+            title: `Client Status Changed: ${clampStr(client.clientName, 90)} (${prevClientStatus} → ${nextClientStatus})`,
+            message: `${clampStr(client.clientId, 40)} — ${clampStr(client.clientName, 160)} status changed from "${prevClientStatus}" to "${nextClientStatus}" by ${actorDisplay}.${
+              client.dateOfResigned ? ` Effective / Resigned Date: ${clampStr(client.dateOfResigned, 20)}.` : ''
+            }${nextPic ? ` Assigned Tax PIC: ${nextPic}.` : ''}`,
+            targetRole: 'ALL',
+            targetPics: relevantPics,
+            relatedModule: 'client-master',
+            relatedRecordId: clampStr(client.clientId, 40) || docId,
+            relatedClientName: clampStr(client.clientName, 200),
+          });
+        }
+
         return docId;
       } catch (err) {
         handleFirestoreError(
@@ -1618,13 +1764,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     },
-    [user, staffProfile, clients, writeAuditLog]
+    [user, staffProfile, clients, writeAuditLog, emitNotification]
   );
 
   const inactivateClient = useCallback(
     async (clientDocId: string, dateOfResigned: string) => {
       const ref = doc(db, 'clients', clientDocId);
       const prev = clients.find((c) => c.id === clientDocId);
+      const oldStatus = (prev?.clientStatus || 'Active').trim();
+      const actorDisplay = staffProfile?.staffName || user?.email || 'Staff';
       try {
         await updateDoc(ref, {
           clientStatus: 'Resigned',
@@ -1640,17 +1788,31 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           clientName: prev?.clientName,
           details: `Marked client ${prev?.clientName || clientDocId} as Resigned (Date: ${dateOfResigned || '—'})`,
         });
+        void emitNotification({
+          type: 'client_status_changed',
+          title: `Client Status Changed: ${clampStr(prev?.clientName || clientDocId, 90)} (${oldStatus} → Resigned)`,
+          message: `${prev?.clientId || clientDocId} — ${prev?.clientName || clientDocId} status changed from "${oldStatus}" to "Resigned" by ${actorDisplay}.${
+            dateOfResigned ? ` Resignation Date: ${clampStr(dateOfResigned, 20)}.` : ''
+          }${prev?.taxPic ? ` Assigned Tax PIC: ${prev.taxPic}.` : ''}`,
+          targetRole: 'ALL',
+          targetPics: [prev?.taxPic, prev?.accountPic ?? prev?.account],
+          relatedModule: 'client-master',
+          relatedRecordId: prev?.clientId || clientDocId,
+          relatedClientName: prev?.clientName || '',
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `clients/${clientDocId}`);
       }
     },
-    [user, clients, writeAuditLog]
+    [user, staffProfile, clients, writeAuditLog, emitNotification]
   );
 
   const reactivateClient = useCallback(
     async (clientDocId: string) => {
       const ref = doc(db, 'clients', clientDocId);
       const prev = clients.find((c) => c.id === clientDocId);
+      const oldStatus = (prev?.clientStatus || 'Resigned').trim();
+      const actorDisplay = staffProfile?.staffName || user?.email || 'Staff';
       try {
         await updateDoc(ref, {
           clientStatus: 'Active',
@@ -1666,11 +1828,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           clientName: prev?.clientName,
           details: `Reactivated client ${prev?.clientName || clientDocId} to Active`,
         });
+        void emitNotification({
+          type: 'client_status_changed',
+          title: `Client Status Changed: ${clampStr(prev?.clientName || clientDocId, 90)} (${oldStatus} → Active)`,
+          message: `${prev?.clientId || clientDocId} — ${prev?.clientName || clientDocId} was reactivated from "${oldStatus}" to "Active" by ${actorDisplay}.${
+            prev?.taxPic ? ` Assigned Tax PIC: ${prev.taxPic}.` : ''
+          }`,
+          targetRole: 'ALL',
+          targetPics: [prev?.taxPic, prev?.accountPic ?? prev?.account],
+          relatedModule: 'client-master',
+          relatedRecordId: prev?.clientId || clientDocId,
+          relatedClientName: prev?.clientName || '',
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `clients/${clientDocId}`);
       }
     },
-    [user, clients, writeAuditLog]
+    [user, staffProfile, clients, writeAuditLog, emitNotification]
   );
 
   const deleteClient = useCallback(
@@ -1938,6 +2112,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         await batch.commit();
+        const actorDisplay = staffProfile?.staffName || actorEmail || 'Staff';
         void writeAuditLog({
           module: `Jobs (${meta.module})`,
           action:
@@ -1958,6 +2133,37 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             1500
           ),
         });
+
+        const jobRoute = jobModuleToNavRoute(meta.module);
+        const deadlineLabel = clampStr(job.finalApplicableDeadline || job.dueDate, 20);
+        if ((!existingId && nextJobPic) || (existingJob && !prevJobPic && nextJobPic)) {
+          void emitNotification({
+            type: 'job_assigned',
+            title: `Job Assigned: ${meta.jobCode || docId} — ${clampStr(meta.clientName, 90)}`,
+            message: `${meta.jobType || meta.module}${meta.ya ? ` (YA ${meta.ya})` : ''} for ${meta.clientName} (${meta.jobCode || docId}) has been assigned to ${nextJobPic} by ${actorDisplay}.${
+              deadlineLabel ? ` Due: ${deadlineLabel}.` : ''
+            } Status: ${computedStatus}.`,
+            targetRole: 'TARGETED',
+            targetPics: [nextJobPic],
+            relatedModule: jobRoute,
+            relatedRecordId: meta.jobCode || docId,
+            relatedClientName: meta.clientName,
+          });
+        } else if (existingJob && prevJobPic && prevJobPic !== nextJobPic) {
+          void emitNotification({
+            type: 'job_reassigned',
+            title: `Job Reassigned: ${meta.jobCode || docId} (${prevJobPic} → ${nextJobPic || 'Unassigned'})`,
+            message: `${meta.jobType || meta.module}${meta.ya ? ` (YA ${meta.ya})` : ''} for ${meta.clientName} (${meta.jobCode || docId}) was reassigned from ${prevJobPic} to ${nextJobPic || 'Unassigned'} by ${actorDisplay}.${
+              auditRemarks ? ` Note: ${auditRemarks}` : ''
+            }`,
+            targetRole: 'TARGETED',
+            targetPics: [prevJobPic, nextJobPic],
+            relatedModule: jobRoute,
+            relatedRecordId: meta.jobCode || docId,
+            relatedClientName: meta.clientName,
+          });
+        }
+
         return docId;
       } catch (err) {
         handleFirestoreError(
@@ -1967,7 +2173,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     },
-    [user, staffProfile, jobs, taxPayments, writeAuditLog]
+    [user, staffProfile, jobs, taxPayments, writeAuditLog, emitNotification]
   );
 
   const batchCreateJobs = useCallback(
@@ -2057,12 +2263,57 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             toCreate[0]?.module ? ` · ${toCreate[0].module}` : ''
           }`,
         });
+
+        // Notify each assigned PIC with one consolidated summary alert
+        const actorDisplay = staffProfile?.staffName || actorEmail || 'Staff';
+        const jobsByPic = new Map<string, JobSavePayload[]>();
+        for (const item of toCreate) {
+          const pic = (item.taxPic || '').trim();
+          if (!pic) continue;
+          const list = jobsByPic.get(pic) || [];
+          list.push(item);
+          jobsByPic.set(pic, list);
+        }
+        for (const [picName, picJobs] of jobsByPic.entries()) {
+          const first = picJobs[0];
+          const route = jobModuleToNavRoute(first.module);
+          if (picJobs.length === 1) {
+            void emitNotification({
+              type: 'job_assigned',
+              title: `Job Assigned: ${clampStr(first.jobCode, 40)} — ${clampStr(first.clientName, 90)}`,
+              message: `${first.jobType || first.module}${first.ya ? ` (YA ${first.ya})` : ''} for ${first.clientName} (${first.jobCode}) has been assigned to ${picName} by ${actorDisplay}.`,
+              targetRole: 'TARGETED',
+              targetPics: [picName],
+              relatedModule: route,
+              relatedRecordId: clampStr(first.jobCode, 40),
+              relatedClientName: clampStr(first.clientName, 200),
+            });
+          } else {
+            const previewClients = picJobs
+              .slice(0, 4)
+              .map((j) => j.clientName)
+              .join(', ');
+            const remainder = picJobs.length > 4 ? ` and ${picJobs.length - 4} more` : '';
+            void emitNotification({
+              type: 'job_assigned',
+              title: `Jobs Assigned: ${picJobs.length} ${first.jobType || first.module} job(s)${
+                first.ya ? ` (YA ${first.ya})` : ''
+              }`,
+              message: `${actorDisplay} assigned ${picJobs.length} ${first.jobType || first.module} job(s) to ${picName}: ${previewClients}${remainder}.`,
+              targetRole: 'TARGETED',
+              targetPics: [picName],
+              relatedModule: route,
+              relatedClientName: `${picJobs.length} Clients`,
+            });
+          }
+        }
+
         return { createdCount, skippedCount };
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'jobs/batch_create');
       }
     },
-    [user, staffProfile, jobs, writeAuditLog]
+    [user, staffProfile, jobs, writeAuditLog, emitNotification]
   );
 
   const batchUpdateJobs = useCallback(
@@ -2079,6 +2330,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const CHUNK_SIZE = 200;
       let updatedCount = 0;
+      const newlyAssignedByPic = new Map<string, JobSavePayload[]>();
+      const reassignedByPair = new Map<string, { fromPic: string; toPic: string; jobs: JobSavePayload[] }>();
       try {
         for (let i = 0; i < items.length; i += CHUNK_SIZE) {
           const slice = items.slice(i, i + CHUNK_SIZE);
@@ -2087,6 +2340,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const entry = slice[idx];
             const prevJob = existingById.get(entry.id);
             const oldStatus = prevJob?.status ?? '';
+            const prevPic = (prevJob?.taxPic || '').trim();
+            const nextPic = clampStr(entry.data.taxPic, 120);
+            if (!prevPic && nextPic) {
+              const list = newlyAssignedByPic.get(nextPic) || [];
+              list.push(entry.data);
+              newlyAssignedByPic.set(nextPic, list);
+            } else if (prevPic && prevPic !== nextPic) {
+              const pairKey = `${prevPic}→${nextPic || 'Unassigned'}`;
+              const existingPair = reassignedByPair.get(pairKey) || {
+                fromPic: prevPic,
+                toPic: nextPic,
+                jobs: [],
+              };
+              existingPair.jobs.push(entry.data);
+              reassignedByPair.set(pairKey, existingPair);
+            }
             const { payload, computedStatus } = buildSanitizedJobDocument(
               entry.data,
               actorEmail,
@@ -2121,12 +2390,57 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             items[0]?.auditRemark ? ` · ${items[0].auditRemark}` : ''
           }`,
         });
+
+        const actorDisplay = staffProfile?.staffName || actorEmail || 'Staff';
+        for (const [picName, picJobs] of newlyAssignedByPic.entries()) {
+          const first = picJobs[0];
+          void emitNotification({
+            type: 'job_assigned',
+            title:
+              picJobs.length === 1
+                ? `Job Assigned: ${clampStr(first.jobCode, 40)} — ${clampStr(first.clientName, 90)}`
+                : `Jobs Assigned: ${picJobs.length} job(s) to ${picName}`,
+            message: `${actorDisplay} assigned ${picJobs.length} job(s) to ${picName}: ${picJobs
+              .slice(0, 4)
+              .map((j) => `${j.clientName} (${j.jobCode})`)
+              .join(', ')}${picJobs.length > 4 ? ` and ${picJobs.length - 4} more` : ''}.`,
+            targetRole: 'TARGETED',
+            targetPics: [picName],
+            relatedModule: jobModuleToNavRoute(first.module),
+            relatedRecordId: picJobs.length === 1 ? clampStr(first.jobCode, 40) : undefined,
+            relatedClientName:
+              picJobs.length === 1 ? clampStr(first.clientName, 200) : `${picJobs.length} Clients`,
+          });
+        }
+        for (const pair of reassignedByPair.values()) {
+          const first = pair.jobs[0];
+          void emitNotification({
+            type: 'job_reassigned',
+            title:
+              pair.jobs.length === 1
+                ? `Job Reassigned: ${clampStr(first.jobCode, 40)} (${pair.fromPic} → ${pair.toPic || 'Unassigned'})`
+                : `Jobs Reassigned: ${pair.jobs.length} job(s) (${pair.fromPic} → ${pair.toPic || 'Unassigned'})`,
+            message: `${actorDisplay} reassigned ${pair.jobs.length} job(s) from ${pair.fromPic} to ${
+              pair.toPic || 'Unassigned'
+            }: ${pair.jobs
+              .slice(0, 4)
+              .map((j) => `${j.clientName} (${j.jobCode})`)
+              .join(', ')}${pair.jobs.length > 4 ? ` and ${pair.jobs.length - 4} more` : ''}.`,
+            targetRole: 'TARGETED',
+            targetPics: [pair.fromPic, pair.toPic],
+            relatedModule: jobModuleToNavRoute(first.module),
+            relatedRecordId: pair.jobs.length === 1 ? clampStr(first.jobCode, 40) : undefined,
+            relatedClientName:
+              pair.jobs.length === 1 ? clampStr(first.clientName, 200) : `${pair.jobs.length} Clients`,
+          });
+        }
+
         return { updatedCount };
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, 'jobs/batch_update');
       }
     },
-    [user, staffProfile, jobs, writeAuditLog]
+    [user, staffProfile, jobs, writeAuditLog, emitNotification]
   );
 
   const deleteJob = useCallback(
@@ -3182,11 +3496,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = sanitizeDocId(`ANN_${Date.now().toString(36)}`);
       const ref = doc(db, 'notifications', docId);
       const authorKey = emailToStaffKey(user.email);
+      const cleanTitle = clampStr(title, 160);
+      const cleanMessage = clampStr(message, 2000);
       try {
         await setDoc(ref, {
           type: 'announcement',
-          title: clampStr(title, 160),
-          message: clampStr(message, 2000),
+          title: cleanTitle,
+          message: cleanMessage,
           authorEmail: clampStr(user.email, 160),
           authorName: clampStr(staffProfile.staffName, 120),
           authorRole: clampStr(staffProfile.role, 40),
@@ -3195,11 +3511,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        void writeAuditLog({
+          module: 'Notifications',
+          action: 'Announcement Published',
+          recordId: docId,
+          details: `Published announcement "${cleanTitle}" (Audience: ${targetRole})`,
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `notifications/${docId}`);
       }
     },
-    [user, staffProfile]
+    [user, staffProfile, writeAuditLog]
   );
 
   const sendSuggestion = useCallback(
@@ -3208,24 +3530,93 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = sanitizeDocId(`SUG_${Date.now().toString(36)}`);
       const ref = doc(db, 'notifications', docId);
       const authorKey = emailToStaffKey(user.email);
+      const cleanTitle = clampStr(title, 160);
+      const cleanMessage = clampStr(message, 2000);
       try {
         await setDoc(ref, {
           type: 'suggestion',
-          title: clampStr(title, 160),
-          message: clampStr(message, 2000),
+          title: cleanTitle,
+          message: cleanMessage,
           authorEmail: clampStr(user.email, 160),
           authorName: clampStr(staffProfile.staffName, 120),
           authorRole: clampStr(staffProfile.role, 40),
           targetRole: 'Manager-HOD',
+          reviewStatus: 'Pending Review',
           readBy: [authorKey],
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        });
+        void writeAuditLog({
+          module: 'Notifications',
+          action: 'Suggestion Submitted',
+          recordId: docId,
+          details: `Submitted staff suggestion "${cleanTitle}" for management review`,
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `notifications/${docId}`);
       }
     },
-    [user, staffProfile]
+    [user, staffProfile, writeAuditLog]
+  );
+
+  const reviewSuggestion = useCallback(
+    async (
+      notificationId: string,
+      reviewStatus: SuggestionReviewStatus,
+      reviewNote: string
+    ) => {
+      if (!user?.email || !staffProfile) return;
+      const item = notifications.find((n) => n.id === notificationId);
+      if (!item || item.type !== 'suggestion') return;
+      const reviewerKey = emailToStaffKey(user.email);
+      const authorKey = item.authorEmail ? emailToStaffKey(item.authorEmail) : '';
+      // Mark as read for reviewer, and mark unread for the submitting staff member so they notice management's reply
+      const nextReadBy = Array.from(
+        new Set(
+          [...item.readBy.filter((k) => k !== authorKey || k === reviewerKey), reviewerKey]
+        )
+      ).slice(0, 100);
+      const cleanNote = clampStr(reviewNote, 500);
+      const cleanReviewer = clampStr(staffProfile.staffName || user.email, 120);
+      try {
+        await updateDoc(doc(db, 'notifications', notificationId), {
+          reviewStatus,
+          reviewNote: cleanNote,
+          reviewedBy: cleanReviewer,
+          readBy: nextReadBy,
+          updatedAt: serverTimestamp(),
+        });
+        void writeAuditLog({
+          module: 'Notifications',
+          action: 'Suggestion Reviewed',
+          recordId: notificationId,
+          details: `Reviewed suggestion "${item.title}" → ${reviewStatus}${
+            cleanNote ? ` (${cleanNote})` : ''
+          }`,
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notifications/${notificationId}`);
+      }
+    },
+    [user, staffProfile, notifications, writeAuditLog]
+  );
+
+  const deleteNotification = useCallback(
+    async (notificationId: string) => {
+      const prev = notifications.find((n) => n.id === notificationId);
+      try {
+        await deleteDoc(doc(db, 'notifications', notificationId));
+        void writeAuditLog({
+          module: 'Notifications',
+          action: 'Deleted',
+          recordId: notificationId,
+          details: `Deleted notification "${prev?.title || notificationId}"`,
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `notifications/${notificationId}`);
+      }
+    },
+    [notifications, writeAuditLog]
   );
 
   const markNotificationRead = useCallback(
@@ -3265,11 +3656,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const markAllNotificationsRead = useCallback(async () => {
     if (!user?.email) return;
+    const myRole = staffProfile?.active ? staffProfile.role : null;
+    const unread = notifications.filter((n) =>
+      isNotificationUnreadForUser(n, user.email, staffProfile, myRole, localReadIds)
+    );
+    if (unread.length === 0) return;
+
     if (isReadOnly) {
-      const allIds = notifications.map((n) => n.id);
-      setLocalReadIds(allIds);
+      const nextIds = Array.from(new Set([...localReadIds, ...unread.map((n) => n.id)]));
+      setLocalReadIds(nextIds);
       try {
-        localStorage.setItem(LOCAL_READ_STORAGE_KEY, JSON.stringify(allIds));
+        localStorage.setItem(LOCAL_READ_STORAGE_KEY, JSON.stringify(nextIds));
       } catch {
         // ignore
       }
@@ -3277,22 +3674,24 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const key = emailToStaffKey(user.email);
-    const unread = notifications.filter((n) => !n.readBy.includes(key));
-    if (unread.length === 0) return;
-
+    const CHUNK = 400;
     try {
-      const batch = writeBatch(db);
-      for (const n of unread) {
-        batch.update(doc(db, 'notifications', n.id), {
-          readBy: [...n.readBy, key].slice(0, 100),
-          updatedAt: serverTimestamp(),
-        });
+      for (let i = 0; i < unread.length; i += CHUNK) {
+        const slice = unread.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
+        for (const n of slice) {
+          if (n.readBy.includes(key)) continue;
+          batch.update(doc(db, 'notifications', n.id), {
+            readBy: [...n.readBy, key].slice(0, 100),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
       }
-      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, 'notifications/batch_read');
     }
-  }, [user, isReadOnly, notifications]);
+  }, [user, staffProfile, isReadOnly, notifications, localReadIds]);
 
   const batchReassignClientPic = useCallback(
     async ({
@@ -3486,13 +3885,43 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }`,
       });
 
+      if (targetJobs.length > 0) {
+        const actorDisplay = staffProfile?.staffName || actorEmail || 'Staff';
+        const affectedFromPics = Array.from(
+          new Set(targetJobs.map((j) => (j.taxPic || '').trim() || cleanFromPic).filter(Boolean))
+        );
+        const previewClients = targetClients
+          .slice(0, 4)
+          .map((c) => c.clientName)
+          .join(', ');
+        const remainder = targetClients.length > 4 ? ` and ${targetClients.length - 4} more` : '';
+        void emitNotification({
+          type: 'job_reassigned',
+          title: `Jobs Reassigned: ${targetJobs.length} open job(s) (${cleanFromPic} → ${
+            cleanToPic || 'Unassigned'
+          })`,
+          message: `${actorDisplay} reassigned ${targetJobs.length} open job(s) across ${
+            targetClients.length
+          } client(s) (${previewClients}${remainder}) from ${cleanFromPic} to ${
+            cleanToPic || 'Unassigned'
+          }.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+          targetRole: 'TARGETED',
+          targetPics: [...affectedFromPics, cleanToPic],
+          relatedModule: 'all-jobs',
+          relatedClientName:
+            targetClients.length === 1
+              ? targetClients[0].clientName
+              : `${targetClients.length} Clients`,
+        });
+      }
+
       return {
         clientsUpdated: targetClients.length,
         jobsUpdated: targetJobs.length,
         cp204Updated: targetCp204.length,
       };
     },
-    [clients, jobs, cp204Records, user, staffProfile, writeAuditLog]
+    [clients, jobs, cp204Records, user, staffProfile, writeAuditLog, emitNotification]
   );
 
   return (
@@ -3553,6 +3982,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteWorkDone,
         publishAnnouncement,
         sendSuggestion,
+        reviewSuggestion,
+        deleteNotification,
         markNotificationRead,
         markAllNotificationsRead,
         localReadIds,

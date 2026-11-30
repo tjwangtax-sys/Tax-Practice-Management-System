@@ -147,4 +147,14 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenTestCase[] = [
     expectedResult: 'PERMISSION_DENIED',
     enforcedByPillar: 'Pillar 4: Admin/Manager-HOD Only Client Inactivate/Delete',
   },
+  {
+    id: 13,
+    name: 'Staff Attempting Suggestion Management Review Mutation',
+    actor: { uid: 'stf-1', email: 'staff@firm.my', email_verified: true, role: 'Staff' },
+    operation: 'update',
+    path: '/notifications/SUG_001',
+    payload: { reviewStatus: 'Approved', reviewNote: 'Self-approved' },
+    expectedResult: 'PERMISSION_DENIED',
+    enforcedByPillar: 'Pillar 4: Tiered Update Gate (Only Admin/Manager-HOD May Review Suggestions)',
+  },
 ];

@@ -136,7 +136,11 @@ const AppWorkspace: React.FC = () => {
       </div>
 
       {/* Notification Slide-Over Panel */}
-      <NotificationDrawer open={notificationsOpen} onClose={() => setNotificationsOpen(false)} />
+      <NotificationDrawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        onNavigate={handleSelectRoute}
+      />
     </div>
   );
 };

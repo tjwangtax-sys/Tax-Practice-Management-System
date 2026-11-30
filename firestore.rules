@@ -195,14 +195,26 @@ service cloud.firestore {
     function isValidNotification(d) {
       let k = d.keys();
       return k.hasAll(['type', 'title', 'message', 'authorEmail', 'authorName', 'authorRole', 'targetRole', 'readBy', 'createdAt', 'updatedAt'])
-        && k.hasOnly(['type', 'title', 'message', 'authorEmail', 'authorName', 'authorRole', 'targetRole', 'readBy', 'createdAt', 'updatedAt'])
-        && d.type in ['announcement', 'suggestion', 'system']
+        && k.hasOnly([
+          'type', 'title', 'message', 'authorEmail', 'authorName', 'authorRole', 'targetRole',
+          'targetStaffKeys', 'targetStaffNames', 'relatedModule', 'relatedRecordId', 'relatedClientName',
+          'reviewStatus', 'reviewNote', 'reviewedBy', 'readBy', 'createdAt', 'updatedAt'
+        ])
+        && d.type in ['new_client', 'client_status_changed', 'job_assigned', 'job_reassigned', 'announcement', 'suggestion', 'system']
         && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
         && d.message is string && d.message.size() >= 1 && d.message.size() <= 2000
         && d.authorEmail is string && d.authorEmail.size() >= 3 && d.authorEmail.size() <= 160
         && d.authorName is string && d.authorName.size() >= 1 && d.authorName.size() <= 120
         && d.authorRole is string && d.authorRole.size() >= 1 && d.authorRole.size() <= 40
-        && d.targetRole in ['ALL', 'Admin', 'Manager-HOD']
+        && d.targetRole in ['ALL', 'Admin', 'Manager-HOD', 'TARGETED']
+        && (!('targetStaffKeys' in d) || (d.targetStaffKeys is list && d.targetStaffKeys.size() <= 50 && (d.targetStaffKeys.size() == 0 || d.targetStaffKeys[0] is string)))
+        && (!('targetStaffNames' in d) || (d.targetStaffNames is list && d.targetStaffNames.size() <= 50 && (d.targetStaffNames.size() == 0 || d.targetStaffNames[0] is string)))
+        && (!('relatedModule' in d) || (d.relatedModule is string && d.relatedModule.size() <= 40))
+        && (!('relatedRecordId' in d) || (d.relatedRecordId is string && d.relatedRecordId.size() <= 128))
+        && (!('relatedClientName' in d) || (d.relatedClientName is string && d.relatedClientName.size() <= 200))
+        && (!('reviewStatus' in d) || d.reviewStatus in ['Pending Review', 'Under Review', 'Approved', 'Implemented', 'Declined'])
+        && (!('reviewNote' in d) || (d.reviewNote is string && d.reviewNote.size() <= 500))
+        && (!('reviewedBy' in d) || (d.reviewedBy is string && d.reviewedBy.size() <= 120))
         && d.readBy is list && d.readBy.size() <= 100
         && (d.readBy.size() == 0 || d.readBy[0] is string)
         && d.createdAt is timestamp
@@ -296,7 +308,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(eventId) && isOperationalAdmin();
     }
 
-    // 7. Notifications (Announcements & Staff Suggestions)
+    // 7. Notifications (New Client, Client Status, Job Assigned/Reassigned, Announcements & Suggestions)
     match /notifications/{notificationId} {
       allow get: if isActiveStaff() && isValidId(notificationId);
       allow list: if isActiveStaff();
@@ -308,17 +320,26 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (incoming().type == 'announcement' && isOperationalAdmin()) ||
-          (incoming().type == 'suggestion' && isWorkingStaff()) ||
+          (incoming().type in ['suggestion', 'new_client', 'client_status_changed', 'job_assigned', 'job_reassigned']
+            && isWorkingStaff()
+            && (!('reviewStatus' in incoming()) || incoming().reviewStatus == 'Pending Review')
+            && !('reviewNote' in incoming())
+            && !('reviewedBy' in incoming())) ||
           (incoming().type == 'system' && isManagerOrAdmin())
         );
       allow update: if isVerifiedUser()
         && isValidId(notificationId)
         && isValidNotification(incoming())
+        && incoming().type == existing().type
         && incoming().createdAt == existing().createdAt
         && incoming().authorEmail == existing().authorEmail
         && incoming().updatedAt == request.time
         && (
-          isOperationalAdmin() ||
+          (isManagerOrAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'reviewNote', 'reviewedBy', 'readBy', 'updatedAt'])) ||
+          (isOperationalAdmin()
+            && existing().type != 'suggestion'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'targetRole', 'readBy', 'updatedAt'])) ||
           (isWorkingStaff()
             && incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'updatedAt']))
         );

@@ -249,16 +249,31 @@
     },
     "NotificationItem": {
       "title": "NotificationItem",
-      "description": "Practice announcements, staff suggestions, and system notifications.",
+      "description": "Practice notifications covering New Client Added, Client Status Changed, Job Assigned, Job Reassigned, Announcements, and Staff Suggestions for management review.",
       "type": "object",
       "properties": {
-        "type": { "type": "string", "enum": ["announcement", "suggestion", "system"] },
-        "title": { "type": "string", "maxLength": 160 },
-        "message": { "type": "string", "maxLength": 2000 },
-        "authorEmail": { "type": "string", "maxLength": 160 },
-        "authorName": { "type": "string", "maxLength": 120 },
-        "authorRole": { "type": "string", "maxLength": 40 },
-        "targetRole": { "type": "string", "enum": ["ALL", "Admin", "Manager-HOD"] },
+        "type": {
+          "type": "string",
+          "enum": ["new_client", "client_status_changed", "job_assigned", "job_reassigned", "announcement", "suggestion", "system"]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "authorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorRole": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "targetRole": { "type": "string", "enum": ["ALL", "Admin", "Manager-HOD", "TARGETED"] },
+        "targetStaffKeys": { "type": "array", "description": "Optional bounded list of target staff email keys (max 50)" },
+        "targetStaffNames": { "type": "array", "description": "Optional bounded list of target PIC/staff display names (max 50)" },
+        "relatedModule": { "type": "string", "maxLength": 40, "description": "Target TPMS route for quick navigation" },
+        "relatedRecordId": { "type": "string", "maxLength": 128, "description": "Related clientId or jobCode for quick navigation" },
+        "relatedClientName": { "type": "string", "maxLength": 200, "description": "Related client display name" },
+        "reviewStatus": {
+          "type": "string",
+          "enum": ["Pending Review", "Under Review", "Approved", "Implemented", "Declined"],
+          "description": "Management review status for staff suggestions"
+        },
+        "reviewNote": { "type": "string", "maxLength": 500, "description": "Optional management response note on a suggestion" },
+        "reviewedBy": { "type": "string", "maxLength": 120, "description": "Name of manager/admin who reviewed the suggestion" },
         "readBy": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

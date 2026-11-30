@@ -835,15 +835,49 @@ export interface CalendarEvent {
   updatedAt?: Timestamp;
 }
 
+export type NotificationType =
+  | 'new_client'
+  | 'client_status_changed'
+  | 'job_assigned'
+  | 'job_reassigned'
+  | 'announcement'
+  | 'suggestion'
+  | 'system';
+
+export type NotificationTargetRole = 'ALL' | 'Admin' | 'Manager-HOD' | 'TARGETED';
+
+export type SuggestionReviewStatus =
+  | 'Pending Review'
+  | 'Under Review'
+  | 'Approved'
+  | 'Implemented'
+  | 'Declined';
+
+export const SUGGESTION_REVIEW_STATUSES: SuggestionReviewStatus[] = [
+  'Pending Review',
+  'Under Review',
+  'Approved',
+  'Implemented',
+  'Declined',
+];
+
 export interface NotificationItem {
   id: string;
-  type: 'announcement' | 'suggestion' | 'system';
+  type: NotificationType;
   title: string;
   message: string;
   authorEmail: string;
   authorName: string;
   authorRole: string;
-  targetRole: 'ALL' | 'Admin' | 'Manager-HOD';
+  targetRole: NotificationTargetRole;
+  targetStaffKeys?: string[];
+  targetStaffNames?: string[];
+  relatedModule?: NavRoute;
+  relatedRecordId?: string;
+  relatedClientName?: string;
+  reviewStatus?: SuggestionReviewStatus;
+  reviewNote?: string;
+  reviewedBy?: string;
   readBy: string[];
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
