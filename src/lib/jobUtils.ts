@@ -447,13 +447,24 @@ export const FYE_MONTH_LABELS: Record<string, string> = {
 };
 
 /**
- * Extracts a normalized 1..12 month number from flexible FYE strings:
- * "4", "04", "04 - Apr", "04 — Apr", "30/04", "30/04/2025", "2025-04-30", "FYE 4", "M04", "Apr".
+ * Extracts a normalized 1..12 month number from flexible FYE inputs:
+ * 4, "4", "4.0", "04", "04 - Apr", "04 — Apr", "30/04", "30/04/2025", "2025-04-30", "FYE 4", "M04", "Apr".
  */
-export function extractNormalizedFyeMonth(fye?: string | null): number | null {
+export function extractNormalizedFyeMonth(fye?: string | number | null): number | null {
   if (fye === null || fye === undefined) return null;
+  if (typeof fye === 'number') {
+    if (!Number.isFinite(fye)) return null;
+    const rounded = Math.trunc(fye);
+    return rounded === fye && rounded >= 1 && rounded <= 12 ? rounded : null;
+  }
   const trimmed = String(fye).trim();
   if (!trimmed) return null;
+
+  // Handle numeric strings with optional decimal zero (e.g. "4", "04", "4.0")
+  const numericMatch = /^0?([1-9]|1[0-2])(?:\.0+)?$/.exec(trimmed);
+  if (numericMatch) {
+    return Number(numericMatch[1]);
+  }
 
   const base = extractFyeMonth(trimmed);
   if (base !== null) return base;
@@ -467,12 +478,25 @@ export function extractNormalizedFyeMonth(fye?: string | null): number | null {
 }
 
 /**
- * Normalizes a two-digit FYE month string ("01".."12") when possible.
+ * Shared FYE normalizer: converts any stored month ("4", "04", "04 - Apr", "30/04", 6)
+ * into a standardized two-digit month string ("01"–"12"), returning "" if empty or unparseable.
  */
-export function normalizeFyeMonthString(fye?: string | null): string {
-  const m = extractNormalizedFyeMonth(fye);
-  if (m === null) return (fye ?? '').trim();
+export function formatFyeTwoDigit(raw?: string | number | null): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string' && !raw.trim()) return '';
+  const m = extractNormalizedFyeMonth(raw);
+  if (m === null) return '';
   return String(m).padStart(2, '0');
+}
+
+/**
+ * Normalizes a two-digit FYE month string ("01".."12") when possible,
+ * falling back to the trimmed raw string for non-empty unparseable legacy strings.
+ */
+export function normalizeFyeMonthString(fye?: string | number | null): string {
+  const twoDigit = formatFyeTwoDigit(fye);
+  if (twoDigit) return twoDigit;
+  return fye === null || fye === undefined ? '' : String(fye).trim();
 }
 
 const DEFAULT_DOCS_CORPORATE = [

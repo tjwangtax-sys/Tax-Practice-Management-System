@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { triggerBlobDownload } from '../../lib/exportUtils';
-import { extractNormalizedFyeMonth, normalizeClientIdKey } from '../../lib/jobUtils';
+import { formatFyeTwoDigit, normalizeClientIdKey } from '../../lib/jobUtils';
 import { normalizeSettingGroup } from '../../lib/settingsDropdown';
 import { showToast } from '../../lib/toast';
 import { normalizeCp204RevisionStatus, normalizeCp204Status } from '../CP204/cp204Utils';
@@ -646,15 +646,21 @@ function matchEnum<T extends string>(
 }
 
 function normalizeFyeMonth(val: unknown): string {
-  const s = String(val ?? '').trim();
-  if (!s) return '';
-  const extracted = extractNormalizedFyeMonth(s);
-  if (extracted !== null) {
-    return String(extracted).padStart(2, '0');
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') {
+    const direct = formatFyeTwoDigit(val);
+    if (direct) return direct;
+    // Handle Excel serial dates (e.g. 45777 -> 2025-04-30 -> "04")
+    const dt = normalizeImportDate(val);
+    return dt ? formatFyeTwoDigit(dt) : '';
   }
+  const s = String(val).trim();
+  if (!s) return '';
+  const formatted = formatFyeTwoDigit(s);
+  if (formatted) return formatted;
   const dt = normalizeImportDate(s);
-  if (dt) return dt.slice(5, 7);
-  return s.slice(0, 10);
+  if (dt) return formatFyeTwoDigit(dt);
+  return '';
 }
 
 // ---------------------------------------------------------------------------

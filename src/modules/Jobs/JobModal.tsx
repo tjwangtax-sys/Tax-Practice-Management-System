@@ -37,6 +37,7 @@ import {
   findMatchedClient,
   formatDateDDMMYYYY,
   formatDisplayDate,
+  formatFyeTwoDigit,
   formatOverdueLabel,
   getDeadlineStageBadge,
   getOverdueDays,
@@ -46,7 +47,6 @@ import {
   isIsoDateString,
   normalizeClientIdKey,
   normalizeComplianceChecklist,
-  normalizeFyeMonthString,
   resolveJobDisplayFye,
 } from '../../lib/jobUtils';
 import { computeCp204CurrentEstimatedTax } from '../CP204/cp204Utils';
@@ -341,7 +341,7 @@ export const JobModal: React.FC<JobModalProps> = ({
           clientId: job.clientId ?? '',
           clientName: job.clientName ?? '',
           groupId: job.groupId ?? '',
-          fye: normalizeFyeMonthString(displayFye) || displayFye,
+          fye: formatFyeTwoDigit(displayFye) || displayFye,
           ya: job.ya ?? '',
           taxPic: job.taxPic ?? '',
           previousPic: job.previousPic ?? '',
@@ -450,7 +450,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         },
         clientLookup
       );
-      const normalized = normalizeFyeMonthString(resolvedFye) || resolvedFye;
+      const normalized = formatFyeTwoDigit(resolvedFye) || resolvedFye;
       if (!normalized) return prev;
       return applyMalaysianJobRules({ ...prev, fye: normalized });
     });
@@ -702,7 +702,7 @@ export const JobModal: React.FC<JobModalProps> = ({
       if (extractFyeMonth(nextFye) === null) {
         const matchedClient = findMatchedClient(prev, clientLookup);
         if (matchedClient?.fye) {
-          nextFye = normalizeFyeMonthString(matchedClient.fye) || matchedClient.fye.trim();
+          nextFye = formatFyeTwoDigit(matchedClient.fye) || matchedClient.fye.trim();
         }
       }
       return applyMalaysianJobRules(
@@ -718,7 +718,7 @@ export const JobModal: React.FC<JobModalProps> = ({
       return;
     }
     const normalizedClientFye = found.fye
-      ? normalizeFyeMonthString(found.fye) || found.fye.trim()
+      ? formatFyeTwoDigit(found.fye) || found.fye.trim()
       : form.fye;
     const fyeChanged = Boolean(normalizedClientFye && normalizedClientFye !== form.fye);
     let rosSuggestedDue = '';
@@ -766,7 +766,12 @@ export const JobModal: React.FC<JobModalProps> = ({
     setSaving(true);
     setError(null);
     try {
-      await saveJob(liveForm, job?.id, auditRemarks.trim() || undefined);
+      const normalizedFye = formatFyeTwoDigit(liveForm.fye);
+      await saveJob(
+        { ...liveForm, fye: normalizedFye || liveForm.fye },
+        job?.id,
+        auditRemarks.trim() || undefined
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save job.');
@@ -2069,7 +2074,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                         const matched = findMatchedClient({ clientId: nextClientId }, clientLookup);
                         if (matched) {
                           const nextFye = matched.fye
-                            ? normalizeFyeMonthString(matched.fye) || matched.fye.trim()
+                            ? formatFyeTwoDigit(matched.fye) || matched.fye.trim()
                             : liveForm.fye;
                           const fyeChanged = Boolean(nextFye && nextFye !== liveForm.fye);
                           patchForm(
@@ -2203,8 +2208,8 @@ export const JobModal: React.FC<JobModalProps> = ({
                     <label className={labelCls}>Company FYE</label>
                     <select
                       disabled={effectiveReadOnly}
-                      value={normalizeFyeMonthString(liveForm.fye)}
-                      onChange={(e) => patchForm({ fye: e.target.value }, true)}
+                      value={formatFyeTwoDigit(liveForm.fye)}
+                      onChange={(e) => patchForm({ fye: formatFyeTwoDigit(e.target.value) }, true)}
                       className={`${inputCls} font-mono`}
                     >
                       <option value="">— Select FYE —</option>
@@ -2259,7 +2264,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                   </div>
                   <span className="text-[11px] text-slate-500">
                     Computed from YA ({liveForm.ya || '—'}) &amp; FYE (
-                    {normalizeFyeMonthString(liveForm.fye) || '—'})
+                    {formatFyeTwoDigit(liveForm.fye) || '—'})
                   </span>
                 </div>
 

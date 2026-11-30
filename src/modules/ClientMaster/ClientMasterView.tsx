@@ -22,6 +22,7 @@ import { exportToCsv, exportToExcel, printRegisterHtml } from '../../lib/exportU
 import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
+  formatFyeTwoDigit,
   matchesClientStatusFilterValue,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -319,7 +320,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       clientName: (c: ClientRecord) => c.clientName,
       category: (c: ClientRecord) => c.category,
       groupId: (c: ClientRecord) => c.groupId,
-      fye: (c: ClientRecord) => c.fye,
+      fye: (c: ClientRecord) => formatFyeTwoDigit(c.fye),
       firstYA: (c: ClientRecord) => c.firstYA || c.firstYa || '',
       taxPic: (c: ClientRecord) => c.taxPic,
       accountPic: (c: ClientRecord) => (c.accountPic || c.account || '').trim(),
@@ -377,7 +378,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       clientName: c.clientName,
       category: c.category,
       groupId: c.groupId,
-      fye: c.fye,
+      fye: formatFyeTwoDigit(c.fye),
       firstYA: c.firstYA || c.firstYa || '',
       taxPic: c.taxPic,
       accountPic: (c.accountPic || c.account || '').trim(),
@@ -806,7 +807,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                           case 'fye':
                             return wrapTd(
                               'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
-                              c.fye || '—'
+                              formatFyeTwoDigit(c.fye) || '—'
                             );
                           case 'firstYA':
                             return wrapTd(

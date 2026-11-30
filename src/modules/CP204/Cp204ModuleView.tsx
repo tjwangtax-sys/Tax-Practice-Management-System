@@ -34,6 +34,7 @@ import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
   findClientRecordForRow,
+  formatFyeTwoDigit,
   getYaSequencePillClasses,
   isExcludedComplianceClientStatus,
   matchesClientStatusFilterValue,
@@ -227,8 +228,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
   const resolveDisplayFye = (rec: Cp204Record) => {
     const client = resolveMatchedClient(rec);
     const raw = (rec.fye || client?.fye || '').trim();
-    const num = extractFyeMonth(raw);
-    return num !== null ? String(num) : raw;
+    return formatFyeTwoDigit(raw) || raw;
   };
 
   const resolveDisplayPic = (rec: Cp204Record) => {
@@ -389,8 +389,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
         const client =
           clientByIdMap.get(normalizeClientIdKey(rec.clientId)) ||
           clientByIdMap.get(rec.clientId);
-        const m = extractFyeMonth(rec.fye || client?.fye);
-        return m !== null ? String(m) : '';
+        return formatFyeTwoDigit(rec.fye || client?.fye);
       },
       ya: (rec: Cp204Record) => rec.ya,
       pic: (rec: Cp204Record) => {
@@ -431,10 +430,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
   const missingValueGetters = useMemo(
     () => ({
       client: (c: (typeof clients)[number]) => `${c.clientName} (${c.clientId})`,
-      fye: (c: (typeof clients)[number]) => {
-        const m = extractFyeMonth(c.fye);
-        return m !== null ? String(m) : '';
-      },
+      fye: (c: (typeof clients)[number]) => formatFyeTwoDigit(c.fye),
       ya: () => targetMissingYa,
       pic: (c: (typeof clients)[number]) => c.taxPic || '',
       status: () => 'CP204 record missing',
@@ -523,7 +519,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
         { key: 'specialRemarks', label: 'Special Remarks' },
       ];
       const rows = displayedMissing.map((c) => {
-        const fyeNum = c.fye ? String(Number(c.fye)) : '';
+        const fyeNum = formatFyeTwoDigit(c.fye);
         const yaSeq = resolveRowYaSequence(c.clientId, targetMissingYa, c);
         const fyeExport = fyeNum ? (yaSeq ? `${fyeNum} (${yaSeq})` : fyeNum) : yaSeq || '—';
         return {
@@ -970,7 +966,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                             return (
                               <div className="flex flex-col items-center gap-0.5">
                                 <span className="font-mono text-slate-700 leading-tight">
-                                  {client.fye ? Number(client.fye) : '—'}
+                                  {formatFyeTwoDigit(client.fye) || '—'}
                                 </span>
                                 {missingYaSeq && (
                                   <span

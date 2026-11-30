@@ -43,6 +43,7 @@ import {
   findClientRecordForRow,
   findMatchedClient,
   formatDateDDMMYYYY,
+  formatFyeTwoDigit,
   formatOverdueLabel,
   getAuditTypePillClasses,
   getCurrentWeekRangeIso,
@@ -1162,9 +1163,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       yaSequence: (j: TaxJob) => resolveYaSequence(j),
       fye: (j: TaxJob) => {
         const displayFye = resolveJobDisplayFye(j, clientLookup);
-        if (!displayFye) return '-';
-        const m = extractFyeMonth(displayFye);
-        return isCorporateView && m !== null ? String(m) : displayFye;
+        return formatFyeTwoDigit(displayFye) || (displayFye ? displayFye : '-');
       },
       taxPic: (j: TaxJob) => j.taxPic ?? '',
       accountPic: (j: TaxJob) => resolveAccountPic(j),
@@ -1462,11 +1461,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         groupId: resolveGroupId(j),
         ya: yaCell,
         yaSequence: resolvedSeq || '—',
-        fye: displayFye
-          ? isCorporateView && fyeMonth !== null
-            ? String(fyeMonth)
-            : displayFye
-          : '-',
+        fye: formatFyeTwoDigit(displayFye) || displayFye || '-',
         taxPic: j.taxPic ?? '',
         accountPic: resolveAccountPic(j) || '—',
         reviewer: j.reviewer ?? '',
@@ -2189,11 +2184,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         if (key === 'fye') {
                           return wrapTd(
                             'px-3 py-2 text-xs font-mono tabular-nums text-slate-700 whitespace-nowrap',
-                            displayFye
-                              ? isCorporateView && fyeMonthNum !== null
-                                ? String(fyeMonthNum)
-                                : displayFye
-                              : '-'
+                            formatFyeTwoDigit(displayFye) || displayFye || '-'
                           );
                         }
 

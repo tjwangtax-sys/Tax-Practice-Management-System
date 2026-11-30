@@ -36,12 +36,12 @@ import { useStaffOptions } from '../../hooks/useStaffOptions';
 import {
   FYE_MONTH_LABELS,
   formatDateDDMMYYYY,
+  formatFyeTwoDigit,
   formatOverdueLabel,
   getStagePillClasses,
   getSubmissionStatusPillClasses,
   getYaSequencePillClasses,
   isIsoDateString,
-  normalizeFyeMonthString,
 } from '../../lib/jobUtils';
 import {
   buildConsolidatedYaSchedule,
@@ -206,7 +206,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         clientName: client.clientName ?? '',
         companyNo: client.companyNo ?? '',
         tin: client.tin ?? '',
-        fye: normalizeFyeMonthString(client.fye) || '',
+        fye: formatFyeTwoDigit(client.fye),
         taxPic: client.taxPic ?? '',
         category: normalizeClientCategory(client.category),
         clientStatus: client.clientStatus ?? 'Active',
@@ -385,7 +385,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     try {
       const syncedFirstYa = form.firstYA ?? form.firstYa ?? '';
       const syncedActivity1 = form.principalActivity1 ?? form.principalActivity ?? '';
-      const normalizedFye = normalizeFyeMonthString(form.fye);
+      const normalizedFye = formatFyeTwoDigit(form.fye);
       await saveClient(
         {
           ...form,
@@ -1163,8 +1163,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         <label className={labelCls}>FYE [01–12]</label>
                         <select
                           disabled={isReadOnly}
-                          value={normalizeFyeMonthString(form.fye)}
-                          onChange={(e) => setField('fye', normalizeFyeMonthString(e.target.value))}
+                          value={formatFyeTwoDigit(form.fye)}
+                          onChange={(e) => setField('fye', formatFyeTwoDigit(e.target.value))}
                           className={`${inputCls} font-mono`}
                         >
                           <option value="">Select FYE Month</option>
