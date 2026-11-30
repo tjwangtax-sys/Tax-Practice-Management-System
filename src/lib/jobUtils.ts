@@ -1,4 +1,4 @@
-import { ClientRecord, JobModule, JobType, TaxJob } from '../types/tpms';
+import { ClientRecord, DocumentProvidedItem, JobModule, JobType, TaxJob } from '../types/tpms';
 import {
   addCalendarDays,
   addMonthsToFyeEnd,
@@ -423,13 +423,118 @@ export function extractAuditTypeFromRemarks(remarks?: string | null): {
   };
 }
 
+export const FYE_MONTH_LABELS: Record<string, string> = {
+  '01': '01 - Jan',
+  '02': '02 - Feb',
+  '03': '03 - Mar',
+  '04': '04 - Apr',
+  '05': '05 - May',
+  '06': '06 - Jun',
+  '07': '07 - Jul',
+  '08': '08 - Aug',
+  '09': '09 - Sep',
+  '10': '10 - Oct',
+  '11': '11 - Nov',
+  '12': '12 - Dec',
+};
+
+/**
+ * Extracts a normalized 1..12 month number from flexible FYE strings:
+ * "4", "04", "04 - Apr", "04 — Apr", "30/04", "30/04/2025", "2025-04-30", "FYE 4", "M04", "Apr".
+ */
+export function extractNormalizedFyeMonth(fye?: string | null): number | null {
+  if (fye === null || fye === undefined) return null;
+  const trimmed = String(fye).trim();
+  if (!trimmed) return null;
+
+  const base = extractFyeMonth(trimmed);
+  if (base !== null) return base;
+
+  const prefixMatch = /^(?:fye\s*|m)?0?([1-9]|1[0-2])(?:\s*[-–—/]|$)/i.exec(trimmed);
+  if (prefixMatch) {
+    const m = Number(prefixMatch[1]);
+    if (m >= 1 && m <= 12) return m;
+  }
+  return null;
+}
+
 /**
  * Normalizes a two-digit FYE month string ("01".."12") when possible.
  */
 export function normalizeFyeMonthString(fye?: string | null): string {
-  const m = extractFyeMonth(fye);
+  const m = extractNormalizedFyeMonth(fye);
   if (m === null) return (fye ?? '').trim();
   return String(m).padStart(2, '0');
+}
+
+const DEFAULT_DOCS_CORPORATE = [
+  'Trial Balance & General Ledger',
+  'Draft / Audited Financial Statements',
+  'Bank Statements & Reconciliations',
+  'Fixed Asset Additions & Disposals',
+  'CP204 / CP204A Payment Receipts',
+  'Rental / Interest / Dividend Schedules',
+];
+
+const DEFAULT_DOCS_INDIVIDUAL = [
+  'EA Form / EC Form',
+  'Business Income & Expenses (if Form B)',
+  'Dividend / Rental / Interest Statements',
+  'Tax Relief Receipts (Medical, Lifestyle, Insurance, SSPN)',
+  'Zakat / Donation Receipts',
+];
+
+const DEFAULT_DOCS_TP_TF = [
+  'Signed Accounts / Financial Summary',
+  'Trustee / Committee Resolution',
+  'Rental / Dividend / Interest Statements',
+  'Donation / Exemption Supporting Schedules',
+  'Prior Year Tax Return & Payment Receipts',
+];
+
+const DEFAULT_DOCS_FORM_E = [
+  'Annual Payroll Summary',
+  'Employee EA Forms Listing',
+  'PCB / CP39 Monthly Receipts',
+  'New Joiner & Leaver Listing',
+];
+
+const DEFAULT_DOCS_ADHOC_ROS = [
+  'Signed Financial Statements',
+  'Minutes of AGM & Attendance List',
+  'Updated Committee / Office Bearers List',
+  'Prior Year ROS Certificate / e-ROS Acknowledgement',
+];
+
+export function getDefaultDocumentLabels(module: JobModule, jobType?: JobType): string[] {
+  if (jobType === 'Form TP' || jobType === 'Form TF') {
+    return DEFAULT_DOCS_TP_TF;
+  }
+  if (module === 'Individual') {
+    return DEFAULT_DOCS_INDIVIDUAL;
+  }
+  if (module === 'Form E' || jobType === 'Form E') {
+    return DEFAULT_DOCS_FORM_E;
+  }
+  if (module === 'Ad Hoc' || jobType === 'ROS') {
+    return DEFAULT_DOCS_ADHOC_ROS;
+  }
+  return DEFAULT_DOCS_CORPORATE;
+}
+
+export function createDefaultDocumentsProvided(
+  module: JobModule,
+  jobType?: JobType
+): DocumentProvidedItem[] {
+  const labels = getDefaultDocumentLabels(module, jobType);
+  return labels.map((label, idx) => ({
+    id: `doc_def_${idx + 1}_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24)}`,
+    item: label,
+    status: 'Pending',
+    receivedDate: '',
+    notes: '',
+    isCustom: false,
+  }));
 }
 
 export interface RecomputeJobResult {

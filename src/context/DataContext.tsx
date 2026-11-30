@@ -1894,11 +1894,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
           await batch.commit();
         }
-        void writeAuditLog({
+        const batchJobType = toCreate[0]?.jobType ? `${toCreate[0].jobType} ` : '';
+        await writeAuditLog({
           module: 'Jobs',
           action: 'Batch Created',
           recordId: `BATCH_JOBS_${createdCount}`,
-          details: `Batch created ${createdCount} compliance job(s)${
+          details: `Batch created ${createdCount} ${batchJobType}job(s)${
             skippedCount > 0 ? ` (${skippedCount} duplicate skipped)` : ''
           }${toCreate[0]?.ya ? ` · YA ${toCreate[0].ya}` : ''}${
             toCreate[0]?.module ? ` · ${toCreate[0].module}` : ''

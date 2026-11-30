@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { triggerBlobDownload } from '../../lib/exportUtils';
-import { normalizeClientIdKey } from '../../lib/jobUtils';
+import { extractNormalizedFyeMonth, normalizeClientIdKey } from '../../lib/jobUtils';
 import { normalizeSettingGroup } from '../../lib/settingsDropdown';
 import { showToast } from '../../lib/toast';
 import { normalizeCp204RevisionStatus, normalizeCp204Status } from '../CP204/cp204Utils';
@@ -647,28 +647,12 @@ function matchEnum<T extends string>(
 function normalizeFyeMonth(val: unknown): string {
   const s = String(val ?? '').trim();
   if (!s) return '';
-  if (/^(1[0-2]|[1-9])$/.test(s)) return String(Number(s));
-  if (/^0[1-9]$/.test(s)) return String(Number(s));
-  const months: Record<string, string> = {
-    jan: '1', january: '1',
-    feb: '2', february: '2',
-    mar: '3', march: '3',
-    apr: '4', april: '4',
-    may: '5',
-    jun: '6', june: '6',
-    jul: '7', july: '7',
-    aug: '8', august: '8',
-    sep: '9', sept: '9', september: '9',
-    oct: '10', october: '10',
-    nov: '11', november: '11',
-    dec: '12', december: '12',
-  };
-  const lower = s.toLowerCase();
-  for (const [k, num] of Object.entries(months)) {
-    if (lower.includes(k)) return num;
+  const extracted = extractNormalizedFyeMonth(s);
+  if (extracted !== null) {
+    return String(extracted).padStart(2, '0');
   }
   const dt = normalizeImportDate(s);
-  if (dt) return String(Number(dt.slice(5, 7)));
+  if (dt) return dt.slice(5, 7);
   return s.slice(0, 10);
 }
 

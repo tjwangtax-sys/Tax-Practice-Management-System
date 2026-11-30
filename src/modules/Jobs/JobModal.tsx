@@ -26,10 +26,12 @@ import {
 } from '../../types/tpms';
 import {
   AUDIT_TYPE_OPTIONS,
+  FYE_MONTH_LABELS,
   analyzeJobDeadlines,
   applyMalaysianJobRules,
   buildClientLookupMap,
   createDefaultComplianceChecklist,
+  createDefaultDocumentsProvided,
   extractFyeMonth,
   extractYaYear,
   findMatchedClient,
@@ -72,21 +74,6 @@ interface JobModalProps {
   initialTab?: JobModalTab;
   onClose: () => void;
 }
-
-const FYE_MONTH_LABELS: Record<string, string> = {
-  '01': '01 — Jan',
-  '02': '02 — Feb',
-  '03': '03 — Mar',
-  '04': '04 — Apr',
-  '05': '05 — May',
-  '06': '06 — Jun',
-  '07': '07 — Jul',
-  '08': '08 — Aug',
-  '09': '09 — Sep',
-  '10': '10 — Oct',
-  '11': '11 — Nov',
-  '12': '12 — Dec',
-};
 
 const YA_SEQUENCE_SUGGESTIONS = ['1st', '2nd', '3rd', '4th', '5th', 'Ongoing'];
 
@@ -150,76 +137,6 @@ function formatJobTypeOptionLabel(jt: JobType): string {
     default:
       return jt;
   }
-}
-
-const DEFAULT_DOCS_CORPORATE = [
-  'Trial Balance & General Ledger',
-  'Draft / Audited Financial Statements',
-  'Bank Statements & Reconciliations',
-  'Fixed Asset Additions & Disposals',
-  'CP204 / CP204A Payment Receipts',
-  'Rental / Interest / Dividend Schedules',
-];
-
-const DEFAULT_DOCS_INDIVIDUAL = [
-  'EA Form / EC Form',
-  'Business Income & Expenses (if Form B)',
-  'Dividend / Rental / Interest Statements',
-  'Tax Relief Receipts (Medical, Lifestyle, Insurance, SSPN)',
-  'Zakat / Donation Receipts',
-];
-
-const DEFAULT_DOCS_TP_TF = [
-  'Signed Accounts / Financial Summary',
-  'Trustee / Committee Resolution',
-  'Rental / Dividend / Interest Statements',
-  'Donation / Exemption Supporting Schedules',
-  'Prior Year Tax Return & Payment Receipts',
-];
-
-const DEFAULT_DOCS_FORM_E = [
-  'Annual Payroll Summary',
-  'Employee EA Forms Listing',
-  'PCB / CP39 Monthly Receipts',
-  'New Joiner & Leaver Listing',
-];
-
-const DEFAULT_DOCS_ADHOC_ROS = [
-  'Signed Financial Statements',
-  'Minutes of AGM & Attendance List',
-  'Updated Committee / Office Bearers List',
-  'Prior Year ROS Certificate / e-ROS Acknowledgement',
-];
-
-function getDefaultDocumentLabels(module: JobModule, jobType?: JobType): string[] {
-  if (jobType === 'Form TP' || jobType === 'Form TF') {
-    return DEFAULT_DOCS_TP_TF;
-  }
-  if (module === 'Individual') {
-    return DEFAULT_DOCS_INDIVIDUAL;
-  }
-  if (module === 'Form E' || jobType === 'Form E') {
-    return DEFAULT_DOCS_FORM_E;
-  }
-  if (module === 'Ad Hoc' || jobType === 'ROS') {
-    return DEFAULT_DOCS_ADHOC_ROS;
-  }
-  return DEFAULT_DOCS_CORPORATE;
-}
-
-function createDefaultDocumentsProvided(
-  module: JobModule,
-  jobType?: JobType
-): DocumentProvidedItem[] {
-  const labels = getDefaultDocumentLabels(module, jobType);
-  return labels.map((label, idx) => ({
-    id: `doc_def_${idx + 1}_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24)}`,
-    item: label,
-    status: 'Pending',
-    receivedDate: '',
-    notes: '',
-    isCustom: false,
-  }));
 }
 
 function isUntouchedDefaultDocs(docs: DocumentProvidedItem[] | undefined): boolean {
