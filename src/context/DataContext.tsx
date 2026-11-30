@@ -13,15 +13,22 @@ import {
 import { db, emailToStaffKey, handleFirestoreError, OperationType } from '../lib/firebase';
 import { DEFAULT_MALAYSIAN_TAX_SETTINGS } from '../lib/defaultSettings';
 import { normalizeSettingGroup } from '../lib/settingsDropdown';
-import { applyMalaysianJobRules } from '../lib/deadlineUtils';
-import { isJobOpenForWork, normalizeClientIdKey } from '../lib/jobUtils';
+import { applyMalaysianJobRules, createDefaultComplianceChecklist } from '../lib/deadlineUtils';
+import {
+  createDefaultDocumentsProvided,
+  formatFyeTwoDigit,
+  isJobOpenForWork,
+  normalizeClientIdKey,
+} from '../lib/jobUtils';
 import {
   isNotificationUnreadForUser,
   jobModuleToNavRoute,
   resolveStaffTargets,
 } from '../lib/notificationUtils';
 import {
+  computeCp204BasisDates,
   computeCp204CurrentEstimatedTax,
+  computeRevisionDeadline,
   generateNextSequentialId,
   normalizeCp204Instalments,
   normalizeCp204Revisions,
@@ -35,6 +42,9 @@ import {
   ClientRecord,
   CorrespondenceRecord,
   Cp204Record,
+  Cp204Revision,
+  Cp204RevisionMonth,
+  Cp204Status,
   JobHistoryEntry,
   NavRoute,
   normalizeClientCategory,
@@ -65,6 +75,25 @@ export type Cp204SavePayload = Omit<
   Cp204Record,
   'id' | 'cp204Id' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
 > & { cp204Id?: string };
+
+export interface BatchCp204SyncItem {
+  clientDocId: string;
+  clientId: string;
+  clientName: string;
+  groupId?: string;
+  fye?: string;
+  ya: string;
+  cp204JobType: 'CP204' | 'CP204A' | 'CP204B';
+  revisionMonth?: Cp204RevisionMonth;
+  pic?: string;
+  reviewer?: string;
+  status?: Cp204Status;
+  priority?: string;
+  originalEstimatedTax?: number;
+  internalDeadline?: string;
+  remarks?: string;
+  feeAmount?: number;
+}
 
 export type TaxPaymentSavePayload = Omit<
   TaxPaymentRecord,
@@ -167,6 +196,12 @@ interface DataContextValue {
   batchCreateCp204: (
     items: Cp204SavePayload[]
   ) => Promise<{ createdCount: number; skippedCount: number }>;
+  batchCreateOrUpdateCp204WithJobs: (items: BatchCp204SyncItem[]) => Promise<{
+    cp204Created: number;
+    cp204Updated: number;
+    jobsCreated: number;
+    skippedCount: number;
+  }>;
   deleteCp204: (id: string) => Promise<void>;
   // Tax Payment Monitor CRUD
   saveTaxPayment: (record: TaxPaymentSavePayload, existingId?: string) => Promise<string>;
@@ -441,6 +476,7 @@ function buildSanitizedJobDocument(
     cp204Revised9th: safeNum(computed.cp204Revised9th),
     cp204Revised11th: safeNum(computed.cp204Revised11th),
     cp204InstallmentStart: clampStr(computed.cp204InstallmentStart, 20),
+    linkedCp204Id: clampStr(computed.linkedCp204Id, 60),
     paymentType: clampStr(computed.paymentType, 60),
     installmentNo: clampStr(computed.installmentNo, 20),
     amountDue: safeNum(computed.amountDue),
@@ -860,6 +896,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               originalSubmissionDate: raw.originalSubmissionDate ?? '',
               currentEstimatedTax,
               statutoryCp204DueDate: raw.statutoryCp204DueDate ?? '',
+              revision6thDueDate: raw.revision6thDueDate ?? '',
+              revision9thDueDate: raw.revision9thDueDate ?? '',
+              revision11thDueDate: raw.revision11thDueDate ?? '',
+              linkedJobId: raw.linkedJobId ?? '',
               pic: raw.pic ?? '',
               reviewer: raw.reviewer ?? '',
               status: raw.status ?? 'In Progress',
@@ -2753,18 +2793,33 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = existingId || sanitizeDocId(cp204Id);
       const ref = doc(db, 'cp204', docId);
 
+      const basisStart = clampStr(record.basisPeriodStart, 20);
+      const rev6Due =
+        clampStr(record.revision6thDueDate, 20) ||
+        (basisStart ? computeRevisionDeadline(basisStart, '6') : '');
+      const rev9Due =
+        clampStr(record.revision9thDueDate, 20) ||
+        (basisStart ? computeRevisionDeadline(basisStart, '9') : '');
+      const rev11Due =
+        clampStr(record.revision11thDueDate, 20) ||
+        (basisStart ? computeRevisionDeadline(basisStart, '11') : '');
+
       const basePayload = {
         cp204Id,
         clientId: normClientId,
         clientName: clampStr(record.clientName, 200),
         ya: normYa,
         fye: clampStr(record.fye, 10),
-        basisPeriodStart: clampStr(record.basisPeriodStart, 20),
+        basisPeriodStart: basisStart,
         basisPeriodEnd: clampStr(record.basisPeriodEnd, 20),
         originalEstimatedTax,
         originalSubmissionDate: clampStr(record.originalSubmissionDate, 20),
         currentEstimatedTax,
         statutoryCp204DueDate: clampStr(record.statutoryCp204DueDate, 20),
+        revision6thDueDate: rev6Due,
+        revision9thDueDate: rev9Due,
+        revision11thDueDate: rev11Due,
+        linkedJobId: clampStr(record.linkedJobId || existingRec?.linkedJobId, 60),
         pic: clampStr(record.pic, 120),
         reviewer: clampStr(record.reviewer, 120),
         status: record.status || 'In Progress',
@@ -2849,18 +2904,32 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const insts = normalizeCp204Instalments(entry.item.instalments);
             const origTax = safeNum(entry.item.originalEstimatedTax);
             const currTax = computeCp204CurrentEstimatedTax(origTax, revs);
+            const basisStart = clampStr(entry.item.basisPeriodStart, 20);
+            const rev6Due =
+              clampStr(entry.item.revision6thDueDate, 20) ||
+              (basisStart ? computeRevisionDeadline(basisStart, '6') : '');
+            const rev9Due =
+              clampStr(entry.item.revision9thDueDate, 20) ||
+              (basisStart ? computeRevisionDeadline(basisStart, '9') : '');
+            const rev11Due =
+              clampStr(entry.item.revision11thDueDate, 20) ||
+              (basisStart ? computeRevisionDeadline(basisStart, '11') : '');
             batch.set(doc(db, 'cp204', entry.docId), {
               cp204Id: entry.cp204Id,
               clientId: clampStr(entry.item.clientId, 40),
               clientName: clampStr(entry.item.clientName, 200),
               ya: clampStr(entry.item.ya, 16),
               fye: clampStr(entry.item.fye, 10),
-              basisPeriodStart: clampStr(entry.item.basisPeriodStart, 20),
+              basisPeriodStart: basisStart,
               basisPeriodEnd: clampStr(entry.item.basisPeriodEnd, 20),
               originalEstimatedTax: origTax,
               originalSubmissionDate: clampStr(entry.item.originalSubmissionDate, 20),
               currentEstimatedTax: currTax,
               statutoryCp204DueDate: clampStr(entry.item.statutoryCp204DueDate, 20),
+              revision6thDueDate: rev6Due,
+              revision9thDueDate: rev9Due,
+              revision11thDueDate: rev11Due,
+              linkedJobId: clampStr(entry.item.linkedJobId, 60),
               pic: clampStr(entry.item.pic, 120),
               reviewer: clampStr(entry.item.reviewer, 120),
               status: entry.item.status || 'In Progress',
@@ -2889,6 +2958,461 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     },
     [user, cp204Records, writeAuditLog]
+  );
+
+  const batchCreateOrUpdateCp204WithJobs = useCallback(
+    async (
+      items: BatchCp204SyncItem[]
+    ): Promise<{
+      cp204Created: number;
+      cp204Updated: number;
+      jobsCreated: number;
+      skippedCount: number;
+    }> => {
+      const actorEmail = clampStr(user?.email || '', 160);
+      const actorLabel = clampStr(
+        staffProfile ? `${staffProfile.staffName} (${actorEmail})` : actorEmail,
+        160
+      );
+
+      // Lookup existing CP204 master records by normalized clientId + ya
+      const cp204Map = new Map<string, Cp204Record>();
+      const existingCp204Ids = cp204Records.map((r) => r.cp204Id || r.id);
+      for (const r of cp204Records) {
+        const key = `${normalizeClientIdKey(r.clientId)}::${(r.ya || '').trim().toLowerCase()}`;
+        cp204Map.set(key, r);
+      }
+
+      // Lookup existing CP204 / CP204A (per month) / CP204B jobs to prevent duplicate job creation
+      const existingJobKeys = new Set<string>();
+      for (const j of jobs) {
+        const cidKey = normalizeClientIdKey(j.clientId);
+        const yaKey = (j.ya || '').trim().toLowerCase();
+        const jt = (j.jobType || j.formType || j.module || '').trim().toLowerCase();
+        if (jt === 'cp204a') {
+          const code = (j.jobCode || '').toUpperCase();
+          const desc = (j.serviceDescription || '').toLowerCase();
+          if (code.includes('CP204A6') || desc.includes('6th month')) {
+            existingJobKeys.add(`${cidKey}::${yaKey}::cp204a::6`);
+          } else if (code.includes('CP204A9') || desc.includes('9th month')) {
+            existingJobKeys.add(`${cidKey}::${yaKey}::cp204a::9`);
+          } else if (code.includes('CP204A11') || desc.includes('11th month')) {
+            existingJobKeys.add(`${cidKey}::${yaKey}::cp204a::11`);
+          } else {
+            existingJobKeys.add(`${cidKey}::${yaKey}::cp204a::any`);
+          }
+        } else {
+          existingJobKeys.add(`${cidKey}::${yaKey}::${jt}`);
+        }
+      }
+
+      type PlannedOp = {
+        cp204Action: 'create' | 'update' | 'none';
+        cp204DocId: string;
+        cp204Id: string;
+        cp204Data: Record<string, unknown>;
+        jobDocId: string;
+        jobPayload: JobSavePayload;
+      };
+
+      const planned: PlannedOp[] = [];
+      let skippedCount = 0;
+
+      for (let idx = 0; idx < items.length; idx++) {
+        const item = items[idx];
+        const normClientId = clampStr(item.clientId, 40);
+        const normYa = clampStr(item.ya, 16);
+        if (!normClientId || !normYa) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const cidKey = normalizeClientIdKey(normClientId);
+        const yaKey = normYa.toLowerCase();
+        const cp204Key = `${cidKey}::${yaKey}`;
+        const revMonth: Cp204RevisionMonth = item.revisionMonth || '6';
+        const jobDupKey =
+          item.cp204JobType === 'CP204A'
+            ? `${cidKey}::${yaKey}::cp204a::${revMonth}`
+            : `${cidKey}::${yaKey}::${item.cp204JobType.toLowerCase()}`;
+
+        const existingRec = cp204Map.get(cp204Key);
+        const hasJobAlready = existingJobKeys.has(jobDupKey);
+
+        // Skip if the corresponding job already exists for this client + YA (+ revision month)
+        if (hasJobAlready && (existingRec || item.cp204JobType !== 'CP204')) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const normFye = formatFyeTwoDigit(item.fye || existingRec?.fye || '');
+        const basisDates = computeCp204BasisDates(normYa, normFye);
+        const basisPeriodStart = existingRec?.basisPeriodStart || basisDates.basisPeriodStart;
+        const basisPeriodEnd = existingRec?.basisPeriodEnd || basisDates.basisPeriodEnd;
+        const statutoryCp204DueDate =
+          existingRec?.statutoryCp204DueDate || basisDates.statutoryCp204DueDate;
+        const revision6thDueDate =
+          existingRec?.revision6thDueDate ||
+          (basisPeriodStart ? computeRevisionDeadline(basisPeriodStart, '6') : '');
+        const revision9thDueDate =
+          existingRec?.revision9thDueDate ||
+          (basisPeriodStart ? computeRevisionDeadline(basisPeriodStart, '9') : '');
+        const revision11thDueDate =
+          existingRec?.revision11thDueDate ||
+          (basisPeriodStart ? computeRevisionDeadline(basisPeriodStart, '11') : '');
+
+        const jobCodePrefix =
+          item.cp204JobType === 'CP204A' ? `CP204A${revMonth}` : item.cp204JobType;
+        const jobCode = `${jobCodePrefix}-${normYa}-${normClientId}`;
+        const nonce = `${Date.now().toString(36)}_${idx.toString(36)}`;
+        const jobDocId = sanitizeDocId(`JOB_${jobCode}_${nonce}`);
+
+        const targetDeadline =
+          item.cp204JobType === 'CP204'
+            ? statutoryCp204DueDate || clampStr(item.internalDeadline, 20)
+            : item.cp204JobType === 'CP204A'
+            ? (revMonth === '6'
+                ? revision6thDueDate
+                : revMonth === '9'
+                ? revision9thDueDate
+                : revision11thDueDate) || clampStr(item.internalDeadline, 20)
+            : clampStr(item.internalDeadline, 20) || statutoryCp204DueDate;
+
+        const serviceDesc =
+          item.cp204JobType === 'CP204A'
+            ? `CP204A (${revMonth}th Month Revision)`
+            : item.cp204JobType === 'CP204B'
+            ? 'CP204B (Change of Accounting Period)'
+            : 'CP204 Initial Tax Estimate';
+
+        let cp204DocId = existingRec?.id || '';
+        let cp204Id = existingRec?.cp204Id || '';
+        let cp204Action: 'create' | 'update' | 'none' = 'none';
+        let cp204Data: Record<string, unknown> = {};
+
+        const origTax = safeNum(item.originalEstimatedTax);
+
+        if (!existingRec) {
+          cp204Id = generateNextSequentialId('CP204', existingCp204Ids);
+          existingCp204Ids.push(cp204Id);
+          cp204DocId = sanitizeDocId(cp204Id);
+          cp204Action = 'create';
+
+          const initialRevisions: Cp204Revision[] =
+            item.cp204JobType === 'CP204A'
+              ? normalizeCp204Revisions([
+                  {
+                    revisionId: `REV-${revMonth}-1`,
+                    revisionMonth: revMonth,
+                    previousEstimatedTax: origTax,
+                    proposedEstimatedTax: origTax,
+                    variance: 0,
+                    reason: clampStr(item.remarks, 500),
+                    reviewStatus: 'In Progress',
+                    pic: clampStr(item.pic, 120),
+                    reviewer: clampStr(item.reviewer, 120),
+                    submissionDeadline: targetDeadline,
+                    submissionDate: '',
+                    acknowledgementUrl: '',
+                    remarks: clampStr(item.remarks, 1000),
+                  },
+                ])
+              : [];
+
+          const currentEstimatedTax = computeCp204CurrentEstimatedTax(origTax, initialRevisions);
+
+          cp204Data = {
+            cp204Id,
+            clientId: normClientId,
+            clientName: clampStr(item.clientName, 200),
+            ya: normYa,
+            fye: normFye,
+            basisPeriodStart,
+            basisPeriodEnd,
+            originalEstimatedTax: origTax,
+            originalSubmissionDate: '',
+            currentEstimatedTax,
+            statutoryCp204DueDate,
+            revision6thDueDate,
+            revision9thDueDate,
+            revision11thDueDate,
+            linkedJobId: jobDocId,
+            pic: clampStr(item.pic, 120),
+            reviewer: clampStr(item.reviewer, 120),
+            status: item.status || 'In Progress',
+            acknowledgementUrl: '',
+            remarks: clampStr(item.remarks, 2000),
+            revisions: initialRevisions,
+            instalments: [],
+            createdBy: actorEmail,
+            updatedBy: actorEmail,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+
+          // Track in local map so duplicate items in the same batch see it
+          cp204Map.set(cp204Key, {
+            id: cp204DocId,
+            cp204Id,
+            clientId: normClientId,
+            clientName: clampStr(item.clientName, 200),
+            ya: normYa,
+            fye: normFye,
+            basisPeriodStart,
+            basisPeriodEnd,
+            originalEstimatedTax: origTax,
+            originalSubmissionDate: '',
+            currentEstimatedTax,
+            statutoryCp204DueDate,
+            revision6thDueDate,
+            revision9thDueDate,
+            revision11thDueDate,
+            linkedJobId: jobDocId,
+            pic: clampStr(item.pic, 120),
+            reviewer: clampStr(item.reviewer, 120),
+            status: item.status || 'In Progress',
+            acknowledgementUrl: '',
+            remarks: clampStr(item.remarks, 2000),
+            revisions: initialRevisions,
+            instalments: [],
+            createdBy: actorEmail,
+          });
+        } else {
+          cp204Action = 'update';
+          const existingRevs = normalizeCp204Revisions(existingRec.revisions);
+          let nextRevs = existingRevs;
+
+          if (
+            item.cp204JobType === 'CP204A' &&
+            !existingRevs.some((r) => r.revisionMonth === revMonth)
+          ) {
+            const baseEst = safeNum(existingRec.currentEstimatedTax || existingRec.originalEstimatedTax);
+            nextRevs = normalizeCp204Revisions([
+              ...existingRevs,
+              {
+                revisionId: `REV-${revMonth}-${existingRevs.length + 1}`,
+                revisionMonth: revMonth,
+                previousEstimatedTax: baseEst,
+                proposedEstimatedTax: baseEst,
+                variance: 0,
+                reason: clampStr(item.remarks, 500),
+                reviewStatus: 'In Progress',
+                pic: clampStr(item.pic || existingRec.pic, 120),
+                reviewer: clampStr(item.reviewer || existingRec.reviewer, 120),
+                submissionDeadline: targetDeadline,
+                submissionDate: '',
+                acknowledgementUrl: '',
+                remarks: clampStr(item.remarks, 1000),
+              },
+            ]);
+          }
+
+          const updatedCurrentEst = computeCp204CurrentEstimatedTax(
+            safeNum(existingRec.originalEstimatedTax),
+            nextRevs
+          );
+
+          cp204Data = {
+            fye: normFye || existingRec.fye || '',
+            basisPeriodStart,
+            basisPeriodEnd,
+            statutoryCp204DueDate,
+            revision6thDueDate,
+            revision9thDueDate,
+            revision11thDueDate,
+            linkedJobId: existingRec.linkedJobId || jobDocId,
+            currentEstimatedTax: updatedCurrentEst,
+            revisions: nextRevs,
+            ...(item.cp204JobType === 'CP204B' && item.remarks
+              ? {
+                  remarks: clampStr(
+                    [existingRec.remarks, `CP204B: ${item.remarks}`].filter(Boolean).join(' | '),
+                    2000
+                  ),
+                }
+              : {}),
+            updatedBy: actorEmail,
+            updatedAt: serverTimestamp(),
+          };
+        }
+
+        existingJobKeys.add(jobDupKey);
+
+        const jobPayload: JobSavePayload = {
+          jobCode,
+          module: 'CP204',
+          jobType: item.cp204JobType,
+          clientDocId: clampStr(item.clientDocId, 128),
+          clientId: normClientId,
+          clientName: clampStr(item.clientName, 200),
+          groupId: clampStr(item.groupId, 60),
+          fye: normFye,
+          ya: normYa,
+          taxPic: clampStr(item.pic || existingRec?.pic, 120),
+          reviewer: clampStr(item.reviewer || existingRec?.reviewer, 120),
+          status: 'Not Started',
+          priority: clampStr(item.priority || 'Normal', 30),
+          dueDate: targetDeadline,
+          completedDate: '',
+          internalDeadline: clampStr(item.internalDeadline, 20),
+          originalStatutoryDeadline: targetDeadline,
+          ssmEot1: '',
+          ssmEot2: '',
+          ssmEot3: '',
+          lhdnEot1: '',
+          lhdnEot2: '',
+          lhdnEot3: '',
+          finalApplicableDeadline: targetDeadline,
+          auditBookInDate: '',
+          auditReportReceivedDate: '',
+          formCStatus: '',
+          formCDueDate: '',
+          formCSubmissionDate: '',
+          formCSubmissionReference: '',
+          mitrsStatus: '',
+          mitrsDueDate: '',
+          mitrsSubmissionDate: '',
+          mitrsSubmissionReference: '',
+          dateDocumentsRequested: '',
+          dateDocumentsReceived: '',
+          draftDate: '',
+          reviewDate: '',
+          clientConfirmationDate: '',
+          yaStatus: '',
+          auditor: '',
+          accountsStatus: '',
+          accountBookInDate: '',
+          accountReturnDate: '',
+          accountReturnStatus: '',
+          submissionStatus: 'Pending',
+          submissionReference: '',
+          personNo: '',
+          yaSequence: '',
+          finalTaxPayable: 0,
+          finalTaxPayableDate: '',
+          trackTaxPayment: false,
+          formEStatus: '',
+          cp8dStatus: '',
+          formEaStatus: '',
+          complianceChecklist: createDefaultComplianceChecklist(),
+          documentFollowups: [],
+          documentsProvided: createDefaultDocumentsProvided('CP204', item.cp204JobType),
+          feeAmount: safeNum(item.feeAmount),
+          billedAmount: 0,
+          billingStatus: 'Unbilled WIP',
+          hoursSpent: 0,
+          remarks: clampStr(item.remarks, 2000),
+          serviceDescription: serviceDesc,
+          formType: item.cp204JobType,
+          submissionDate: '',
+          eFilingAckNo: '',
+          taxPayable: 0,
+          taxRefundable: 0,
+          cp204Estimate: safeNum(existingRec?.originalEstimatedTax ?? origTax),
+          cp204Revised6th: 0,
+          cp204Revised9th: 0,
+          cp204Revised11th: 0,
+          cp204InstallmentStart: '',
+          linkedCp204Id: cp204DocId,
+          paymentType: '',
+          installmentNo: '',
+          amountDue: 0,
+          amountPaid: 0,
+          paymentDate: '',
+          receiptNo: '',
+          correspondenceType: '',
+          letterRefNo: '',
+          letterDate: '',
+          responseDueDate: '',
+          responseSentDate: '',
+        };
+
+        planned.push({
+          cp204Action,
+          cp204DocId,
+          cp204Id,
+          cp204Data,
+          jobDocId,
+          jobPayload,
+        });
+      }
+
+      if (planned.length === 0) {
+        return { cp204Created: 0, cp204Updated: 0, jobsCreated: 0, skippedCount };
+      }
+
+      // Each planned item uses up to 3 writes (cp204 + job + history) -> chunk by 120 (360 <= 500)
+      const CHUNK_SIZE = 120;
+      let cp204Created = 0;
+      let cp204Updated = 0;
+      let jobsCreated = 0;
+
+      try {
+        for (let i = 0; i < planned.length; i += CHUNK_SIZE) {
+          const slice = planned.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+
+          for (let jIdx = 0; jIdx < slice.length; jIdx++) {
+            const op = slice[jIdx];
+
+            if (op.cp204Action === 'create') {
+              batch.set(doc(db, 'cp204', op.cp204DocId), op.cp204Data);
+              cp204Created += 1;
+            } else if (op.cp204Action === 'update') {
+              batch.update(doc(db, 'cp204', op.cp204DocId), op.cp204Data);
+              cp204Updated += 1;
+            }
+
+            const { payload, computedStatus, meta } = buildSanitizedJobDocument(
+              op.jobPayload,
+              actorEmail,
+              false
+            );
+            batch.set(doc(db, 'jobs', op.jobDocId), {
+              ...payload,
+              createdBy: actorEmail,
+              createdAt: serverTimestamp(),
+            });
+
+            const histId = sanitizeDocId(`HIST_${op.jobDocId}_${jIdx}`);
+            batch.set(doc(db, 'history', histId), {
+              timestamp: serverTimestamp(),
+              jobId: op.jobDocId,
+              action: 'BATCH_CREATED',
+              oldStatus: '',
+              newStatus: clampStr(computedStatus, 60),
+              user: actorLabel,
+              remarks: clampStr(
+                `Batch synced ${meta.jobType || 'CP204'} (${meta.ya || ''}) for ${meta.clientName} from CP204 Monitoring (${op.cp204Id})`,
+                1000
+              ),
+            });
+            jobsCreated += 1;
+          }
+
+          await batch.commit();
+        }
+
+        const firstItem = items[0];
+        void writeAuditLog({
+          module: 'CP204 Monitoring',
+          action: 'Batch Created',
+          recordId: `CP204_SYNC_${jobsCreated}`,
+          details: `Batch synced ${firstItem?.cp204JobType || 'CP204'}${
+            firstItem?.cp204JobType === 'CP204A' && firstItem.revisionMonth
+              ? ` (${firstItem.revisionMonth}th Month)`
+              : ''
+          } for YA ${firstItem?.ya || ''}: ${cp204Created} CP204 created, ${cp204Updated} CP204 updated, ${jobsCreated} linked job(s) created${
+            skippedCount > 0 ? ` (${skippedCount} skipped)` : ''
+          }`,
+        });
+
+        return { cp204Created, cp204Updated, jobsCreated, skippedCount };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'cp204/batch_sync_jobs');
+      }
+    },
+    [user, staffProfile, cp204Records, jobs, writeAuditLog]
   );
 
   const deleteCp204 = useCallback(
@@ -3978,6 +4502,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         batchDeleteCalendarEvents,
         saveCp204,
         batchCreateCp204,
+        batchCreateOrUpdateCp204WithJobs,
         deleteCp204,
         saveTaxPayment,
         deleteTaxPayment,

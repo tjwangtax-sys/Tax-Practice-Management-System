@@ -3,7 +3,6 @@ import {
   Plus,
   Briefcase,
   Layers,
-  UserPlus,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -1925,24 +1924,16 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                   {recomputingBatch ? 'Re-computing...' : 'Re-compute Deadlines & Status'}
                 </button>
               )}
-              {mode !== 'Individual' && (
+              {mode !== 'ALL' && (
                 <button
                   type="button"
-                  onClick={() => setBatchModalVariant('general')}
+                  onClick={() =>
+                    setBatchModalVariant(mode === 'Individual' ? 'individual' : 'general')
+                  }
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
                 >
                   <Layers className="w-3.5 h-3.5" />
                   Batch Add Jobs
-                </button>
-              )}
-              {(mode === 'ALL' || mode === 'Individual' || mode === 'Ad Hoc') && (
-                <button
-                  type="button"
-                  onClick={() => setBatchModalVariant('individual')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md whitespace-nowrap"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  Individual Batch Add
                 </button>
               )}
               <button
@@ -2055,7 +2046,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                     <p className="text-xs font-semibold text-slate-700">No {title} records found</p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       {scopedJobs.length === 0
-                        ? `Create a single ${title} job or use Batch Add to generate jobs from Client Master.`
+                        ? mode === 'ALL'
+                          ? 'No job records across modules yet. Create a job here or use Batch Add inside Corporate, Individual, Form E, Ad Hoc, or CP204 Monitoring.'
+                          : `Create a single ${title} job or use Batch Add Jobs to generate jobs from Client Master.`
                         : 'Clear active filters to view all records.'}
                     </p>
                   </td>
@@ -2846,11 +2839,11 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         onClose={() => setModalOpen(false)}
       />
 
-      {batchModalVariant && (
+      {mode !== 'ALL' && batchModalVariant && (
         <BatchAddJobsModal
           open={true}
           variant={batchModalVariant}
-          defaultModule={mode === 'ALL' ? undefined : mode}
+          defaultModule={mode}
           onClose={() => setBatchModalVariant(null)}
         />
       )}

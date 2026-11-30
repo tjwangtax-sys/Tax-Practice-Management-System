@@ -117,7 +117,7 @@
         "module": { "type": "string", "enum": ["CP204", "Corporate", "Individual", "Ad Hoc", "Form E", "Tax Payment Monitor", "Correspondence"] },
         "jobType": {
           "type": "string",
-          "enum": ["Form C", "Form B", "Form BE", "Form M", "Form TP", "Form TF", "Form P", "Form E", "CP204", "CP204A", "CP204B", "MITRS", "ROS", "Tax Audit", "RPGT / CKHT", "Tax Appeal", "Tax Refund", "Tax Residency", "Other"]
+          "enum": ["Form C", "Form B", "Form BE", "Form M", "Form MT", "Form TP", "Form TF", "Form P", "Form E", "CP204", "CP204A", "CP204B", "MITRS", "ROS", "Tax Audit", "RPGT / CKHT", "Tax Appeal", "Tax Refund", "Tax Residency", "Other"]
         },
         "clientDocId": { "type": "string", "maxLength": 128 },
         "clientId": { "type": "string", "maxLength": 40 },
@@ -171,6 +171,7 @@
         "finalTaxPayable": { "type": "number" },
         "finalTaxPayableDate": { "type": "string", "maxLength": 20 },
         "taxPaymentDate": { "type": "string", "maxLength": 20 },
+        "linkedCp204Id": { "type": "string", "maxLength": 128, "description": "Linked Cp204Record document ID in cp204 collection" },
         "taxPaymentStatus": { "type": "string", "enum": ["Unpaid", "Partial", "Paid", ""] },
         "trackTaxPayment": { "type": "boolean", "description": "Whether this job balance tax should be tracked in Tax Payment Monitor" },
         "formEStatus": { "type": "string", "maxLength": 60 },
@@ -299,6 +300,10 @@
         "originalSubmissionDate": { "type": "string", "maxLength": 20 },
         "currentEstimatedTax": { "type": "number" },
         "statutoryCp204DueDate": { "type": "string", "maxLength": 20 },
+        "revision6thDueDate": { "type": "string", "maxLength": 20 },
+        "revision9thDueDate": { "type": "string", "maxLength": 20 },
+        "revision11thDueDate": { "type": "string", "maxLength": 20 },
+        "linkedJobId": { "type": "string", "maxLength": 60 },
         "pic": { "type": "string", "maxLength": 120 },
         "reviewer": { "type": "string", "maxLength": 120 },
         "status": {

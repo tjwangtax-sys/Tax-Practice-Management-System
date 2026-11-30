@@ -1,7 +1,8 @@
 import React from 'react';
-import { Bell, RefreshCw, LogOut, Menu } from 'lucide-react';
+import { Bell, RefreshCw, LogOut, Menu, SunMedium, Moon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
+import { DisplayTheme, useTheme } from '../context/ThemeContext';
 import { isNotificationUnreadForUser } from '../lib/notificationUtils';
 import { StaffRole } from '../types/tpms';
 
@@ -19,19 +20,40 @@ const ROLE_STYLES: Record<StaffRole, string> = {
   'Report Viewer': 'bg-slate-100 text-slate-700 border-slate-300',
 };
 
+const THEME_OPTIONS: Array<{
+  id: DisplayTheme;
+  label: string;
+  title: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  {
+    id: 'warm-paper',
+    label: 'Warm Paper',
+    title: 'Warm Paper eye-comfort theme (Default)',
+    icon: SunMedium,
+  },
+  {
+    id: 'dark',
+    label: 'Dark Slate',
+    title: 'Low-glare Dark Slate theme',
+    icon: Moon,
+  },
+];
+
 export const Header: React.FC<HeaderProps> = ({
   onOpenNotifications,
   onToggleMobileSidebar,
 }) => {
   const { user, staffProfile, role, logout } = useAuth();
   const { notifications, refreshing, refreshAll, localReadIds } = useData();
+  const { theme, setTheme } = useTheme();
 
   const unreadCount = notifications.filter((n) =>
     isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds)
   ).length;
 
   return (
-    <header className="no-print h-13 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-4 shrink-0">
+    <header className="tpms-header no-print h-13 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-4 shrink-0">
       {/* Left: Mobile toggle + App Title */}
       <div className="flex items-center gap-3 min-w-0">
         <button
@@ -47,8 +69,8 @@ export const Header: React.FC<HeaderProps> = ({
         </h1>
       </div>
 
-      {/* Right: User + Role Badge, Notification Bell, Refresh, Logout */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      {/* Right: User + Role Badge, Theme Toggle, Notification Bell, Refresh, Logout */}
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         {staffProfile && role && (
           <div className="hidden sm:flex items-center gap-2 pr-1">
             <span className="text-xs font-medium text-slate-700 max-w-[160px] truncate">
@@ -61,6 +83,36 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </div>
         )}
+
+        {/* 2-State Display Theme Toggle: Warm Paper | Dark Slate */}
+        <div
+          className="tpms-theme-switcher inline-flex items-center p-0.5 rounded-md bg-slate-100 border border-slate-200 shrink-0"
+          role="group"
+          aria-label="Display theme"
+        >
+          {THEME_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = theme === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setTheme(opt.id)}
+                title={opt.title}
+                aria-label={`${opt.label} theme`}
+                aria-pressed={active}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'tpms-theme-btn-active bg-teal-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
         {/* Notification Bell */}
         <button

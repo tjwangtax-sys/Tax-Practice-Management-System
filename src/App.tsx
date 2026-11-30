@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataProvider } from './context/DataContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
@@ -94,7 +95,7 @@ const AppWorkspace: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-slate-50 text-slate-900">
+    <div className="tpms-canvas h-screen w-screen overflow-hidden flex bg-slate-50 text-slate-900">
       {/* Desktop Sidebar */}
       <div className="hidden md:flex h-full">
         <Sidebar
@@ -130,7 +131,7 @@ const AppWorkspace: React.FC = () => {
           onToggleMobileSidebar={() => setMobileNavOpen((o) => !o)}
         />
 
-        <main className="flex-1 overflow-y-auto py-4 sm:py-5">
+        <main className="tpms-canvas flex-1 overflow-y-auto py-4 sm:py-5">
           <div className="w-full max-w-none px-4">{renderContent()}</div>
         </main>
       </div>
@@ -148,12 +149,14 @@ const AppWorkspace: React.FC = () => {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <DataProvider>
-          <AppWorkspace />
-          <ToastHost />
-        </DataProvider>
-      </AuthProvider>
+      <ThemeProvider>
+        <AuthProvider>
+          <DataProvider>
+            <AppWorkspace />
+            <ToastHost />
+          </DataProvider>
+        </AuthProvider>
+      </ThemeProvider>
     </ErrorBoundary>
   );
 }

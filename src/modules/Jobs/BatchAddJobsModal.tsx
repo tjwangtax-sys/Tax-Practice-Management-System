@@ -21,7 +21,7 @@ import {
   FYE_MONTH_LABELS,
   createDefaultDocumentsProvided,
   extractNormalizedFyeMonth,
-  normalizeFyeMonthString,
+  formatFyeTwoDigit,
 } from '../../lib/jobUtils';
 import { JobSavePayload, useData } from '../../context/DataContext';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
@@ -38,20 +38,30 @@ interface BatchAddJobsModalProps {
 }
 
 const ADHOC_BATCH_JOB_TYPES: JobType[] = [
-  'ROS',
   'Tax Audit',
   'RPGT / CKHT',
   'Tax Appeal',
   'Tax Refund',
   'Tax Residency',
+  'ROS',
   'Other',
 ];
+
+type BatchCategoryFilter = 'ALL' | 'Corporate' | 'Individual' | 'Society' | 'Other';
+
+function resolveInitialCategoryFilter(
+  variant: BatchModalVariant,
+  defaultModule?: JobModule
+): BatchCategoryFilter {
+  if (variant === 'individual' || defaultModule === 'Individual') return 'Individual';
+  if (defaultModule === 'Corporate') return 'Corporate';
+  return 'ALL';
+}
 
 function resolveInitialJobType(variant: BatchModalVariant, defaultModule?: JobModule): JobType {
   if (variant === 'individual' || defaultModule === 'Individual') return 'Form BE';
   if (defaultModule === 'Form E') return 'Form E';
-  if (defaultModule === 'Ad Hoc') return 'ROS';
-  if (defaultModule === 'CP204') return 'CP204';
+  if (defaultModule === 'Ad Hoc') return 'Tax Audit';
   return 'Form C';
 }
 
@@ -63,13 +73,15 @@ function resolveAvailableJobTypes(variant: BatchModalVariant, defaultModule?: Jo
     return ADHOC_BATCH_JOB_TYPES;
   }
   if (defaultModule === 'Form E') {
-    return ['Form E', ...CORPORATE_BATCH_JOB_TYPES.filter((t) => t !== 'Form E')];
+    return ['Form E'];
   }
   return CORPORATE_BATCH_JOB_TYPES;
 }
 
 function formatJobTypeOptionLabel(jt: JobType): string {
   switch (jt) {
+    case 'Form MT':
+      return 'Form MT (Non-Resident with Business)';
     case 'Form TP':
       return 'Form TP (Trust Body)';
     case 'Form TF':
@@ -95,7 +107,12 @@ function computeNonCorporateGraceDeadline(
     if (jobType === 'Form BE' || jobType === 'Form TP' || jobType === 'Form TF') {
       return `${yaYear + 1}-05-15`;
     }
-    if (jobType === 'Form B' || jobType === 'Form M' || jobType === 'Form P') {
+    if (
+      jobType === 'Form B' ||
+      jobType === 'Form M' ||
+      jobType === 'Form MT' ||
+      jobType === 'Form P'
+    ) {
       return `${yaYear + 1}-07-15`;
     }
   }
@@ -133,8 +150,11 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   const [defaultFee, setDefaultFee] = useState<number>(0);
   const [batchRemarks, setBatchRemarks] = useState('');
 
-  // Client filter controls — always default FYE filter to "" ("All FYEs") and Active Clients Only = true
+  // Client filter controls — default FYE filter to "" ("All FYEs"), Category pre-scoped by module, and Active Clients Only = true
   const [clientSearch, setClientSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<BatchCategoryFilter>(() =>
+    resolveInitialCategoryFilter(variant, defaultModule)
+  );
   const [fyeFilter, setFyeFilter] = useState('');
   const [onlyActiveClients, setOnlyActiveClients] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -156,6 +176,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     setDefaultFee(0);
     setBatchRemarks('');
     setClientSearch('');
+    setCategoryFilter(resolveInitialCategoryFilter(variant, defaultModule));
     setFyeFilter('');
     setOnlyActiveClients(true);
     setSelectedIds(new Set());
@@ -165,7 +186,9 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
 
   const targetModule: JobModule = useMemo(() => {
     if (isIndividualMode) {
-      if (['Form B', 'Form BE', 'Form M', 'Form TP', 'Form TF', 'Form P'].includes(jobType)) {
+      if (
+        ['Form B', 'Form BE', 'Form M', 'Form MT', 'Form TP', 'Form TF', 'Form P'].includes(jobType)
+      ) {
         return 'Individual';
       }
       return defaultModule === 'Ad Hoc' ? 'Ad Hoc' : inferModuleFromJobType(jobType, 'Individual');
@@ -208,14 +231,28 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
         if (c.category !== 'Individual' && !isSocietyCategory(c.category)) {
           return false;
         }
+        if (categoryFilter === 'Individual' && c.category !== 'Individual') return false;
+        if (categoryFilter === 'Society' && !isSocietyCategory(c.category)) return false;
       } else if (defaultModule === 'Corporate') {
         if (c.category !== 'Corporate') return false;
       } else if (defaultModule === 'Form E') {
         const hasENumber = Boolean((c.eNumber || '').trim() || (c.businessENumber || '').trim());
         const isEmployerEntity = c.category === 'Corporate' || isSocietyCategory(c.category);
         if (!hasENumber && !isEmployerEntity) return false;
+        if (categoryFilter !== 'ALL') {
+          if (categoryFilter === 'Society') {
+            if (!isSocietyCategory(c.category)) return false;
+          } else if (c.category !== categoryFilter) {
+            return false;
+          }
+        }
+      } else if (categoryFilter !== 'ALL') {
+        if (categoryFilter === 'Society') {
+          if (!isSocietyCategory(c.category)) return false;
+        } else if (c.category !== categoryFilter) {
+          return false;
+        }
       }
-      // Ad Hoc & All Jobs general: all client categories are eligible
 
       if (onlyActiveClients && isClientInactive(c.clientStatus)) {
         return false;
@@ -238,7 +275,15 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       }
       return true;
     });
-  }, [clients, isIndividualMode, defaultModule, onlyActiveClients, fyeFilter, clientSearch]);
+  }, [
+    clients,
+    isIndividualMode,
+    defaultModule,
+    categoryFilter,
+    onlyActiveClients,
+    fyeFilter,
+    clientSearch,
+  ]);
 
   const selectableClients = useMemo(
     () => filteredClients.filter((c) => !isClientDuplicate(c)),
@@ -253,7 +298,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
 
   const buildPayloadForClient = (c: ClientRecord): JobSavePayload => {
     const prefix = jobType.replace(/[^A-Z0-9]/gi, '').slice(0, 5).toUpperCase() || 'JOB';
-    const normalizedFye = normalizeFyeMonthString(c.fye);
+    const normalizedFye = formatFyeTwoDigit(c.fye);
     const baseStatutory =
       statutoryOverride ||
       computeDefaultStatutoryDeadline(targetModule, jobType, ya, normalizedFye);
@@ -434,14 +479,12 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   const duplicateSelectedCount = previewRows.filter((r) => r.duplicate).length;
 
   const modalTitle = isIndividualMode
-    ? 'Individual Batch Add Jobs'
+    ? 'Batch Add Jobs — Individual'
     : defaultModule === 'Form E'
     ? 'Batch Add Jobs — Form E (Employers)'
     : defaultModule === 'Ad Hoc'
-    ? 'Batch Add Jobs — Ad Hoc / ROS'
-    : defaultModule === 'Corporate'
-    ? 'Batch Add Jobs — Corporate (Form C)'
-    : 'Batch Add Jobs (Corporate / General)';
+    ? 'Batch Add Jobs — Ad Hoc'
+    : 'Batch Add Jobs — Corporate';
 
   const inputCls =
     'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700';
@@ -621,6 +664,34 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-teal-700"
                     />
                   </div>
+                  {isIndividualMode && (
+                    <select
+                      value={categoryFilter}
+                      onChange={(e) => setCategoryFilter(e.target.value as BatchCategoryFilter)}
+                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                    >
+                      <option value="Individual">Category: Individual</option>
+                      <option value="Society">Category: Society (Trust / Assoc.)</option>
+                      <option value="ALL">Category: Individual &amp; Society</option>
+                    </select>
+                  )}
+                  {(defaultModule === 'Form E' || defaultModule === 'Ad Hoc') && (
+                    <select
+                      value={categoryFilter}
+                      onChange={(e) => setCategoryFilter(e.target.value as BatchCategoryFilter)}
+                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                    >
+                      <option value="ALL">
+                        {defaultModule === 'Form E'
+                          ? 'All Eligible Employers'
+                          : 'All Client Categories'}
+                      </option>
+                      <option value="Corporate">Corporate</option>
+                      <option value="Individual">Individual</option>
+                      <option value="Society">Society</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  )}
                   <select
                     value={fyeFilter}
                     onChange={(e) => setFyeFilter(e.target.value)}
@@ -687,7 +758,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                         filteredClients.map((c) => {
                           const dup = isClientDuplicate(c);
                           const checked = selectedIds.has(c.id);
-                          const normFye = normalizeFyeMonthString(c.fye);
+                          const normFye = formatFyeTwoDigit(c.fye);
                           return (
                             <tr
                               key={c.id}
@@ -715,7 +786,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                               <td className="px-3 py-2 font-medium">{c.clientName}</td>
                               <td className="px-3 py-2 whitespace-nowrap">{c.category}</td>
                               <td className="px-3 py-2 font-mono whitespace-nowrap">
-                                {FYE_MONTH_LABELS[normFye] || normFye || '—'}
+                                {normFye || '—'}
                               </td>
                               <td className="px-3 py-2 whitespace-nowrap">{c.taxPic || '—'}</td>
                               <td className="px-3 py-2 whitespace-nowrap">

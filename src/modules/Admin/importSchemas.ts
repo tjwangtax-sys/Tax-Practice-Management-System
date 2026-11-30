@@ -676,7 +676,7 @@ const JOB_MODULES: readonly JobModule[] = [
   'CP204', 'Corporate', 'Individual', 'Ad Hoc', 'Form E', 'Tax Payment Monitor', 'Correspondence',
 ];
 const JOB_TYPES: readonly JobType[] = [
-  'Form C', 'Form B', 'Form BE', 'Form M', 'Form TP', 'Form TF', 'Form P', 'Form E',
+  'Form C', 'Form B', 'Form BE', 'Form M', 'Form MT', 'Form TP', 'Form TF', 'Form P', 'Form E',
   'CP204', 'CP204A', 'CP204B', 'MITRS', 'ROS', 'Tax Audit',
   'RPGT / CKHT', 'Tax Appeal', 'Tax Refund', 'Tax Residency', 'Other',
 ];

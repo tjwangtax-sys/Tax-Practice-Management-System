@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
+  Layers,
   FilePlus2,
   SlidersHorizontal,
   RefreshCw,
@@ -56,6 +57,7 @@ import {
 } from './cp204Utils';
 import { Cp204InitialQuickModal, Cp204RevisionQuickModal } from './Cp204QuickModals';
 import { Cp204AdvancedModal, Cp204AdvancedTab } from './Cp204AdvancedModal';
+import { BatchAddCp204Modal } from './BatchAddCp204Modal';
 
 // Compact 10-column default layout (9 data columns + Action) designed to fit 1280px–1440px without horizontal scroll
 const CP204_COLUMNS: ColumnDef[] = [
@@ -201,6 +203,9 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
   const [advancedModalOpen, setAdvancedModalOpen] = useState(false);
   const [advancedTab, setAdvancedTab] = useState<Cp204AdvancedTab>('bulk');
   const [advancedRecordId, setAdvancedRecordId] = useState<string | undefined>(undefined);
+
+  // Batch Add CP204 & Sync to Jobs Modal state
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
 
   // Inline delete confirmation
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -667,6 +672,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
 
           {!isReadOnly && (
             <>
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                + Batch Add CP204
+              </button>
+
               <button
                 type="button"
                 onClick={() => openQuickInitial(undefined, yaFilter || undefined)}
@@ -1354,6 +1368,12 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
         initialTab={advancedTab}
         initialRecordId={advancedRecordId}
         onClose={() => setAdvancedModalOpen(false)}
+      />
+
+      <BatchAddCp204Modal
+        open={batchModalOpen}
+        defaultYa={yaFilter || currentYearStr}
+        onClose={() => setBatchModalOpen(false)}
       />
 
       <ClientModal

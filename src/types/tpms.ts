@@ -39,6 +39,7 @@ export const JOB_TYPES = [
   'Form B',
   'Form BE',
   'Form M',
+  'Form MT',
   'Form TP',
   'Form TF',
   'Form P',
@@ -62,31 +63,16 @@ export const INDIVIDUAL_BATCH_JOB_TYPES: JobType[] = [
   'Form BE',
   'Form B',
   'Form M',
+  'Form MT',
   'Form TP',
   'Form TF',
   'Form P',
-  'ROS',
-  'RPGT / CKHT',
-  'Tax Appeal',
-  'Tax Refund',
-  'Tax Residency',
-  'Other',
 ];
 
 export const CORPORATE_BATCH_JOB_TYPES: JobType[] = [
   'Form C',
-  'Form E',
-  'Form P',
-  'CP204',
-  'CP204A',
-  'CP204B',
   'MITRS',
-  'ROS',
-  'Tax Audit',
-  'RPGT / CKHT',
-  'Tax Appeal',
-  'Tax Refund',
-  'Tax Residency',
+  'Form P',
   'Other',
 ];
 
@@ -496,6 +482,7 @@ export interface TaxJob {
   taxPayable?: number;
   taxRefundable?: number;
   // CP204
+  linkedCp204Id?: string;
   cp204Estimate?: number;
   cp204Revised6th?: number;
   cp204Revised9th?: number;
@@ -596,6 +583,10 @@ export interface Cp204Record {
   originalSubmissionDate: string;
   currentEstimatedTax: number;
   statutoryCp204DueDate: string;
+  revision6thDueDate?: string;
+  revision9thDueDate?: string;
+  revision11thDueDate?: string;
+  linkedJobId?: string;
   pic: string;
   reviewer: string;
   status: Cp204Status;
