@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { DataProvider } from './context/DataContext';
-import { ThemeProvider } from './context/ThemeContext';
+import { DataProvider, useData } from './context/DataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
@@ -19,15 +18,45 @@ import { WorkDoneFinanceView } from './modules/Operations/WorkDoneFinanceView';
 import { BasicReportsView } from './modules/Operations/BasicReportsView';
 import { KpiPerformanceView } from './modules/Operations/KpiPerformanceView';
 import { StaffSettingsView } from './modules/Admin/StaffSettingsView';
-import { NavigationFilterPreset, NavRoute } from './types/tpms';
+import { isNotificationUnreadForUser } from './lib/notificationUtils';
+import { NavigationFilterPreset, NavRoute, NotificationItem } from './types/tpms';
+
+const BASE_DOCUMENT_TITLE = 'Tax Practice Management System';
 
 const AppWorkspace: React.FC = () => {
-  const { accessStatus, canAccessAdmin } = useAuth();
+  const { user, staffProfile, role, accessStatus, canAccessAdmin } = useAuth();
+  const {
+    notifications,
+    staff,
+    localReadIds,
+    markNotificationRead,
+    registerNotificationToastClickHandler,
+  } = useData();
   const [activeRoute, setActiveRoute] = useState<NavRoute>('dashboard');
   const [navPreset, setNavPreset] = useState<NavigationFilterPreset | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  const unreadNotificationCount = useMemo(
+    () =>
+      notifications.filter((n) =>
+        isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds, staff)
+      ).length,
+    [notifications, user?.email, staffProfile, role, localReadIds, staff]
+  );
+
+  // Sync browser tab title with live unread notification counter
+  useEffect(() => {
+    if (accessStatus === 'authorized' && unreadNotificationCount > 0) {
+      document.title = `(${unreadNotificationCount}) ${BASE_DOCUMENT_TITLE}`;
+    } else {
+      document.title = BASE_DOCUMENT_TITLE;
+    }
+    return () => {
+      document.title = BASE_DOCUMENT_TITLE;
+    };
+  }, [accessStatus, unreadNotificationCount]);
 
   useEffect(() => {
     if (activeRoute === 'staff-settings' && !canAccessAdmin) {
@@ -35,23 +64,47 @@ const AppWorkspace: React.FC = () => {
     }
   }, [activeRoute, canAccessAdmin]);
 
+  const handleSelectRoute = useCallback(
+    (route: NavRoute, preset?: Omit<NavigationFilterPreset, 'nonce'>) => {
+      if (route === 'staff-settings' && !canAccessAdmin) {
+        setActiveRoute('dashboard');
+        return;
+      }
+      if (preset) {
+        setNavPreset({ ...preset, nonce: Date.now() });
+      } else {
+        setNavPreset(null);
+      }
+      setActiveRoute(route);
+      setMobileNavOpen(false);
+    },
+    [canAccessAdmin]
+  );
+
+  // Clicking a live incoming notification toast opens its linked record or the Notification Drawer
+  useEffect(() => {
+    const handleToastClick = (item: NotificationItem) => {
+      void markNotificationRead(item.id);
+      if (item.relatedModule) {
+        const searchTerm =
+          item.relatedRecordId ||
+          (item.relatedClientName && !/^\d+\s+Clients$/i.test(item.relatedClientName)
+            ? item.relatedClientName
+            : undefined);
+        handleSelectRoute(item.relatedModule, searchTerm ? { search: searchTerm } : undefined);
+      } else {
+        setNotificationsOpen(true);
+      }
+    };
+    registerNotificationToastClickHandler(handleToastClick);
+    return () => {
+      registerNotificationToastClickHandler(null);
+    };
+  }, [markNotificationRead, handleSelectRoute, registerNotificationToastClickHandler]);
+
   if (accessStatus !== 'authorized') {
     return <LoginScreen />;
   }
-
-  const handleSelectRoute = (route: NavRoute, preset?: Omit<NavigationFilterPreset, 'nonce'>) => {
-    if (route === 'staff-settings' && !canAccessAdmin) {
-      setActiveRoute('dashboard');
-      return;
-    }
-    if (preset) {
-      setNavPreset({ ...preset, nonce: Date.now() });
-    } else {
-      setNavPreset(null);
-    }
-    setActiveRoute(route);
-    setMobileNavOpen(false);
-  };
 
   const renderContent = () => {
     switch (activeRoute) {
@@ -95,7 +148,7 @@ const AppWorkspace: React.FC = () => {
   };
 
   return (
-    <div className="tpms-canvas h-screen w-screen overflow-hidden flex bg-slate-50 text-slate-900">
+    <div className="h-screen w-screen overflow-hidden flex bg-slate-50 text-slate-900">
       {/* Desktop Sidebar */}
       <div className="hidden md:flex h-full">
         <Sidebar
@@ -131,7 +184,7 @@ const AppWorkspace: React.FC = () => {
           onToggleMobileSidebar={() => setMobileNavOpen((o) => !o)}
         />
 
-        <main className="tpms-canvas flex-1 overflow-y-auto py-4 sm:py-5">
+        <main className="flex-1 overflow-y-auto py-4 sm:py-5">
           <div className="w-full max-w-none px-4">{renderContent()}</div>
         </main>
       </div>
@@ -149,14 +202,12 @@ const AppWorkspace: React.FC = () => {
 export default function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider>
-        <AuthProvider>
-          <DataProvider>
-            <AppWorkspace />
-            <ToastHost />
-          </DataProvider>
-        </AuthProvider>
-      </ThemeProvider>
+      <AuthProvider>
+        <DataProvider>
+          <AppWorkspace />
+          <ToastHost />
+        </DataProvider>
+      </AuthProvider>
     </ErrorBoundary>
   );
 }

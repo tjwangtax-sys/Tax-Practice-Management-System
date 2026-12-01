@@ -1,10 +1,19 @@
-export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
+export type ToastVariant = 'info' | 'success' | 'warning' | 'error' | 'notification';
+
+export interface ToastOptions {
+  subtitle?: string;
+  actionLabel?: string;
+  onClick?: () => void;
+}
 
 export interface ToastMessage {
   id: string;
   message: string;
+  subtitle?: string;
+  actionLabel?: string;
   variant: ToastVariant;
   durationMs: number;
+  onClick?: () => void;
 }
 
 type ToastListener = (toast: ToastMessage) => void;
@@ -21,13 +30,17 @@ export function subscribeToasts(listener: ToastListener): () => void {
 export function showToast(
   message: string,
   variant: ToastVariant = 'info',
-  durationMs = 5500
+  durationMs = 5500,
+  options?: ToastOptions
 ): void {
   const payload: ToastMessage = {
     id: `toast_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     message,
+    subtitle: options?.subtitle,
+    actionLabel: options?.actionLabel,
     variant,
     durationMs,
+    onClick: options?.onClick,
   };
   listeners.forEach((fn) => fn(payload));
 }

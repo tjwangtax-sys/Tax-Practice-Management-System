@@ -21,10 +21,12 @@ import {
   normalizeClientIdKey,
 } from '../lib/jobUtils';
 import {
+  formatNotificationToastHeadline,
   isNotificationUnreadForUser,
   jobModuleToNavRoute,
   resolveStaffTargets,
 } from '../lib/notificationUtils';
+import { showToast } from '../lib/toast';
 import {
   computeCp204BasisDates,
   computeCp204CurrentEstimatedTax,
@@ -228,6 +230,9 @@ interface DataContextValue {
   deleteNotification: (notificationId: string) => Promise<void>;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
+  registerNotificationToastClickHandler: (
+    handler: ((item: NotificationItem) => void) | null
+  ) => void;
   localReadIds: string[];
   // Per-user persisted UI column preferences
   columnPreferences: Record<string, StoredColumnPrefsV2>;
@@ -506,7 +511,7 @@ function buildSanitizedJobDocument(
 }
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, staffProfile, accessStatus, canAccessAdmin, isReadOnly } = useAuth();
+  const { user, staffProfile, role, accessStatus, canAccessAdmin, isReadOnly } = useAuth();
 
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [settings, setSettings] = useState<SettingValue[]>([]);
@@ -523,6 +528,37 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
+
+  // Refs for real-time incoming notification toast detection (never fires on initial load)
+  const notificationsHydratedRef = useRef(false);
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const seenNotificationsUserRef = useRef<string | null>(null);
+  const notificationToastClickHandlerRef = useRef<((item: NotificationItem) => void) | null>(null);
+  const staffRef = useRef<StaffMember[]>(staff);
+  const latestAuthContextRef = useRef({
+    userEmail: user?.email ?? null,
+    staffProfile,
+    role,
+  });
+
+  useEffect(() => {
+    staffRef.current = staff;
+  }, [staff]);
+
+  useEffect(() => {
+    latestAuthContextRef.current = {
+      userEmail: user?.email ?? null,
+      staffProfile,
+      role,
+    };
+  }, [user?.email, staffProfile, role]);
+
+  const registerNotificationToastClickHandler = useCallback(
+    (handler: ((item: NotificationItem) => void) | null) => {
+      notificationToastClickHandlerRef.current = handler;
+    },
+    []
+  );
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [localReadIds, setLocalReadIds] = useState<string[]>(() => {
     try {
@@ -746,8 +782,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [accessStatus, user]
   );
 
+  const localReadIdsRef = useRef<string[]>(localReadIds);
+  useEffect(() => {
+    localReadIdsRef.current = localReadIds;
+  }, [localReadIds]);
+
   useEffect(() => {
     if (accessStatus !== 'authorized' || !user) {
+      notificationsHydratedRef.current = false;
+      seenNotificationIdsRef.current.clear();
+      seenNotificationsUserRef.current = null;
       setStaff([]);
       setSettings([]);
       setClients([]);
@@ -761,6 +805,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setWorkDoneRecords([]);
       setLoading(false);
       return;
+    }
+
+    if (seenNotificationsUserRef.current !== user.uid) {
+      notificationsHydratedRef.current = false;
+      seenNotificationIdsRef.current.clear();
+      seenNotificationsUserRef.current = user.uid;
     }
 
     setLoading(true);
@@ -864,6 +914,73 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const tb = b.createdAt?.toMillis?.() ?? 0;
             return tb - ta;
           });
+
+        if (!notificationsHydratedRef.current) {
+          for (const item of list) {
+            seenNotificationIdsRef.current.add(item.id);
+          }
+          notificationsHydratedRef.current = true;
+        } else {
+          const brandNewUnread: NotificationItem[] = [];
+          const {
+            userEmail: curEmail,
+            staffProfile: curProfile,
+            role: curRole,
+          } = latestAuthContextRef.current;
+          const curLocalRead = localReadIdsRef.current;
+          const curStaff = staffRef.current;
+
+          for (const item of list) {
+            if (seenNotificationIdsRef.current.has(item.id)) continue;
+            seenNotificationIdsRef.current.add(item.id);
+            const authorLower = (item.authorEmail || '').trim().toLowerCase();
+            const curEmailLower = (curEmail || '').trim().toLowerCase();
+            if (authorLower && curEmailLower && authorLower === curEmailLower) continue;
+            if (
+              isNotificationUnreadForUser(
+                item,
+                curEmail,
+                curProfile,
+                curRole,
+                curLocalRead,
+                curStaff
+              )
+            ) {
+              brandNewUnread.push(item);
+            }
+          }
+
+          if (brandNewUnread.length > 0 && brandNewUnread.length <= 3) {
+            for (const item of brandNewUnread) {
+              const headline = formatNotificationToastHeadline(item);
+              const rawMsg = (item.message || '').trim();
+              const subtitle =
+                rawMsg && rawMsg !== item.title && rawMsg.length > 0
+                  ? rawMsg.slice(0, 140)
+                  : undefined;
+              showToast(headline, 'notification', 7000, {
+                subtitle,
+                actionLabel: item.relatedModule
+                  ? 'Click to open record →'
+                  : 'Click to open Notification Center →',
+                onClick: () => notificationToastClickHandlerRef.current?.(item),
+              });
+            }
+          } else if (brandNewUnread.length > 3) {
+            const latest = brandNewUnread[0];
+            showToast(
+              `${brandNewUnread.length} new notifications received`,
+              'notification',
+              7000,
+              {
+                subtitle: formatNotificationToastHeadline(latest),
+                actionLabel: 'Click to open Notification Center →',
+                onClick: () => notificationToastClickHandlerRef.current?.(latest),
+              }
+            );
+          }
+        }
+
         setNotifications(list);
         markSettled();
       },
@@ -1196,7 +1313,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       const actorRole = clampStr(staffProfile.role || 'Staff', 40) || 'Staff';
       const authorKey = emailToStaffKey(actorEmail);
-      const resolvedTargets = resolveStaffTargets(params.targetPics || [], staff);
+      const resolvedTargets = resolveStaffTargets(params.targetPics || [], staffRef.current);
 
       const prefixMap: Record<typeof params.type, string> = {
         new_client: 'NCL',
@@ -4186,9 +4303,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const markAllNotificationsRead = useCallback(async () => {
     if (!user?.email) return;
-    const myRole = staffProfile?.active ? staffProfile.role : null;
+    const myRole = role ?? (staffProfile?.active ? staffProfile.role : null);
     const unread = notifications.filter((n) =>
-      isNotificationUnreadForUser(n, user.email, staffProfile, myRole, localReadIds)
+      isNotificationUnreadForUser(n, user.email, staffProfile, myRole, localReadIds, staff)
     );
     if (unread.length === 0) return;
 
@@ -4221,7 +4338,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, 'notifications/batch_read');
     }
-  }, [user, staffProfile, isReadOnly, notifications, localReadIds]);
+  }, [user, staffProfile, role, isReadOnly, notifications, localReadIds, staff]);
 
   const batchReassignClientPic = useCallback(
     async ({
@@ -4517,6 +4634,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteNotification,
         markNotificationRead,
         markAllNotificationsRead,
+        registerNotificationToastClickHandler,
         localReadIds,
         columnPreferences,
         columnPreferencesLoaded,

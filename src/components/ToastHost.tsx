@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { subscribeToasts, ToastMessage, ToastVariant } from '../lib/toast';
 
 function getVariantStyle(variant: ToastVariant): {
@@ -7,6 +7,12 @@ function getVariantStyle(variant: ToastVariant): {
   icon: React.ReactNode;
 } {
   switch (variant) {
+    case 'notification':
+      return {
+        container:
+          'bg-white border-teal-200 border-l-4 border-l-rose-600 text-slate-900 hover:bg-slate-50',
+        icon: <Bell className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />,
+      };
     case 'success':
       return {
         container: 'bg-emerald-50 border-emerald-200 text-emerald-900',
@@ -54,6 +60,10 @@ export const ToastHost: React.FC = () => {
 
   if (toasts.length === 0) return null;
 
+  const dismissToast = (id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
+
   return (
     <div
       className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-md w-[calc(100vw-2rem)] pointer-events-none no-print"
@@ -61,17 +71,47 @@ export const ToastHost: React.FC = () => {
     >
       {toasts.map((toast) => {
         const { container, icon } = getVariantStyle(toast.variant);
+        const clickable = Boolean(toast.onClick);
         return (
           <div
             key={toast.id}
-            role="status"
-            className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-lg text-xs leading-relaxed ${container}`}
+            role={clickable ? 'button' : 'status'}
+            tabIndex={clickable ? 0 : undefined}
+            onClick={() => {
+              if (!toast.onClick) return;
+              toast.onClick();
+              dismissToast(toast.id);
+            }}
+            onKeyDown={(e) => {
+              if (!toast.onClick) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toast.onClick();
+                dismissToast(toast.id);
+              }
+            }}
+            className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-lg text-xs leading-relaxed transition-colors ${container} ${
+              clickable ? 'cursor-pointer' : ''
+            }`}
           >
             {icon}
-            <div className="flex-1 break-words font-medium">{toast.message}</div>
+            <div className="flex-1 min-w-0 break-words">
+              <div className="font-semibold">{toast.message}</div>
+              {toast.subtitle && (
+                <div className="text-[11px] opacity-80 mt-0.5 line-clamp-2">{toast.subtitle}</div>
+              )}
+              {toast.actionLabel && (
+                <div className="text-[11px] font-semibold text-teal-700 mt-1">
+                  {toast.actionLabel}
+                </div>
+              )}
+            </div>
             <button
               type="button"
-              onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+              onClick={(e) => {
+                e.stopPropagation();
+                dismissToast(toast.id);
+              }}
               className="p-0.5 rounded opacity-70 hover:opacity-100 shrink-0"
               aria-label="Dismiss notification"
             >

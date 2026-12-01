@@ -85,6 +85,7 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
     useAuth();
   const {
     notifications,
+    staff,
     publishAnnouncement,
     sendSuggestion,
     reviewSuggestion,
@@ -121,20 +122,20 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
   const visibleNotifications = useMemo(
     () =>
       notifications.filter((n) =>
-        isNotificationVisibleToUser(n, user?.email, staffProfile, role)
+        isNotificationVisibleToUser(n, user?.email, staffProfile, role, staff)
       ),
-    [notifications, user?.email, staffProfile, role]
+    [notifications, user?.email, staffProfile, role, staff]
   );
 
   const unreadIds = useMemo(() => {
     const set = new Set<string>();
     for (const n of visibleNotifications) {
-      if (isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds)) {
+      if (isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds, staff)) {
         set.add(n.id);
       }
     }
     return set;
-  }, [visibleNotifications, user?.email, staffProfile, role, localReadIds]);
+  }, [visibleNotifications, user?.email, staffProfile, role, localReadIds, staff]);
 
   const countsByFilter = useMemo(() => {
     const counts: Record<FilterKey, number> = {

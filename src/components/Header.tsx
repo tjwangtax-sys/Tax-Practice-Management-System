@@ -1,8 +1,7 @@
 import React from 'react';
-import { Bell, RefreshCw, LogOut, Menu, SunMedium, Moon } from 'lucide-react';
+import { Bell, RefreshCw, LogOut, Menu } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { DisplayTheme, useTheme } from '../context/ThemeContext';
 import { isNotificationUnreadForUser } from '../lib/notificationUtils';
 import { StaffRole } from '../types/tpms';
 
@@ -20,40 +19,20 @@ const ROLE_STYLES: Record<StaffRole, string> = {
   'Report Viewer': 'bg-slate-100 text-slate-700 border-slate-300',
 };
 
-const THEME_OPTIONS: Array<{
-  id: DisplayTheme;
-  label: string;
-  title: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  {
-    id: 'warm-paper',
-    label: 'Warm Paper',
-    title: 'Warm Paper eye-comfort theme (Default)',
-    icon: SunMedium,
-  },
-  {
-    id: 'dark',
-    label: 'Dark Slate',
-    title: 'Low-glare Dark Slate theme',
-    icon: Moon,
-  },
-];
-
 export const Header: React.FC<HeaderProps> = ({
   onOpenNotifications,
   onToggleMobileSidebar,
 }) => {
   const { user, staffProfile, role, logout } = useAuth();
-  const { notifications, refreshing, refreshAll, localReadIds } = useData();
-  const { theme, setTheme } = useTheme();
+  const { notifications, staff, refreshing, refreshAll, localReadIds } = useData();
 
   const unreadCount = notifications.filter((n) =>
-    isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds)
+    isNotificationUnreadForUser(n, user?.email, staffProfile, role, localReadIds, staff)
   ).length;
+  const unreadLabel = unreadCount > 9 ? '9+' : String(unreadCount);
 
   return (
-    <header className="tpms-header no-print h-13 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-4 shrink-0">
+    <header className="no-print h-13 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-4 shrink-0">
       {/* Left: Mobile toggle + App Title */}
       <div className="flex items-center gap-3 min-w-0">
         <button
@@ -69,7 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
         </h1>
       </div>
 
-      {/* Right: User + Role Badge, Theme Toggle, Notification Bell, Refresh, Logout */}
+      {/* Right: User + Role Badge, Notification Bell, Refresh, Logout */}
       <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         {staffProfile && role && (
           <div className="hidden sm:flex items-center gap-2 pr-1">
@@ -84,48 +63,34 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        {/* 2-State Display Theme Toggle: Warm Paper | Dark Slate */}
-        <div
-          className="tpms-theme-switcher inline-flex items-center p-0.5 rounded-md bg-slate-100 border border-slate-200 shrink-0"
-          role="group"
-          aria-label="Display theme"
-        >
-          {THEME_OPTIONS.map((opt) => {
-            const Icon = opt.icon;
-            const active = theme === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setTheme(opt.id)}
-                title={opt.title}
-                aria-label={`${opt.label} theme`}
-                aria-pressed={active}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'tpms-theme-btn-active bg-teal-700 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden lg:inline">{opt.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
         {/* Notification Bell */}
         <button
           type="button"
           onClick={onOpenNotifications}
-          className="relative p-2 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
-          title="Notifications, Suggestions & Announcements"
-          aria-label="Open notifications"
+          className={`relative p-2 rounded-md border transition-colors ${
+            unreadCount > 0
+              ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 hover:text-rose-800'
+              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+          title={
+            unreadCount > 0
+              ? `${unreadCount} unread notification${unreadCount === 1 ? '' : 's'} — Click to view`
+              : 'Notifications, Suggestions & Announcements'
+          }
+          aria-label={
+            unreadCount > 0 ? `Open notifications (${unreadCount} unread)` : 'Open notifications'
+          }
         >
           <Bell className="w-4 h-4" />
           {unreadCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono flex items-center justify-center">
-              {unreadCount > 99 ? '99+' : unreadCount}
+            <span className="absolute -top-1 -right-1 flex items-center justify-center">
+              <span
+                className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-60"
+                aria-hidden="true"
+              />
+              <span className="relative min-w-[20px] h-[20px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-bold font-mono leading-none flex items-center justify-center shadow-sm ring-2 ring-white">
+                {unreadLabel}
+              </span>
             </span>
           )}
         </button>
