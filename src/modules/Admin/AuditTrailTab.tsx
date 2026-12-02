@@ -7,8 +7,16 @@ import {
   RotateCcw,
   ShieldAlert,
   ChevronDown,
+  ChevronUp,
+  Calendar,
 } from 'lucide-react';
-import { AuditLogEntry, ColumnDef } from '../../types/tpms';
+import {
+  AuditLogEntry,
+  ColumnDef,
+  JobHistoryEntry,
+  StaffMember,
+  TaxJob,
+} from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { useColumnVisibility } from '../../hooks/useColumnVisibility';
@@ -26,7 +34,10 @@ const AUDIT_COLUMNS: ColumnDef[] = [
   { key: 'details', label: 'Details', defaultVisible: true },
 ];
 
-interface NormalizedAuditRow {
+const DEFAULT_VISIBLE_LIMIT = 200;
+const LOAD_OLDER_STEP = 200;
+
+export interface NormalizedAuditRow {
   id: string;
   timestampMs: number;
   timestampDisplay: string;
@@ -123,7 +134,175 @@ function parseLegacyUserLabel(rawUser: string): { name: string; email: string } 
   return { name: s, email: '' };
 }
 
-export const AuditTrailTab: React.FC = () => {
+function parseLocalDateBound(isoDate: string, endOfDay: boolean): number | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = endOfDay
+    ? new Date(y, m - 1, d, 23, 59, 59, 999)
+    : new Date(y, m - 1, d, 0, 0, 0, 0);
+  const ms = dt.getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * Shared combiner used by both StaffSettingsView (for exact sub-tab badge count)
+ * and AuditTrailTab (for rendering & full export).
+ */
+export function buildCombinedAuditRows(
+  auditLogs: AuditLogEntry[],
+  history: JobHistoryEntry[],
+  jobs: TaxJob[],
+  staff: StaffMember[]
+): NormalizedAuditRow[] {
+  const staffByEmail = new Map<string, { staffId: string; staffName: string }>();
+  for (const s of staff) {
+    if (s.email) {
+      staffByEmail.set(s.email.trim().toLowerCase(), {
+        staffId: s.staffId || '',
+        staffName: s.staffName || '',
+      });
+    }
+  }
+
+  const jobsById = new Map<
+    string,
+    { jobCode: string; module: string; clientId: string; clientName: string }
+  >();
+  for (const j of jobs) {
+    jobsById.set(j.id, {
+      jobCode: j.jobCode || j.id,
+      module: j.module || 'Jobs',
+      clientId: j.clientId || '',
+      clientName: j.clientName || '',
+    });
+  }
+
+  const rows: NormalizedAuditRow[] = [];
+  // O(1) lookup index for deduplicating mirrored `history` records within 15 seconds
+  const auditTimestampsByRecordId = new Map<string, number[]>();
+
+  for (const entry of auditLogs) {
+    const ms = entry.timestamp?.toMillis?.() ?? 0;
+    const matchedStaff = entry.userEmail
+      ? staffByEmail.get(entry.userEmail.trim().toLowerCase())
+      : undefined;
+    const userStaffId = entry.userStaffId || matchedStaff?.staffId || '';
+    const userName = entry.userName || matchedStaff?.staffName || entry.userEmail || 'System';
+    const userEmail = entry.userEmail || '';
+    const userDisplay = userStaffId ? `${userStaffId} — ${userName}` : userName;
+    const recordId = entry.recordId || '—';
+    const clientPart = [entry.clientId, entry.clientName].filter(Boolean).join(' · ');
+    const recordClientDisplay = clientPart ? `${recordId} (${clientPart})` : recordId;
+
+    rows.push({
+      id: `aud_${entry.id}`,
+      timestampMs: ms,
+      timestampDisplay: formatAuditTimestamp(ms),
+      userDisplay,
+      userName,
+      userStaffId,
+      userEmail,
+      module: entry.module || 'General',
+      action: formatActionLabel(entry.action),
+      recordId,
+      clientId: entry.clientId || '',
+      clientName: entry.clientName || '',
+      recordClientDisplay,
+      details: entry.details || '—',
+      source: 'auditLogs',
+    });
+
+    if (recordId && recordId !== '—') {
+      const list = auditTimestampsByRecordId.get(recordId);
+      if (list) list.push(ms);
+      else auditTimestampsByRecordId.set(recordId, [ms]);
+    }
+  }
+
+  const hasMirroredAudit = (key: string | undefined, targetMs: number): boolean => {
+    if (!key) return false;
+    const timestamps = auditTimestampsByRecordId.get(key);
+    if (!timestamps) return false;
+    for (const t of timestamps) {
+      if (Math.abs(t - targetMs) < 15000) return true;
+    }
+    return false;
+  };
+
+  for (const h of history) {
+    const hMs = h.timestamp?.toMillis?.() ?? 0;
+    const jobMeta = jobsById.get(h.jobId);
+    const resolvedRecordId =
+      h.jobId === 'BATCH_PIC_TRANSFER'
+        ? 'BATCH_PIC_TRANSFER'
+        : jobMeta?.jobCode || h.jobId || '—';
+
+    if (
+      hasMirroredAudit(resolvedRecordId, hMs) ||
+      (h.jobId !== resolvedRecordId && hasMirroredAudit(h.jobId, hMs))
+    ) {
+      continue;
+    }
+
+    const parsed = parseLegacyUserLabel(h.user);
+    const matchedStaff = parsed.email
+      ? staffByEmail.get(parsed.email.trim().toLowerCase())
+      : undefined;
+    const userStaffId = matchedStaff?.staffId || '';
+    const userName = matchedStaff?.staffName || parsed.name || 'System';
+    const userDisplay = userStaffId ? `${userStaffId} — ${userName}` : userName;
+
+    const isBatchTransfer = h.jobId === 'BATCH_PIC_TRANSFER';
+    const modName = isBatchTransfer
+      ? 'Client Master'
+      : jobMeta
+      ? `Jobs (${jobMeta.module})`
+      : 'Jobs';
+    const actionLabel = isBatchTransfer ? 'Batch PIC Handover' : formatActionLabel(h.action);
+    const clientId = jobMeta?.clientId || '';
+    const clientName = jobMeta?.clientName || '';
+    const clientPart = [clientId, clientName].filter(Boolean).join(' · ');
+    const recordClientDisplay = clientPart
+      ? `${resolvedRecordId} (${clientPart})`
+      : resolvedRecordId;
+
+    const statusSuffix =
+      !isBatchTransfer &&
+      h.oldStatus &&
+      h.newStatus &&
+      h.oldStatus !== h.newStatus &&
+      !h.remarks?.includes(h.newStatus)
+        ? ` (${h.oldStatus} → ${h.newStatus})`
+        : '';
+
+    rows.push({
+      id: `hist_${h.id}`,
+      timestampMs: hMs,
+      timestampDisplay: formatAuditTimestamp(hMs),
+      userDisplay,
+      userName,
+      userStaffId,
+      userEmail: parsed.email,
+      module: modName,
+      action: actionLabel,
+      recordId: resolvedRecordId,
+      clientId,
+      clientName,
+      recordClientDisplay,
+      details: `${h.remarks || actionLabel}${statusSuffix}`,
+      source: 'history',
+    });
+  }
+
+  rows.sort((a, b) => b.timestampMs - a.timestampMs);
+  return rows;
+}
+
+interface AuditTrailTabProps {
+  precomputedRows?: NormalizedAuditRow[];
+}
+
+export const AuditTrailTab: React.FC<AuditTrailTabProps> = ({ precomputedRows }) => {
   const { canAccessAdmin } = useAuth();
   const { auditLogs, history, jobs, staff } = useData();
 
@@ -131,146 +310,19 @@ export const AuditTrailTab: React.FC = () => {
   const [moduleFilter, setModuleFilter] = useState('');
   const [userFilter, setUserFilter] = useState('');
   const [actionFilter, setActionFilter] = useState('');
-  const [displayLimit, setDisplayLimit] = useState(100);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [displayLimit, setDisplayLimit] = useState(DEFAULT_VISIBLE_LIMIT);
+  const [showAllLoaded, setShowAllLoaded] = useState(false);
 
   const colVis = useColumnVisibility('admin_audit_trail', AUDIT_COLUMNS);
 
-  const staffByEmail = useMemo(() => {
-    const map = new Map<string, { staffId: string; staffName: string }>();
-    for (const s of staff) {
-      if (s.email) {
-        map.set(s.email.trim().toLowerCase(), {
-          staffId: s.staffId || '',
-          staffName: s.staffName || '',
-        });
-      }
-    }
-    return map;
-  }, [staff]);
+  const computedRows = useMemo<NormalizedAuditRow[]>(() => {
+    if (precomputedRows) return precomputedRows;
+    return buildCombinedAuditRows(auditLogs, history, jobs, staff);
+  }, [precomputedRows, auditLogs, history, jobs, staff]);
 
-  const jobsById = useMemo(() => {
-    const map = new Map<string, { jobCode: string; module: string; clientId: string; clientName: string }>();
-    for (const j of jobs) {
-      map.set(j.id, {
-        jobCode: j.jobCode || j.id,
-        module: j.module || 'Jobs',
-        clientId: j.clientId || '',
-        clientName: j.clientName || '',
-      });
-    }
-    return map;
-  }, [jobs]);
-
-  // Combine live auditLogs collection with legacy job/handover history entries (deduplicated), sorted newest first
-  const allRows = useMemo<NormalizedAuditRow[]>(() => {
-    const rows: NormalizedAuditRow[] = [];
-
-    const fromAuditEntry = (entry: AuditLogEntry): NormalizedAuditRow => {
-      const ms = entry.timestamp?.toMillis?.() ?? 0;
-      const matchedStaff = entry.userEmail
-        ? staffByEmail.get(entry.userEmail.trim().toLowerCase())
-        : undefined;
-      const userStaffId = entry.userStaffId || matchedStaff?.staffId || '';
-      const userName = entry.userName || matchedStaff?.staffName || entry.userEmail || 'System';
-      const userEmail = entry.userEmail || '';
-      const userDisplay = userStaffId
-        ? `${userStaffId} — ${userName}`
-        : userName;
-      const clientPart = [entry.clientId, entry.clientName].filter(Boolean).join(' · ');
-      const recordClientDisplay = clientPart
-        ? `${entry.recordId} (${clientPart})`
-        : entry.recordId || '—';
-
-      return {
-        id: `aud_${entry.id}`,
-        timestampMs: ms,
-        timestampDisplay: formatAuditTimestamp(ms),
-        userDisplay,
-        userName,
-        userStaffId,
-        userEmail,
-        module: entry.module || 'General',
-        action: formatActionLabel(entry.action),
-        recordId: entry.recordId || '—',
-        clientId: entry.clientId || '',
-        clientName: entry.clientName || '',
-        recordClientDisplay,
-        details: entry.details || '—',
-        source: 'auditLogs',
-      };
-    };
-
-    for (const entry of auditLogs) {
-      rows.push(fromAuditEntry(entry));
-    }
-
-    // Include historical `history` entries not already mirrored in `auditLogs`
-    for (const h of history) {
-      const hMs = h.timestamp?.toMillis?.() ?? 0;
-      const jobMeta = jobsById.get(h.jobId);
-      const resolvedRecordId =
-        h.jobId === 'BATCH_PIC_TRANSFER'
-          ? 'BATCH_PIC_TRANSFER'
-          : jobMeta?.jobCode || h.jobId || '—';
-
-      // Skip if an auditLogs entry already captured this exact record within 15 seconds
-      const isMirrored = rows.some(
-        (r) =>
-          r.source === 'auditLogs' &&
-          (r.recordId === resolvedRecordId || r.recordId === h.jobId) &&
-          Math.abs(r.timestampMs - hMs) < 15000
-      );
-      if (isMirrored) continue;
-
-      const parsed = parseLegacyUserLabel(h.user);
-      const matchedStaff = parsed.email
-        ? staffByEmail.get(parsed.email.trim().toLowerCase())
-        : undefined;
-      const userStaffId = matchedStaff?.staffId || '';
-      const userName = matchedStaff?.staffName || parsed.name || 'System';
-      const userDisplay = userStaffId ? `${userStaffId} — ${userName}` : userName;
-
-      const isBatchTransfer = h.jobId === 'BATCH_PIC_TRANSFER';
-      const modName = isBatchTransfer
-        ? 'Client Master'
-        : jobMeta
-        ? `Jobs (${jobMeta.module})`
-        : 'Jobs';
-      const actionLabel = isBatchTransfer ? 'Batch PIC Handover' : formatActionLabel(h.action);
-      const clientId = jobMeta?.clientId || '';
-      const clientName = jobMeta?.clientName || '';
-      const clientPart = [clientId, clientName].filter(Boolean).join(' · ');
-      const recordClientDisplay = clientPart
-        ? `${resolvedRecordId} (${clientPart})`
-        : resolvedRecordId;
-
-      const statusSuffix =
-        !isBatchTransfer && h.oldStatus && h.newStatus && h.oldStatus !== h.newStatus && !h.remarks?.includes(h.newStatus)
-          ? ` (${h.oldStatus} → ${h.newStatus})`
-          : '';
-
-      rows.push({
-        id: `hist_${h.id}`,
-        timestampMs: hMs,
-        timestampDisplay: formatAuditTimestamp(hMs),
-        userDisplay,
-        userName,
-        userStaffId,
-        userEmail: parsed.email,
-        module: modName,
-        action: actionLabel,
-        recordId: resolvedRecordId,
-        clientId,
-        clientName,
-        recordClientDisplay,
-        details: `${h.remarks || actionLabel}${statusSuffix}`,
-        source: 'history',
-      });
-    }
-
-    rows.sort((a, b) => b.timestampMs - a.timestampMs);
-    return rows;
-  }, [auditLogs, history, jobsById, staffByEmail]);
+  const allRows = computedRows;
 
   const distinctModules = useMemo(() => {
     const set = new Set<string>();
@@ -298,10 +350,15 @@ export const AuditTrailTab: React.FC = () => {
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const fromMs = parseLocalDateBound(fromDate, false);
+    const toMs = parseLocalDateBound(toDate, true);
+
     return allRows.filter((r) => {
       if (moduleFilter && r.module !== moduleFilter) return false;
       if (userFilter && r.userDisplay !== userFilter) return false;
       if (actionFilter && r.action !== actionFilter) return false;
+      if (fromMs !== null && (!r.timestampMs || r.timestampMs < fromMs)) return false;
+      if (toMs !== null && (!r.timestampMs || r.timestampMs > toMs)) return false;
       if (q) {
         const hay = [
           r.timestampDisplay,
@@ -320,7 +377,7 @@ export const AuditTrailTab: React.FC = () => {
       }
       return true;
     });
-  }, [allRows, search, moduleFilter, userFilter, actionFilter]);
+  }, [allRows, search, moduleFilter, userFilter, actionFilter, fromDate, toDate]);
 
   const valueGetters = useMemo(
     () => ({
@@ -336,13 +393,15 @@ export const AuditTrailTab: React.FC = () => {
 
   const excelTable = useExcelTableFilters(filteredRows, valueGetters);
   const displayedRows = excelTable.rows;
+
   const visibleRows = useMemo(
-    () => displayedRows.slice(0, displayLimit),
-    [displayedRows, displayLimit]
+    () => (showAllLoaded ? displayedRows : displayedRows.slice(0, displayLimit)),
+    [displayedRows, showAllLoaded, displayLimit]
   );
 
   const visibleCols = AUDIT_COLUMNS.filter((c) => colVis.visibleColumns[c.key]);
 
+  // Always exports ALL matching records across active filters (never truncated by the 200-row table view)
   const buildExportRows = () =>
     displayedRows.map((r) => ({
       timestamp: r.timestampDisplay,
@@ -352,6 +411,22 @@ export const AuditTrailTab: React.FC = () => {
       recordClient: r.recordClientDisplay,
       details: r.details,
     }));
+
+  const resetPagination = () => {
+    setShowAllLoaded(false);
+    setDisplayLimit(DEFAULT_VISIBLE_LIMIT);
+  };
+
+  const resetAllFilters = () => {
+    setSearch('');
+    setModuleFilter('');
+    setUserFilter('');
+    setActionFilter('');
+    setFromDate('');
+    setToDate('');
+    excelTable.resetColumnFilters();
+    resetPagination();
+  };
 
   if (!canAccessAdmin) {
     return (
@@ -368,12 +443,23 @@ export const AuditTrailTab: React.FC = () => {
   }
 
   const todayStamp = new Date().toISOString().slice(0, 10);
+  const hasFilters = Boolean(
+    search ||
+      moduleFilter ||
+      userFilter ||
+      actionFilter ||
+      fromDate ||
+      toDate ||
+      excelTable.hasActiveColumnFilters
+  );
+  const isTruncated = !showAllLoaded && displayedRows.length > visibleRows.length;
+  const remainingCount = Math.max(0, displayedRows.length - visibleRows.length);
 
   return (
     <div className="space-y-3">
-      {/* Read-Only Notice Bar */}
+      {/* Read-Only Notice Bar + Lightweight View Toggle */}
       <div className="px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-slate-700">
+        <div className="flex items-center gap-2 text-slate-700 flex-wrap">
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200/80 text-slate-800 font-semibold text-[11px]">
             <Lock className="w-3 h-3" />
             Read-Only Audit Log
@@ -383,30 +469,57 @@ export const AuditTrailTab: React.FC = () => {
             handovers (newest first).
           </span>
         </div>
-        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-          {displayedRows.length.toLocaleString()} / {allRows.length.toLocaleString()} entries
-        </span>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+            Showing <span className="font-semibold text-slate-900">{visibleRows.length.toLocaleString()}</span> of{' '}
+            <span className="font-semibold text-slate-900">{displayedRows.length.toLocaleString()}</span>
+            {displayedRows.length !== allRows.length && (
+              <span className="text-slate-400"> ({allRows.length.toLocaleString()} total)</span>
+            )}{' '}
+            entries
+          </span>
+          {displayedRows.length > DEFAULT_VISIBLE_LIMIT && (
+            <button
+              type="button"
+              onClick={() => {
+                if (showAllLoaded) {
+                  resetPagination();
+                } else {
+                  setShowAllLoaded(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                showAllLoaded
+                  ? 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {showAllLoaded ? (
+                <>
+                  <ChevronUp className="w-3 h-3" />
+                  Latest {DEFAULT_VISIBLE_LIMIT} Only
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3 h-3" />
+                  Show All Loaded ({displayedRows.length.toLocaleString()})
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Toolbar: Search, Module/User/Action Filters, Export Excel & CSV */}
+      {/* Toolbar: Search, Date Range, Module/User/Action Filters, Full Export Excel & CSV */}
       <RegisterToolbar
         searchValue={search}
         onSearchChange={(val) => {
           setSearch(val);
-          setDisplayLimit(100);
+          resetPagination();
         }}
         searchPlaceholder="Search timestamp, user, module, action, record ID, client, or details..."
-        hasActiveFilters={Boolean(
-          search || moduleFilter || userFilter || actionFilter || excelTable.hasActiveColumnFilters
-        )}
-        onResetFilters={() => {
-          setSearch('');
-          setModuleFilter('');
-          setUserFilter('');
-          setActionFilter('');
-          excelTable.resetColumnFilters();
-          setDisplayLimit(100);
-        }}
+        hasActiveFilters={hasFilters}
+        onResetFilters={resetAllFilters}
         columns={AUDIT_COLUMNS}
         visibleColumns={colVis.visibleColumns}
         onToggleColumn={colVis.toggleColumn}
@@ -424,7 +537,7 @@ export const AuditTrailTab: React.FC = () => {
         onPrint={() =>
           printRegisterHtml(
             'Practice Audit Trail',
-            `Read-only activity log — ${displayedRows.length} records (newest first)`,
+            `Read-only activity log — ${displayedRows.length.toLocaleString()} records (newest first)`,
             visibleCols,
             buildExportRows(),
             false
@@ -433,7 +546,7 @@ export const AuditTrailTab: React.FC = () => {
         onSavePdf={() =>
           printRegisterHtml(
             'Practice Audit Trail',
-            `Read-only activity log — ${displayedRows.length} records (newest first)`,
+            `Read-only activity log — ${displayedRows.length.toLocaleString()} records (newest first)`,
             visibleCols,
             buildExportRows(),
             true
@@ -441,11 +554,43 @@ export const AuditTrailTab: React.FC = () => {
         }
         filters={
           <>
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 bg-slate-50 border border-slate-200 rounded-md">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 whitespace-nowrap">
+                <span>From</span>
+                <input
+                  type="date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(e) => {
+                    setFromDate(e.target.value);
+                    resetPagination();
+                  }}
+                  aria-label="From Date"
+                  className="bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-700 focus:outline-none focus:border-teal-700"
+                />
+              </label>
+              <span className="text-slate-300">–</span>
+              <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 whitespace-nowrap">
+                <span>To</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(e) => {
+                    setToDate(e.target.value);
+                    resetPagination();
+                  }}
+                  aria-label="To Date"
+                  className="bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-700 focus:outline-none focus:border-teal-700"
+                />
+              </label>
+            </div>
             <select
               value={moduleFilter}
               onChange={(e) => {
                 setModuleFilter(e.target.value);
-                setDisplayLimit(100);
+                resetPagination();
               }}
               aria-label="Filter by Module"
               className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
@@ -461,7 +606,7 @@ export const AuditTrailTab: React.FC = () => {
               value={userFilter}
               onChange={(e) => {
                 setUserFilter(e.target.value);
-                setDisplayLimit(100);
+                resetPagination();
               }}
               aria-label="Filter by User / Staff"
               className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700 max-w-[200px]"
@@ -477,7 +622,7 @@ export const AuditTrailTab: React.FC = () => {
               value={actionFilter}
               onChange={(e) => {
                 setActionFilter(e.target.value);
-                setDisplayLimit(100);
+                resetPagination();
               }}
               aria-label="Filter by Action"
               className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700"
@@ -504,6 +649,7 @@ export const AuditTrailTab: React.FC = () => {
                   buildExportRows()
                 )
               }
+              title={`Export all ${displayedRows.length.toLocaleString()} matching audit entries to Excel`}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap disabled:opacity-50"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -519,6 +665,7 @@ export const AuditTrailTab: React.FC = () => {
                   buildExportRows()
                 )
               }
+              title={`Export all ${displayedRows.length.toLocaleString()} matching audit entries to CSV`}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap disabled:opacity-50"
             >
               <FileDown className="w-3.5 h-3.5" />
@@ -582,18 +729,12 @@ export const AuditTrailTab: React.FC = () => {
                   <p className="text-[11px] text-slate-500 mt-1">
                     {allRows.length === 0
                       ? 'Live edits, data imports, status updates, and portfolio handovers will appear here automatically.'
-                      : 'Try clearing the search query or module/user filters.'}
+                      : 'Try adjusting the date range, search query, or module/user filters.'}
                   </p>
-                  {(search || moduleFilter || userFilter || actionFilter) && (
+                  {hasFilters && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSearch('');
-                        setModuleFilter('');
-                        setUserFilter('');
-                        setActionFilter('');
-                        excelTable.resetColumnFilters();
-                      }}
+                      onClick={resetAllFilters}
                       className="mt-3 inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-md"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -677,29 +818,46 @@ export const AuditTrailTab: React.FC = () => {
           </tbody>
         </table>
 
-        {displayedRows.length > displayLimit && (
-          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
-            <span className="text-slate-500">
-              Showing {visibleRows.length.toLocaleString()} of{' '}
-              {displayedRows.length.toLocaleString()} matching entries
+        {isTruncated && (
+          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              Showing latest <span className="font-mono font-semibold text-slate-900">{visibleRows.length.toLocaleString()}</span> of{' '}
+              <span className="font-mono font-semibold text-slate-900">{displayedRows.length.toLocaleString()}</span> matching entries
+              <span className="text-slate-400"> · Export Excel / CSV includes all {displayedRows.length.toLocaleString()} matching records</span>
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setDisplayLimit((prev) => prev + 100)}
+                onClick={() => setDisplayLimit((prev) => prev + LOAD_OLDER_STEP)}
                 className="inline-flex items-center gap-1 px-3 py-1 font-semibold text-teal-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-md"
               >
                 <ChevronDown className="w-3.5 h-3.5" />
-                Load 100 More
+                Load Older Entries (+{Math.min(LOAD_OLDER_STEP, remainingCount).toLocaleString()})
               </button>
               <button
                 type="button"
-                onClick={() => setDisplayLimit(displayedRows.length)}
-                className="px-2.5 py-1 font-medium text-slate-600 hover:text-slate-900"
+                onClick={() => setShowAllLoaded(true)}
+                className="px-2.5 py-1 font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md"
               >
-                Show All
+                Show All Loaded ({displayedRows.length.toLocaleString()})
               </button>
             </div>
+          </div>
+        )}
+
+        {showAllLoaded && displayedRows.length > DEFAULT_VISIBLE_LIMIT && (
+          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              Showing all <span className="font-mono font-semibold text-slate-900">{displayedRows.length.toLocaleString()}</span> matching entries
+            </span>
+            <button
+              type="button"
+              onClick={resetPagination}
+              className="inline-flex items-center gap-1 px-3 py-1 font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+              Collapse to Latest {DEFAULT_VISIBLE_LIMIT}
+            </button>
           </div>
         )}
       </div>

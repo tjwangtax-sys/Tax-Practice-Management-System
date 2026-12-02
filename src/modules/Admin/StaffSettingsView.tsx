@@ -37,7 +37,7 @@ import { StatusPill } from '../../components/StatusPill';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import { DataImportTab } from './DataImportTab';
-import { AuditTrailTab } from './AuditTrailTab';
+import { AuditTrailTab, buildCombinedAuditRows } from './AuditTrailTab';
 
 const STAFF_COLUMNS: ColumnDef[] = [
   { key: 'staffId', label: 'Staff ID', defaultVisible: true },
@@ -71,8 +71,10 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   const {
     staff,
     clients,
+    jobs,
     settings,
     auditLogs,
+    history,
     writeAuditLog,
     saveStaffMember,
     deleteStaffMember,
@@ -209,6 +211,11 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   const settingsExcel = useExcelTableFilters(filteredSettings, settingsValueGetters);
   const displayedStaff = staffExcel.rows;
   const displayedSettings = settingsExcel.rows;
+
+  const combinedAuditRows = useMemo(
+    () => buildCombinedAuditRows(auditLogs, history, jobs, staff),
+    [auditLogs, history, jobs, staff]
+  );
 
   const activeTab: 'staff' | 'settings' | 'import' | 'audit' = tab;
 
@@ -636,8 +643,10 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
             >
               <History className="w-3.5 h-3.5" />
               Audit Trail
-              {auditLogs.length > 0 && (
-                <span className="ml-0.5 font-mono text-slate-400">({auditLogs.length})</span>
+              {combinedAuditRows.length > 0 && (
+                <span className="ml-0.5 font-mono text-slate-400">
+                  ({combinedAuditRows.length.toLocaleString()})
+                </span>
               )}
             </button>
           )}
@@ -1253,7 +1262,9 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       {canAccessAdmin && activeTab === 'import' && <DataImportTab />}
 
       {/* TAB 4: READ-ONLY AUDIT TRAIL (Admin & Manager-HOD) */}
-      {canAccessAdmin && activeTab === 'audit' && <AuditTrailTab />}
+      {canAccessAdmin && activeTab === 'audit' && (
+        <AuditTrailTab precomputedRows={combinedAuditRows} />
+      )}
 
       {/* Add/Edit Staff Modal */}
       {staffModalOpen && (
