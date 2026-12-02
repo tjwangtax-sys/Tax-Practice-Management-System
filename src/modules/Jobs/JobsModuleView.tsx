@@ -10,6 +10,8 @@ import {
   RefreshCw,
   X,
   Pencil,
+  Table2,
+  Kanban,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -66,6 +68,7 @@ import {
 import { ClientModal } from '../ClientMaster/ClientModal';
 import { JobModal, JobModalTab } from './JobModal';
 import { BatchAddJobsModal, BatchModalVariant } from './BatchAddJobsModal';
+import { JobsBoardView } from './JobsBoardView';
 
 interface JobsModuleViewProps {
   mode: 'ALL' | JobModule;
@@ -767,6 +770,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
   const [monthPickerYear, setMonthPickerYear] = useState<string>('2026');
   const monthPopoverRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1);
+  const [viewMode, setViewMode] = useState<'table' | 'board'>('table');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalInitialTab, setModalInitialTab] = useState<JobModalTab>('basic');
@@ -1910,42 +1914,74 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
           </>
         }
         primaryAction={
-          !isReadOnly ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {!isNonCorporateJobView && (
-                <button
-                  type="button"
-                  disabled={recomputingBatch || scopedJobs.length === 0}
-                  onClick={() => void handleBatchRecomputeDeadlines()}
-                  title="Backfill missing FYE from Client Master, populate Audit Type (Unaudited / EPC) from Job Remarks, recalculate statutory/e-Filing/Final/MITRS deadlines, and mark jobs with submitted Form C + MITRS (Submitted or Self-Submit) as Completed"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md whitespace-nowrap disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${recomputingBatch ? 'animate-spin' : ''}`} />
-                  {recomputingBatch ? 'Re-computing...' : 'Re-compute Deadlines & Status'}
-                </button>
-              )}
-              {mode !== 'ALL' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setBatchModalVariant(mode === 'Individual' ? 'individual' : 'general')
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  Batch Add Jobs
-                </button>
-              )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div
+              className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-md"
+              role="group"
+              aria-label="Jobs view mode"
+            >
               <button
                 type="button"
-                onClick={() => openJobModal(null, 'basic')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  viewMode === 'table'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" />
-                Add {mode === 'ALL' ? 'Job' : mode}
+                <Table2 className="w-3.5 h-3.5" />
+                Table
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('board')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  viewMode === 'board'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5" />
+                Board
               </button>
             </div>
-          ) : undefined
+            {!isReadOnly && (
+              <>
+                {!isNonCorporateJobView && (
+                  <button
+                    type="button"
+                    disabled={recomputingBatch || scopedJobs.length === 0}
+                    onClick={() => void handleBatchRecomputeDeadlines()}
+                    title="Backfill missing FYE from Client Master, populate Audit Type (Unaudited / EPC) from Job Remarks, recalculate statutory/e-Filing/Final/MITRS deadlines, and mark jobs with submitted Form C + MITRS (Submitted or Self-Submit) as Completed"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${recomputingBatch ? 'animate-spin' : ''}`} />
+                    {recomputingBatch ? 'Re-computing...' : 'Re-compute Deadlines & Status'}
+                  </button>
+                )}
+                {mode !== 'ALL' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBatchModalVariant(mode === 'Individual' ? 'individual' : 'general')
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    Batch Add Jobs
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openJobModal(null, 'basic')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add {mode === 'ALL' ? 'Job' : mode}
+                </button>
+              </>
+            )}
+          </div>
         }
       />
 
@@ -1995,6 +2031,18 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         </div>
       )}
 
+      {viewMode === 'board' ? (
+        <JobsBoardView
+          jobs={displayedJobs}
+          clientLookup={clientLookup}
+          workDoneStatusByJobKey={workDoneStatusByJobKey}
+          todayStr={todayStr}
+          weekEndIso={weekEndIso}
+          loading={loading}
+          onSelectJob={(job) => openJobModal(job, 'basic')}
+        />
+      ) : (
+        <>
       <div className="max-h-[calc(100vh-64px)] overflow-auto relative bg-white border border-slate-200 rounded-lg">
         <table className="w-full text-xs border-collapse">
           <thead className="sticky top-0 z-20 bg-slate-50 shadow-sm border-b border-slate-200 text-slate-700">
@@ -2829,6 +2877,8 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
             </div>
           </div>
         )}
+        </>
+      )}
 
       <JobModal
         open={modalOpen}
