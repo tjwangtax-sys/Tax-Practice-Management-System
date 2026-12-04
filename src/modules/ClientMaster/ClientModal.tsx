@@ -13,6 +13,10 @@ import {
   Check,
   Link2,
   History,
+  ChevronDown,
+  ChevronUp,
+  Phone,
+  Users,
 } from 'lucide-react';
 import {
   BusinessHistoryItem,
@@ -20,11 +24,13 @@ import {
   ClientCategory,
   ClientRecord,
   FYE_MONTHS,
+  INDIVIDUAL_INCOME_TYPES,
   PartnershipPartnerItem,
   RelatedPersonItem,
   YaMonitoringItem,
   formatCurrencyRM,
   isClientInactive,
+  isPartnershipCategory,
   isSocietyCategory,
   normalizeClientCategory,
 } from '../../types/tpms';
@@ -38,6 +44,7 @@ import {
   formatDateDDMMYYYY,
   formatFyeTwoDigit,
   formatOverdueLabel,
+  getDefaultIndividualJobType,
   getStagePillClasses,
   getSubmissionStatusPillClasses,
   getYaSequencePillClasses,
@@ -115,6 +122,7 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     sstNo: '',
     email: '',
     phone: '',
+    secondaryPhone: '',
     dateOfIncorporation: '',
     dateOfCommencementBusiness: '',
     dateOfEngagement: new Date().toISOString().slice(0, 10),
@@ -159,6 +167,7 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     spouseName: '',
     spouseTin: '',
     employerDetails: '',
+    incomeTypes: [],
     contactPerson: '',
     correspondenceAddress: '',
     businessHistory: [],
@@ -171,6 +180,36 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
 
 function makeRowId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function isRowOperating(row: BusinessHistoryItem): boolean {
+  if ((row.endDate || '').trim()) return false;
+  const st = (row.status || '').trim().toLowerCase();
+  return !st || st === 'operating' || st === 'active';
+}
+
+function findPrimaryBusinessRowIndex(rows: BusinessHistoryItem[]): number {
+  if (rows.length === 0) return -1;
+  const operatingIdx = rows.findIndex(isRowOperating);
+  if (operatingIdx >= 0) return operatingIdx;
+  const nonClosedIdx = rows.findIndex((r) => {
+    if ((r.endDate || '').trim()) return false;
+    const st = (r.status || '').trim().toLowerCase();
+    return st !== 'ceased' && st !== 'closed / ceased' && st !== 'closed';
+  });
+  if (nonClosedIdx >= 0) return nonClosedIdx;
+  return 0;
+}
+
+function applyRowToSection5Fields(row: BusinessHistoryItem) {
+  return {
+    businessName: row.businessName ?? '',
+    businessType: row.businessType ?? '',
+    businessSsmNo: row.ssmNo ?? '',
+    businessENumber: row.eNumber ?? '',
+    businessStartDate: row.startDate ?? '',
+    businessStatus: row.status ?? '',
+  };
 }
 
 export const ClientModal: React.FC<ClientModalProps> = ({
@@ -186,6 +225,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   const [tab, setTab] = useState<ModalTab>('details');
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>('basic');
+  const [showSection5Contact, setShowSection5Contact] = useState(false);
   const [form, setForm] = useState<ClientFormState>(() => createEmptyClient(defaultCategory));
   const [editingManualYaId, setEditingManualYaId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -196,6 +236,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     if (!open) return;
     setTab('details');
     setDetailsSubTab('basic');
+    setShowSection5Contact(false);
     setEditingManualYaId(null);
     setError(null);
     if (client) {
@@ -218,6 +259,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         sstNo: client.sstNo ?? '',
         email: client.email ?? '',
         phone: client.phone ?? '',
+        secondaryPhone: client.secondaryPhone ?? '',
         dateOfIncorporation: client.dateOfIncorporation ?? '',
         dateOfCommencementBusiness: client.dateOfCommencementBusiness ?? '',
         dateOfEngagement: client.dateOfEngagement ?? '',
@@ -262,6 +304,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         spouseName: client.spouseName ?? '',
         spouseTin: client.spouseTin ?? '',
         employerDetails: client.employerDetails ?? '',
+        incomeTypes: Array.isArray(client.incomeTypes) ? client.incomeTypes : [],
         contactPerson: client.contactPerson ?? '',
         correspondenceAddress: client.correspondenceAddress ?? '',
         businessHistory: Array.isArray(client.businessHistory) ? client.businessHistory : [],
@@ -347,7 +390,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   );
   const businessStatusOptions = buildDynamicSelectOptions(
     getSettingsByGroup('BUSINESS_STATUS'),
-    ['Operating', 'Dormant', 'Ceased'],
+    ['Operating', 'Dormant', 'Closed / Ceased', 'Ceased'],
     form.businessStatus
   );
   const firstYaStatusOptions = buildDynamicSelectOptions(
@@ -405,20 +448,157 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     }
   };
 
+  // Two-way sync between Section 5 Business Registration fields and primary Business History row
+  const updateSection5BusinessField = (
+    field:
+      | 'businessName'
+      | 'businessType'
+      | 'businessSsmNo'
+      | 'businessENumber'
+      | 'businessStartDate'
+      | 'businessStatus',
+    value: string
+  ) => {
+    setForm((prev) => {
+      const nextForm: ClientFormState = { ...prev, [field]: value };
+      const fieldToRowKey: Record<typeof field, keyof BusinessHistoryItem> = {
+        businessName: 'businessName',
+        businessType: 'businessType',
+        businessSsmNo: 'ssmNo',
+        businessENumber: 'eNumber',
+        businessStartDate: 'startDate',
+        businessStatus: 'status',
+      };
+
+      const historyCopy = [...prev.businessHistory];
+      if (historyCopy.length === 0) {
+        historyCopy.push({
+          id: makeRowId('bh'),
+          businessName: nextForm.businessName,
+          businessType: nextForm.businessType,
+          ssmNo: nextForm.businessSsmNo,
+          eNumber: nextForm.businessENumber,
+          startDate: nextForm.businessStartDate,
+          endDate: '',
+          status: nextForm.businessStatus || 'Operating',
+          remarks: '',
+        });
+      } else {
+        const primaryIdx = findPrimaryBusinessRowIndex(historyCopy);
+        const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+        historyCopy[targetIdx] = {
+          ...historyCopy[targetIdx],
+          [fieldToRowKey[field]]: value,
+        };
+      }
+
+      return {
+        ...nextForm,
+        businessHistory: historyCopy,
+      };
+    });
+  };
+
+  const updateBusinessHistoryRow = (idx: number, patch: Partial<BusinessHistoryItem>) => {
+    setForm((prev) => {
+      if (idx < 0 || idx >= prev.businessHistory.length) return prev;
+      const prevPrimaryIdx = findPrimaryBusinessRowIndex(prev.businessHistory);
+      const nextHistory = [...prev.businessHistory];
+      const merged: BusinessHistoryItem = {
+        ...nextHistory[idx],
+        ...patch,
+      };
+      // Automatically mark row as Closed / Ceased whenever an End Date is entered
+      if (patch.endDate !== undefined && patch.endDate.trim() !== '') {
+        merged.status = 'Closed / Ceased';
+      }
+      nextHistory[idx] = merged;
+
+      const operatingIdx = nextHistory.findIndex(isRowOperating);
+      if (operatingIdx >= 0) {
+        return {
+          ...prev,
+          ...applyRowToSection5Fields(nextHistory[operatingIdx]),
+          businessHistory: nextHistory,
+        };
+      }
+      if (idx === prevPrimaryIdx) {
+        return {
+          ...prev,
+          ...applyRowToSection5Fields(merged),
+          businessHistory: nextHistory,
+        };
+      }
+      return {
+        ...prev,
+        businessHistory: nextHistory,
+      };
+    });
+  };
+
+  const removeBusinessHistoryRow = (idx: number) => {
+    setForm((prev) => {
+      const nextHistory = prev.businessHistory.filter((_, i) => i !== idx);
+      if (nextHistory.length === 0) {
+        return {
+          ...prev,
+          businessName: '',
+          businessType: '',
+          businessSsmNo: '',
+          businessENumber: '',
+          businessStartDate: '',
+          businessStatus: '',
+          businessHistory: [],
+        };
+      }
+      const nextPrimaryIdx = findPrimaryBusinessRowIndex(nextHistory);
+      const primaryRow = nextHistory[nextPrimaryIdx >= 0 ? nextPrimaryIdx : 0];
+      return {
+        ...prev,
+        ...applyRowToSection5Fields(primaryRow),
+        businessHistory: nextHistory,
+      };
+    });
+  };
+
+  const toggleIncomeType = (option: string) => {
+    if (isReadOnly) return;
+    setForm((prev) => {
+      const current = Array.isArray(prev.incomeTypes) ? prev.incomeTypes : [];
+      const exists = current.includes(option);
+      const nextTypes = exists ? current.filter((item) => item !== option) : [...current, option];
+      return { ...prev, incomeTypes: nextTypes };
+    });
+  };
+
   // Sub-tab array helpers
   const addBusinessHistory = () => {
-    const row: BusinessHistoryItem = {
-      id: makeRowId('bh'),
-      businessName: '',
-      businessType: 'Sole Proprietorship',
-      ssmNo: '',
-      eNumber: '',
-      startDate: '',
-      endDate: '',
-      status: 'Operating',
-      remarks: '',
-    };
-    setField('businessHistory', [...form.businessHistory, row]);
+    setForm((prev) => {
+      const hadOperating = prev.businessHistory.some(isRowOperating);
+      const row: BusinessHistoryItem = {
+        id: makeRowId('bh'),
+        businessName: '',
+        businessType: prev.category === 'Corporate' ? 'Sdn Bhd' : 'Sole Proprietorship',
+        ssmNo: '',
+        eNumber: '',
+        startDate: '',
+        endDate: '',
+        status: 'Operating',
+        remarks: '',
+      };
+      const nextHistory = [...prev.businessHistory, row];
+      if (!hadOperating) {
+        return {
+          ...prev,
+          ...applyRowToSection5Fields(row),
+          businessHistory: nextHistory,
+        };
+      }
+      return {
+        ...prev,
+        businessHistory: nextHistory,
+      };
+    });
   };
 
   const addRelatedPerson = () => {
@@ -465,7 +645,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       id: newId,
       ya: defaultYa,
       formType:
-        form.category === 'Individual'
+        isPartnershipCategory(form.category)
+          ? 'Form P'
+          : form.category === 'Individual'
           ? 'Form B'
           : isSocietyCategory(form.category)
           ? 'Form TF'
@@ -524,6 +706,29 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   const isInactive = isClientInactive(client?.clientStatus);
   const isSociety = isSocietyCategory(form.category);
+  const isPartnership = isPartnershipCategory(form.category);
+  const isIndividual = form.category === 'Individual';
+  const isCorporate = form.category === 'Corporate';
+  const selectedIncomeTypes = form.incomeTypes ?? [];
+  const hasEmploymentSelected = selectedIncomeTypes.includes('Employment (Form BE)');
+  const hasBusinessOrPartnershipSelected =
+    selectedIncomeTypes.includes('Business / Sole Prop (Form B)') ||
+    selectedIncomeTypes.includes('Partnership');
+  const showIndividualBusinessFields =
+    hasBusinessOrPartnershipSelected ||
+    form.businessHistory.length > 0 ||
+    Boolean((form.businessName || '').trim());
+  const highlightBusinessHistoryTab =
+    isIndividual && (hasBusinessOrPartnershipSelected || form.businessHistory.length > 0);
+  const highlightPartnershipPartnersTab = isPartnership;
+  const hasSavedContactDetails = Boolean(
+    (form.phone || '').trim() ||
+      (form.email || '').trim() ||
+      (form.secondaryPhone || '').trim()
+  );
+  const isMarried = (form.maritalStatus || '').toLowerCase().includes('married');
+  const defaultIndividualFormType = isIndividual ? getDefaultIndividualJobType(form) : null;
+  const primaryBusinessRowIdx = findPrimaryBusinessRowIndex(form.businessHistory);
   const showCancellationInBasic =
     isClientInactive(form.clientStatus) ||
     Boolean(
@@ -706,20 +911,41 @@ export const ClientModal: React.FC<ClientModalProps> = ({
               },
               { id: 'ya-monitoring', label: `YA Monitoring (${consolidatedYaRows.length})` },
             ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                tab === t.id
-                  ? 'border-teal-700 text-teal-800 bg-teal-50/40'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          ).map((t) => {
+            const isHighlightedBiz = t.id === 'business-history' && highlightBusinessHistoryTab;
+            const isHighlightedPartners =
+              t.id === 'partnership-partners' && highlightPartnershipPartnersTab;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  tab === t.id
+                    ? 'border-teal-700 text-teal-800 bg-teal-50/40'
+                    : isHighlightedPartners
+                    ? 'border-violet-400 text-violet-800 bg-violet-50/60 hover:bg-violet-50'
+                    : isHighlightedBiz
+                    ? 'border-amber-400 text-amber-800 bg-amber-50/60 hover:bg-amber-50'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                {isHighlightedBiz && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                    title="Business / Partnership income active"
+                  />
+                )}
+                {isHighlightedPartners && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-violet-500 shrink-0"
+                    title="Partnership client (Form P) — manage partners"
+                  />
+                )}
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Modal Body */}
@@ -795,6 +1021,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         >
                           <option value="Corporate">Corporate</option>
                           <option value="Individual">Individual</option>
+                          <option value="Partnership">Partnership</option>
                           <option value="Society">Society</option>
                           <option value="Other">Other</option>
                         </select>
@@ -1449,20 +1676,46 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                     <div className="pb-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-xs font-semibold text-slate-900">
-                          Business &amp; Individual Profile Details
+                          {isCorporate
+                            ? 'Company Business & Trade Registration Details'
+                            : isPartnership
+                            ? 'Partnership Profile & Trade Registration Details'
+                            : isIndividual
+                            ? 'Individual Profile, Income Types & Business Details'
+                            : 'Business & Registration Details'}
                         </h3>
                         <p className="text-[11px] text-slate-500 mt-0.5">
-                          NRIC/Passport, spouse &amp; employer info for individuals, and sole prop / trade business registration.
+                          {isCorporate
+                            ? 'Company trade name, business type, SSM/E-Number registration, and operating status (synced two-way with Business History).'
+                            : isPartnership
+                            ? 'Form P partnership trade registration and partner schedule management.'
+                            : isIndividual
+                            ? 'Select applicable LHDN income sources to show relevant employer, spouse, and sole prop / partnership fields.'
+                            : 'Trade registration details and linked business records.'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                        <span>Need multiple records? Use top tabs:</span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span>Top tabs:</span>
                         <button
                           type="button"
                           onClick={() => setTab('business-history')}
-                          className="text-teal-700 font-medium hover:underline"
+                          className={`font-medium hover:underline ${
+                            highlightBusinessHistoryTab ? 'text-amber-700 font-semibold' : 'text-teal-700'
+                          }`}
                         >
-                          Business History
+                          Business History ({form.businessHistory.length})
+                        </button>
+                        <span>·</span>
+                        <button
+                          type="button"
+                          onClick={() => setTab('partnership-partners')}
+                          className={`font-medium hover:underline ${
+                            highlightPartnershipPartnersTab
+                              ? 'text-violet-700 font-semibold'
+                              : 'text-teal-700'
+                          }`}
+                        >
+                          Partnership Partners ({form.partnershipPartners.length})
                         </button>
                         <span>·</span>
                         <button
@@ -1475,161 +1728,418 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                      <div>
-                        <label className={labelCls}>IC / Passport No. (Person No.)</label>
-                        <input
-                          type="text"
-                          maxLength={60}
-                          disabled={isReadOnly}
-                          value={form.personNo}
-                          onChange={(e) => setField('personNo', e.target.value)}
-                          placeholder="e.g. 820415-14-5123"
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Relationship</label>
-                        <input
-                          type="text"
-                          maxLength={80}
-                          disabled={isReadOnly}
-                          value={form.relationship}
-                          onChange={(e) => setField('relationship', e.target.value)}
-                          placeholder="e.g. Director / Shareholder / Spouse"
-                          className={inputCls}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Marital Status</label>
-                        <select
-                          disabled={isReadOnly}
-                          value={form.maritalStatus ?? ''}
-                          onChange={(e) => setField('maritalStatus', e.target.value)}
-                          className={inputCls}
+                    {/* Partnership (Form P) Quick Banner & Direct Partners Action */}
+                    {isPartnership && (
+                      <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-950">
+                              <Users className="w-3.5 h-3.5 text-violet-700" />
+                              Partnership Client (Form P)
+                            </span>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-violet-100 text-violet-800 border border-violet-200 text-[10px] font-semibold">
+                              Default Return: Form P
+                            </span>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-white text-violet-700 border border-violet-200 text-[10px] font-mono font-medium">
+                              Statutory Due: 30 Jun (e-Filing: 15 Jul)
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-violet-900/80">
+                            Enter partner names, IC/Company numbers, TINs, and profit-sharing percentages in the Partnership Partners schedule ({form.partnershipPartners.length} recorded).
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTab('partnership-partners')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-violet-700 hover:bg-violet-800 rounded-md shadow-xs transition-colors whitespace-nowrap shrink-0"
                         >
-                          <option value="">Select Marital Status</option>
-                          <option value="Single">Single</option>
-                          <option value="Married — Separate Assessment">Married — Separate Assessment</option>
-                          <option value="Married — Joint Assessment">Married — Joint Assessment</option>
-                          <option value="Divorced / Widowed">Divorced / Widowed</option>
-                          <option value="Not Applicable">Not Applicable</option>
-                        </select>
+                          Manage Partnership Partners →
+                        </button>
                       </div>
-                      <div>
-                        <label className={labelCls}>Spouse Name</label>
-                        <input
-                          type="text"
-                          maxLength={160}
-                          disabled={isReadOnly}
-                          value={form.spouseName ?? ''}
-                          onChange={(e) => setField('spouseName', e.target.value)}
-                          placeholder="Full name of spouse"
-                          className={inputCls}
-                        />
+                    )}
+
+                    {/* Collapsible Contact & Email Toggle Control (Hidden by Default, Two-Way Synced with Section 6) */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowSection5Contact((prev) => !prev)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                            showSection5Contact
+                              ? 'bg-teal-50 text-teal-800 border-teal-300 hover:bg-teal-100/70'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Phone className="w-3.5 h-3.5 text-teal-700" />
+                          <span>
+                            {showSection5Contact
+                              ? 'Hide Contact & Email'
+                              : 'Show Contact & Email'}
+                          </span>
+                          {hasSavedContactDetails && (
+                            <span
+                              className="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"
+                              title="Saved contact details on file"
+                            />
+                          )}
+                          {showSection5Contact ? (
+                            <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                        </button>
+
+                        {!showSection5Contact && hasSavedContactDetails && (
+                          <button
+                            type="button"
+                            onClick={() => setShowSection5Contact(true)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-50 hover:bg-teal-50/70 border border-slate-200 hover:border-teal-200 text-[11px] text-slate-600 hover:text-teal-800 transition-colors max-w-full"
+                            title="Click to quick-edit Contact & Email fields"
+                          >
+                            <span className="truncate max-w-[340px]">
+                              {[form.phone, form.email, form.secondaryPhone]
+                                .map((s) => (s || '').trim())
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                            <span className="text-[10px] font-semibold text-teal-700 shrink-0">
+                              Quick Edit
+                            </span>
+                          </button>
+                        )}
                       </div>
-                      <div>
-                        <label className={labelCls}>Spouse TIN</label>
-                        <input
-                          type="text"
-                          maxLength={60}
-                          disabled={isReadOnly}
-                          value={form.spouseTin ?? ''}
-                          onChange={(e) => setField('spouseTin', e.target.value)}
-                          placeholder="e.g. IG 12345678010"
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Employer Details</label>
-                        <input
-                          type="text"
-                          maxLength={250}
-                          disabled={isReadOnly}
-                          value={form.employerDetails ?? ''}
-                          onChange={(e) => setField('employerDetails', e.target.value)}
-                          placeholder="Employer Name / E-No."
-                          className={inputCls}
-                        />
-                      </div>
+
+                      {showSection5Contact && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-800">
+                              Quick Contact &amp; Email Details
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[10px] text-teal-700 font-medium">
+                              <Link2 className="w-3 h-3" />
+                              Synced two-way with Section 6 (Contact &amp; Other Info)
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                            <div>
+                              <label className={labelCls}>Mobile / WhatsApp No.</label>
+                              <input
+                                type="text"
+                                maxLength={60}
+                                disabled={isReadOnly}
+                                value={form.phone}
+                                onChange={(e) => setField('phone', e.target.value)}
+                                placeholder="+60 12-XXX XXXX"
+                                className={`${inputCls} font-mono`}
+                              />
+                            </div>
+                            <div>
+                              <label className={labelCls}>Personal / Primary Email</label>
+                              <input
+                                type="email"
+                                maxLength={160}
+                                disabled={isReadOnly}
+                                value={form.email}
+                                onChange={(e) => setField('email', e.target.value)}
+                                placeholder="name@email.com"
+                                className={inputCls}
+                              />
+                            </div>
+                            <div>
+                              <label className={labelCls}>
+                                Secondary / Office Contact No.{' '}
+                                <span className="text-[10px] text-slate-400 font-normal">
+                                  (Optional)
+                                </span>
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={60}
+                                disabled={isReadOnly}
+                                value={form.secondaryPhone ?? ''}
+                                onChange={(e) => setField('secondaryPhone', e.target.value)}
+                                placeholder="+60 3-XXXX XXXX"
+                                className={`${inputCls} font-mono`}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                      <div>
-                        <label className={labelCls}>Business Name</label>
-                        <input
-                          type="text"
-                          maxLength={200}
-                          disabled={isReadOnly}
-                          value={form.businessName}
-                          onChange={(e) => setField('businessName', e.target.value)}
-                          placeholder="Trade / Enterprise Name"
-                          className={inputCls}
-                        />
+                    {/* Individual Income Type Selector + Default Form Indicator */}
+                    {isIndividual && (
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <label className="text-xs font-semibold text-slate-800">
+                              Income Type (Multi-Select)
+                            </label>
+                            <p className="text-[11px] text-slate-500">
+                              Controls visible profile sections and auto-preselects Form BE, Form B, or Form M during job creation.
+                            </p>
+                          </div>
+                          {defaultIndividualFormType && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                defaultIndividualFormType === 'Form M'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : defaultIndividualFormType === 'Form B'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-sky-50 text-sky-700 border-sky-200'
+                              }`}
+                            >
+                              Default Return: {defaultIndividualFormType}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {INDIVIDUAL_INCOME_TYPES.map((opt) => {
+                            const active = selectedIncomeTypes.includes(opt);
+                            const activeStyle =
+                              opt === 'Non-Resident (Form M)'
+                                ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                : opt === 'Business / Sole Prop (Form B)'
+                                ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                : opt === 'Partnership'
+                                ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                                : opt === 'Rental / Investment'
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                : 'bg-sky-600 text-white border-sky-600 shadow-xs';
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                disabled={isReadOnly}
+                                onClick={() => toggleIncomeType(opt)}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                                  active
+                                    ? activeStyle
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                                } disabled:opacity-60 disabled:cursor-not-allowed`}
+                              >
+                                {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                <span>{opt}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div>
-                        <label className={labelCls}>Business Type</label>
-                        <input
-                          type="text"
-                          maxLength={80}
-                          disabled={isReadOnly}
-                          value={form.businessType}
-                          onChange={(e) => setField('businessType', e.target.value)}
-                          placeholder="e.g. Sdn Bhd / Sole Prop / Partnership / LLP"
-                          className={inputCls}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Business SSM No.</label>
-                        <input
-                          type="text"
-                          maxLength={60}
-                          disabled={isReadOnly}
-                          value={form.businessSsmNo}
-                          onChange={(e) => setField('businessSsmNo', e.target.value)}
-                          placeholder="SSM Registration No."
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Business E Number</label>
-                        <input
-                          type="text"
-                          maxLength={60}
-                          disabled={isReadOnly}
-                          value={form.businessENumber}
-                          onChange={(e) => setField('businessENumber', e.target.value)}
-                          placeholder="Business Employer E No."
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Business Start Date</label>
-                        <input
-                          type="date"
-                          disabled={isReadOnly}
-                          value={form.businessStartDate}
-                          onChange={(e) => setField('businessStartDate', e.target.value)}
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Business Status</label>
-                        <select
-                          disabled={isReadOnly}
-                          value={form.businessStatus}
-                          onChange={(e) => setField('businessStatus', e.target.value)}
-                          className={inputCls}
-                        >
-                          <option value="">Select Business Status</option>
-                          {businessStatusOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
+                    )}
+
+                    {/* Individual Profile Fields (Hidden for Corporate / Partnership) */}
+                    {isIndividual && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                        <div>
+                          <label className={labelCls}>IC / Passport No. (Person No.)</label>
+                          <input
+                            type="text"
+                            maxLength={60}
+                            disabled={isReadOnly}
+                            value={form.personNo}
+                            onChange={(e) => setField('personNo', e.target.value)}
+                            placeholder="e.g. 820415-14-5123"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelCls}>Relationship</label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            disabled={isReadOnly}
+                            value={form.relationship}
+                            onChange={(e) => setField('relationship', e.target.value)}
+                            placeholder="e.g. Director / Shareholder / Spouse"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelCls}>Marital Status</label>
+                          <select
+                            disabled={isReadOnly}
+                            value={form.maritalStatus ?? ''}
+                            onChange={(e) => setField('maritalStatus', e.target.value)}
+                            className={inputCls}
+                          >
+                            <option value="">Select Marital Status</option>
+                            <option value="Single">Single</option>
+                            <option value="Married">Married</option>
+                            <option value="Married — Separate Assessment">
+                              Married — Separate Assessment
                             </option>
-                          ))}
-                        </select>
+                            <option value="Married — Joint Assessment">
+                              Married — Joint Assessment
+                            </option>
+                            <option value="Divorced / Widowed">Divorced / Widowed</option>
+                            <option value="Not Applicable">Not Applicable</option>
+                          </select>
+                        </div>
+
+                        {hasEmploymentSelected && (
+                          <div>
+                            <label className={labelCls}>Employer Details</label>
+                            <input
+                              type="text"
+                              maxLength={250}
+                              disabled={isReadOnly}
+                              value={form.employerDetails ?? ''}
+                              onChange={(e) => setField('employerDetails', e.target.value)}
+                              placeholder="Employer Name / E-No."
+                              className={inputCls}
+                            />
+                          </div>
+                        )}
+
+                        {isMarried && (
+                          <>
+                            <div>
+                              <label className={labelCls}>Spouse Name</label>
+                              <input
+                                type="text"
+                                maxLength={160}
+                                disabled={isReadOnly}
+                                value={form.spouseName ?? ''}
+                                onChange={(e) => setField('spouseName', e.target.value)}
+                                placeholder="Full name of spouse"
+                                className={inputCls}
+                              />
+                            </div>
+                            <div>
+                              <label className={labelCls}>Spouse TIN</label>
+                              <input
+                                type="text"
+                                maxLength={60}
+                                disabled={isReadOnly}
+                                value={form.spouseTin ?? ''}
+                                onChange={(e) => setField('spouseTin', e.target.value)}
+                                placeholder="e.g. IG 12345678010"
+                                className={`${inputCls} font-mono`}
+                              />
+                            </div>
+                          </>
+                        )}
                       </div>
-                    </div>
+                    )}
+
+                    {/* Business Registration Fields: Shown for Corporate/Society/Other, or for Individual when Form B / Partnership / Business History applies */}
+                    {(!isIndividual || showIndividualBusinessFields) && (
+                      <div
+                        className={`${
+                          isIndividual ? 'pt-3 border-t border-slate-200' : ''
+                        } space-y-3`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-xs font-semibold text-slate-800">
+                              {isCorporate
+                                ? 'Company Business / Trade Registration'
+                                : 'Business / Sole Prop / Partnership Registration'}
+                            </h4>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-medium">
+                              <Link2 className="w-3 h-3" />
+                              Synced with Business History
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setTab('business-history')}
+                            className="text-[11px] font-medium text-teal-700 hover:underline"
+                          >
+                            Open Business History Tab →
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                          <div>
+                            <label className={labelCls}>Business Name</label>
+                            <input
+                              type="text"
+                              maxLength={200}
+                              disabled={isReadOnly}
+                              value={form.businessName}
+                              onChange={(e) =>
+                                updateSection5BusinessField('businessName', e.target.value)
+                              }
+                              placeholder="Trade / Enterprise Name"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Business Type</label>
+                            <input
+                              type="text"
+                              maxLength={80}
+                              disabled={isReadOnly}
+                              value={form.businessType}
+                              onChange={(e) =>
+                                updateSection5BusinessField('businessType', e.target.value)
+                              }
+                              placeholder="e.g. Sdn Bhd / Sole Prop / Partnership / LLP"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Business SSM No.</label>
+                            <input
+                              type="text"
+                              maxLength={60}
+                              disabled={isReadOnly}
+                              value={form.businessSsmNo}
+                              onChange={(e) =>
+                                updateSection5BusinessField('businessSsmNo', e.target.value)
+                              }
+                              placeholder="SSM Registration No."
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Business E Number</label>
+                            <input
+                              type="text"
+                              maxLength={60}
+                              disabled={isReadOnly}
+                              value={form.businessENumber}
+                              onChange={(e) =>
+                                updateSection5BusinessField('businessENumber', e.target.value)
+                              }
+                              placeholder="Business Employer E No."
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Business Start Date</label>
+                            <input
+                              type="date"
+                              disabled={isReadOnly}
+                              value={form.businessStartDate}
+                              onChange={(e) =>
+                                updateSection5BusinessField('businessStartDate', e.target.value)
+                              }
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Business Status</label>
+                            <select
+                              disabled={isReadOnly}
+                              value={form.businessStatus}
+                              onChange={(e) =>
+                                updateSection5BusinessField('businessStatus', e.target.value)
+                              }
+                              className={inputCls}
+                            >
+                              <option value="">Select Business Status</option>
+                              {businessStatusOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </section>
                 )}
 
@@ -1644,7 +2154,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         Primary contact person, phone/WhatsApp, email, registered/correspondence addresses, and permanent remarks.
                       </p>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                       <div>
                         <label className={labelCls}>Contact Person</label>
                         <input
@@ -1658,19 +2168,31 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className={labelCls}>Phone / WhatsApp</label>
+                        <label className={labelCls}>Mobile / WhatsApp No.</label>
                         <input
                           type="text"
                           maxLength={60}
                           disabled={isReadOnly}
                           value={form.phone}
                           onChange={(e) => setField('phone', e.target.value)}
-                          placeholder="+60 12-XXX XXXX / +60 3-XXXX XXXX"
+                          placeholder="+60 12-XXX XXXX"
                           className={`${inputCls} font-mono`}
                         />
                       </div>
                       <div>
-                        <label className={labelCls}>Email</label>
+                        <label className={labelCls}>Secondary / Office Contact No.</label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          disabled={isReadOnly}
+                          value={form.secondaryPhone ?? ''}
+                          onChange={(e) => setField('secondaryPhone', e.target.value)}
+                          placeholder="+60 3-XXXX XXXX (Optional)"
+                          className={`${inputCls} font-mono`}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Personal / Primary Email</label>
                         <input
                           type="email"
                           maxLength={160}
@@ -1681,7 +2203,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           className={inputCls}
                         />
                       </div>
-                      <div className="sm:col-span-2 lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
                           <label className={labelCls}>Registered Address</label>
                           <textarea
@@ -1707,7 +2229,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           />
                         </div>
                       </div>
-                      <div className="sm:col-span-2 lg:col-span-3">
+                      <div className="sm:col-span-2 lg:col-span-4">
                         <label className={labelCls}>Special Remarks</label>
                         <textarea
                           rows={3}
@@ -1766,12 +2288,13 @@ export const ClientModal: React.FC<ClientModalProps> = ({
             {/* TAB 2: Business History */}
             {tab === 'business-history' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">Business History</h3>
                     <p className="text-[11px] text-slate-500">
-                      Track historical and concurrent sole proprietorships or businesses linked to
-                      this client.
+                      Track historical and concurrent sole proprietorships or businesses. The primary
+                      Operating row stays synced two-way with Section 5, and entering an End Date
+                      automatically sets Status to Closed / Ceased.
                     </p>
                   </div>
                   {!isReadOnly && (
@@ -1806,128 +2329,134 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {form.businessHistory.map((item, idx) => (
-                          <tr key={item.id}>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.businessName}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, businessName: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.businessType}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, businessType: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.ssmNo}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, ssmNo: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.eNumber}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, eNumber: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                type="date"
-                                disabled={isReadOnly}
-                                value={item.startDate}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, startDate: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                type="date"
-                                disabled={isReadOnly}
-                                value={item.endDate}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, endDate: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <select
-                                disabled={isReadOnly}
-                                value={item.status}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, status: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={inputCls}
-                              >
-                                <option value="Operating">Operating</option>
-                                <option value="Dormant">Dormant</option>
-                                <option value="Ceased">Ceased</option>
-                              </select>
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.remarks}
-                                onChange={(e) => {
-                                  const next = [...form.businessHistory];
-                                  next[idx] = { ...item, remarks: e.target.value };
-                                  setField('businessHistory', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            {!isReadOnly && (
-                              <td className="p-1.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setField(
-                                      'businessHistory',
-                                      form.businessHistory.filter((_, i) => i !== idx)
-                                    )
-                                  }
-                                  className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                        {form.businessHistory.map((item, idx) => {
+                          const isPrimaryRow = idx === primaryBusinessRowIdx;
+                          const rowStatusOpts = buildDynamicSelectOptions(
+                            getSettingsByGroup('BUSINESS_STATUS'),
+                            ['Operating', 'Dormant', 'Closed / Ceased', 'Ceased'],
+                            item.status
+                          );
+                          return (
+                            <tr
+                              key={item.id}
+                              className={isPrimaryRow ? 'bg-teal-50/30' : undefined}
+                            >
+                              <td className="p-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    disabled={isReadOnly}
+                                    value={item.businessName}
+                                    onChange={(e) =>
+                                      updateBusinessHistoryRow(idx, {
+                                        businessName: e.target.value,
+                                      })
+                                    }
+                                    className={inputCls}
+                                  />
+                                  {isPrimaryRow && (
+                                    <span
+                                      className="shrink-0 px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[9px] font-semibold uppercase"
+                                      title="Synced with Section 5 Business fields"
+                                    >
+                                      Primary
+                                    </span>
+                                  )}
+                                </div>
                               </td>
-                            )}
-                          </tr>
-                        ))}
+                              <td className="p-1.5">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.businessType}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, {
+                                      businessType: e.target.value,
+                                    })
+                                  }
+                                  className={inputCls}
+                                />
+                              </td>
+                              <td className="p-1.5">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.ssmNo}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, { ssmNo: e.target.value })
+                                  }
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.eNumber}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, { eNumber: e.target.value })
+                                  }
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5">
+                                <input
+                                  type="date"
+                                  disabled={isReadOnly}
+                                  value={item.startDate}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, { startDate: e.target.value })
+                                  }
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5">
+                                <input
+                                  type="date"
+                                  disabled={isReadOnly}
+                                  value={item.endDate}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, { endDate: e.target.value })
+                                  }
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5">
+                                <select
+                                  disabled={isReadOnly}
+                                  value={item.status}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, { status: e.target.value })
+                                  }
+                                  className={inputCls}
+                                >
+                                  {rowStatusOpts.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="p-1.5">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.remarks}
+                                  onChange={(e) =>
+                                    updateBusinessHistoryRow(idx, { remarks: e.target.value })
+                                  }
+                                  className={inputCls}
+                                />
+                              </td>
+                              {!isReadOnly && (
+                                <td className="p-1.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => removeBusinessHistoryRow(idx)}
+                                    className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

@@ -1122,6 +1122,8 @@ export const BasicReportsView: React.FC = () => {
                 <option value="">All Categories</option>
                 <option value="Corporate">Corporate</option>
                 <option value="Individual">Individual</option>
+                <option value="Partnership">Partnership</option>
+                <option value="Society">Society</option>
                 <option value="Other">Other</option>
               </select>
 

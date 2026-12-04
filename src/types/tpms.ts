@@ -151,12 +151,15 @@ export interface AuditLogWritePayload {
   details: string;
 }
 
-export type ClientCategory = 'Corporate' | 'Individual' | 'Society' | 'Other';
+export type ClientCategory = 'Corporate' | 'Individual' | 'Partnership' | 'Society' | 'Other';
 
 export function normalizeClientCategory(cat: string | undefined | null): ClientCategory {
   const s = String(cat ?? '').trim().toLowerCase();
   if (!s || s === 'corporate' || s === 'company' || s === 'sdn bhd') return 'Corporate';
   if (s === 'individual' || s === 'personal') return 'Individual';
+  if (s === 'partnership' || s === 'form p' || s.includes('partnership')) {
+    return 'Partnership';
+  }
   if (
     s === 'society' ||
     s === 'association / society' ||
@@ -178,6 +181,10 @@ export function normalizeClientCategory(cat: string | undefined | null): ClientC
 
 export function isSocietyCategory(cat: string | undefined | null): boolean {
   return normalizeClientCategory(cat) === 'Society';
+}
+
+export function isPartnershipCategory(cat: string | undefined | null): boolean {
+  return normalizeClientCategory(cat) === 'Partnership';
 }
 
 export const CLIENT_STATUS_OPTIONS = [
@@ -212,6 +219,16 @@ export const FYE_MONTHS = [
   '01', '02', '03', '04', '05', '06',
   '07', '08', '09', '10', '11', '12',
 ] as const;
+
+export const INDIVIDUAL_INCOME_TYPES = [
+  'Employment (Form BE)',
+  'Business / Sole Prop (Form B)',
+  'Partnership',
+  'Rental / Investment',
+  'Non-Resident (Form M)',
+] as const;
+
+export type IndividualIncomeType = (typeof INDIVIDUAL_INCOME_TYPES)[number];
 
 export interface StaffMember {
   id: string;
@@ -328,6 +345,7 @@ export interface ClientRecord {
   sstNo: string;
   email: string;
   phone: string;
+  secondaryPhone?: string;
   dateOfIncorporation: string;
   dateOfCommencementBusiness: string;
   dateOfEngagement: string;
@@ -376,6 +394,7 @@ export interface ClientRecord {
   spouseName?: string;
   spouseTin?: string;
   employerDetails?: string;
+  incomeTypes?: string[];
   contactPerson?: string;
   correspondenceAddress?: string;
   // Relational schedules

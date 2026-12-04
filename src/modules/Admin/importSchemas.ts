@@ -669,6 +669,7 @@ function normalizeFyeMonth(val: unknown): string {
 const CLIENT_CATEGORIES: readonly ClientCategory[] = [
   'Corporate',
   'Individual',
+  'Partnership',
   'Society',
   'Other',
 ];

@@ -5,6 +5,8 @@ import {
   JobType,
   TaxJob,
   isClientInactive,
+  isPartnershipCategory,
+  isSocietyCategory,
 } from '../types/tpms';
 import {
   addCalendarDays,
@@ -889,5 +891,233 @@ export function matchesClientStatusFilterValue(
   }
   return actual === target;
 }
+
+export interface IncomeTypeBadge {
+  key: string;
+  label: string;
+  fullLabel: string;
+  pillClasses: string;
+  inferred?: boolean;
+}
+
+function isClosedBusinessStatus(status?: string | null): boolean {
+  const norm = (status ?? '').trim().toLowerCase();
+  return (
+    norm === 'ceased' ||
+    norm === 'closed' ||
+    norm === 'closed / ceased' ||
+    norm === 'closed/ceased' ||
+    norm === 'inactive' ||
+    norm === 'terminated'
+  );
+}
+
+/**
+ * Returns true if a client has any Operating/active Business History row (no End Date and not Closed/Ceased)
+ * OR a non-empty legacy `businessName` when no Business History rows exist (or without an End Date).
+ */
+export function hasActiveIndividualBusiness(
+  client?: Partial<
+    Pick<ClientRecord, 'businessHistory' | 'businessName' | 'businessStatus'>
+  > | null
+): boolean {
+  if (!client) return false;
+  const rows = Array.isArray(client.businessHistory) ? client.businessHistory : [];
+  if (rows.length > 0) {
+    const hasOperatingRow = rows.some((row) => {
+      const hasEndDate = Boolean((row.endDate ?? '').trim());
+      if (hasEndDate) return false;
+      const st = (row.status ?? '').trim().toLowerCase();
+      if (isClosedBusinessStatus(st) || st === 'dormant') return false;
+      return true;
+    });
+    if (hasOperatingRow) return true;
+    // If businessHistory rows exist and all have an End Date or are Closed/Ceased/Dormant,
+    // treat the client as having no active operating business.
+    return false;
+  }
+  const hasBizName = Boolean((client.businessName ?? '').trim());
+  if (!hasBizName) return false;
+  return !isClosedBusinessStatus(client.businessStatus);
+}
+
+/**
+ * Determines the default Malaysian LHDN Individual return form type using statutory filing precedence:
+ * 1. If `incomeTypes` includes "Non-Resident (Form M)" -> "Form M"
+ * 2. Else if `incomeTypes` includes "Business / Sole Prop (Form B)" or "Partnership",
+ *    OR the client has any Operating/active Business History row (or non-empty businessName without End Date) -> "Form B"
+ * 3. Else -> "Form BE"
+ */
+export function getDefaultIndividualJobType(
+  client?: Partial<
+    Pick<ClientRecord, 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'>
+  > | null
+): 'Form BE' | 'Form B' | 'Form M' {
+  if (!client) return 'Form BE';
+  const selected = Array.isArray(client.incomeTypes)
+    ? client.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const lowerSet = new Set(selected.map((s) => s.toLowerCase()));
+
+  if (
+    lowerSet.has('non-resident (form m)') ||
+    selected.some((s) => s.toLowerCase().includes('non-resident') || s.toLowerCase().includes('form m'))
+  ) {
+    return 'Form M';
+  }
+
+  if (
+    lowerSet.has('business / sole prop (form b)') ||
+    lowerSet.has('partnership') ||
+    selected.some(
+      (s) =>
+        s.toLowerCase().includes('form b)') ||
+        s.toLowerCase().includes('sole prop') ||
+        s.toLowerCase().includes('partnership')
+    ) ||
+    hasActiveIndividualBusiness(client)
+  ) {
+    return 'Form B';
+  }
+
+  return 'Form BE';
+}
+
+/**
+ * Resolves the default LHDN return JobType for any client category:
+ * - Partnership -> "Form P" (statutory deadline 30/06/{YA+1}, e-Filing grace 15/07/{YA+1})
+ * - Individual -> "Form M" / "Form B" / "Form BE" via getDefaultIndividualJobType
+ * - Society -> "Form TF"
+ * - Corporate / Other -> "Form C"
+ */
+export function getDefaultClientJobType(
+  client?: Partial<
+    Pick<
+      ClientRecord,
+      'category' | 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'
+    >
+  > | null
+): JobType {
+  if (!client) return 'Form C';
+  if (isPartnershipCategory(client.category)) return 'Form P';
+  if (client.category === 'Individual') return getDefaultIndividualJobType(client);
+  if (isSocietyCategory(client.category)) return 'Form TF';
+  return 'Form C';
+}
+
+function mapIncomeTypeToBadge(raw: string): IncomeTypeBadge {
+  const clean = raw.trim();
+  const norm = clean.toLowerCase();
+  if (norm.includes('form m') || norm.includes('non-resident')) {
+    return {
+      key: clean,
+      label: 'Form M',
+      fullLabel: clean,
+      pillClasses: 'bg-rose-50 text-rose-700 border border-rose-200',
+    };
+  }
+  if (norm.includes('business') || norm.includes('sole prop') || norm.includes('form b)')) {
+    return {
+      key: clean,
+      label: 'Form B',
+      fullLabel: clean,
+      pillClasses: 'bg-amber-50 text-amber-800 border border-amber-200',
+    };
+  }
+  if (norm.includes('partnership')) {
+    return {
+      key: clean,
+      label: 'Partnership',
+      fullLabel: clean,
+      pillClasses: 'bg-violet-50 text-violet-700 border border-violet-200',
+    };
+  }
+  if (norm.includes('rental') || norm.includes('investment')) {
+    return {
+      key: clean,
+      label: 'Rental',
+      fullLabel: clean,
+      pillClasses: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+    };
+  }
+  if (norm.includes('employment') || norm.includes('form be')) {
+    return {
+      key: clean,
+      label: 'Form BE',
+      fullLabel: clean,
+      pillClasses: 'bg-sky-50 text-sky-700 border border-sky-200',
+    };
+  }
+  return {
+    key: clean,
+    label: clean,
+    fullLabel: clean,
+    pillClasses: 'bg-slate-100 text-slate-700 border border-slate-200',
+  };
+}
+
+/**
+ * Returns compact color-coded Income Type badges for Individual and Partnership clients
+ * (empty array for Corporate/other). Automatically falls back to "Form P" for Partnership,
+ * "Form B" if an Individual has an active business, or "Form BE" otherwise.
+ */
+export function getIndividualIncomeTypeBadges(
+  client?: Partial<
+    Pick<ClientRecord, 'category' | 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'>
+  > | null
+): IncomeTypeBadge[] {
+  if (!client) return [];
+  if (isPartnershipCategory(client.category)) {
+    return [
+      {
+        key: '__partnership_form_p__',
+        label: 'Form P',
+        fullLabel: 'Partnership (Form P)',
+        pillClasses: 'bg-violet-50 text-violet-700 border border-violet-200',
+      },
+    ];
+  }
+  if (client.category !== 'Individual') return [];
+  const selected = Array.isArray(client.incomeTypes)
+    ? client.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  if (selected.length > 0) {
+    return selected.map(mapIncomeTypeToBadge);
+  }
+  if (hasActiveIndividualBusiness(client)) {
+    return [
+      {
+        key: '__inferred_form_b__',
+        label: 'Form B',
+        fullLabel: 'Business / Sole Prop (Form B) — Auto-detected from Business Registration',
+        pillClasses: 'bg-amber-50 text-amber-800 border border-amber-200',
+        inferred: true,
+      },
+    ];
+  }
+  return [
+    {
+      key: '__inferred_form_be__',
+      label: 'Form BE',
+      fullLabel: 'Employment (Form BE) — Default Individual Return',
+      pillClasses: 'bg-sky-50 text-sky-700 border border-sky-200',
+      inferred: true,
+    },
+  ];
+}
+
+/**
+ * Plain-text Income Type representation for ExcelColumnFilter, sorting, search, and Excel/CSV/PDF export.
+ */
+export function getClientIncomeTypeDisplayText(
+  client?: Partial<
+    Pick<ClientRecord, 'category' | 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'>
+  > | null
+): string {
+  const badges = getIndividualIncomeTypeBadges(client);
+  if (badges.length === 0) return '—';
+  return badges.map((b) => b.label).join(', ');
+}
+
 
 

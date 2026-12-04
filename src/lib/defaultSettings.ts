@@ -19,6 +19,7 @@ export const SETTING_GROUPS = [
   'E INVOICE STATUS',
   'ENGAGEMENT STATUS',
   'BUSINESS STATUS',
+  'INCOME TYPE',
   'YA STATUS',
   'TAX AGENT',
   'JOB TYPE',
@@ -103,7 +104,15 @@ const RAW_MALAYSIAN_TAX_SETTINGS: SeedSettingTemplate[] = [
   // BUSINESS STATUS
   { id: 'BIZ_ACTIVE', group: 'BUSINESS STATUS', code: 'OPERATING', displayName: 'Operating', module: 'Client Master', badgeColor: '#15803D', active: true, sortOrder: 1 },
   { id: 'BIZ_DORMANT', group: 'BUSINESS STATUS', code: 'DORMANT', displayName: 'Dormant', module: 'Client Master', badgeColor: '#B45309', active: true, sortOrder: 2 },
-  { id: 'BIZ_CEASED', group: 'BUSINESS STATUS', code: 'CEASED', displayName: 'Ceased', module: 'Client Master', badgeColor: '#64748B', active: true, sortOrder: 3 },
+  { id: 'BIZ_CLOSED_CEASED', group: 'BUSINESS STATUS', code: 'CLOSED_CEASED', displayName: 'Closed / Ceased', module: 'Client Master', badgeColor: '#64748B', active: true, sortOrder: 3 },
+  { id: 'BIZ_CEASED', group: 'BUSINESS STATUS', code: 'CEASED', displayName: 'Ceased', module: 'Client Master', badgeColor: '#64748B', active: true, sortOrder: 4 },
+
+  // INCOME TYPE (Individual Clients)
+  { id: 'INC_EMPLOYMENT', group: 'INCOME TYPE', code: 'EMPLOYMENT_FORM_BE', displayName: 'Employment (Form BE)', module: 'Client Master', badgeColor: '#0284C7', active: true, sortOrder: 1 },
+  { id: 'INC_BUSINESS', group: 'INCOME TYPE', code: 'BUSINESS_FORM_B', displayName: 'Business / Sole Prop (Form B)', module: 'Client Master', badgeColor: '#B45309', active: true, sortOrder: 2 },
+  { id: 'INC_PARTNERSHIP', group: 'INCOME TYPE', code: 'PARTNERSHIP', displayName: 'Partnership', module: 'Client Master', badgeColor: '#7C3AED', active: true, sortOrder: 3 },
+  { id: 'INC_RENTAL', group: 'INCOME TYPE', code: 'RENTAL_INVESTMENT', displayName: 'Rental / Investment', module: 'Client Master', badgeColor: '#047857', active: true, sortOrder: 4 },
+  { id: 'INC_NON_RESIDENT', group: 'INCOME TYPE', code: 'NON_RESIDENT_FORM_M', displayName: 'Non-Resident (Form M)', module: 'Client Master', badgeColor: '#BE123C', active: true, sortOrder: 5 },
 
   // YA STATUS
   { id: 'YA_FILED', group: 'YA STATUS', code: 'FILED', displayName: 'Filed', module: 'Client Master', badgeColor: '#15803D', active: true, sortOrder: 1 },

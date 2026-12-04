@@ -83,6 +83,21 @@ function resolvePdfPillStyle(rawLine: string): PdfPillStyle | null {
   if (lower === 'epc') {
     return { fill: [243, 232, 255], border: [216, 180, 254], text: [126, 34, 206] };
   }
+  if (lower === 'form be') {
+    return { fill: [224, 242, 254], border: [186, 230, 253], text: [3, 105, 161] };
+  }
+  if (lower === 'form b') {
+    return { fill: [254, 243, 199], border: [253, 230, 138], text: [180, 83, 9] };
+  }
+  if (lower === 'partnership' || lower === 'form p') {
+    return { fill: [237, 233, 254], border: [221, 214, 254], text: [109, 40, 217] };
+  }
+  if (lower === 'rental') {
+    return { fill: [209, 250, 229], border: [167, 243, 208], text: [4, 120, 87] };
+  }
+  if (lower === 'form m') {
+    return { fill: [255, 228, 230], border: [254, 205, 211], text: [190, 18, 60] };
+  }
   if (/^>30%\s*var/i.test(s)) {
     return { fill: [254, 243, 199], border: [245, 158, 11], text: [146, 64, 14] };
   }

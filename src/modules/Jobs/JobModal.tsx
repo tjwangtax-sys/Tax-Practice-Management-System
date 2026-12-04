@@ -22,6 +22,7 @@ import {
   JobType,
   TaxJob,
   formatCurrencyRM,
+  isPartnershipCategory,
   safeNum,
 } from '../../types/tpms';
 import {
@@ -40,6 +41,8 @@ import {
   formatFyeTwoDigit,
   formatOverdueLabel,
   getDeadlineStageBadge,
+  getDefaultIndividualJobType,
+  getIndividualIncomeTypeBadges,
   getOverdueDays,
   getStagePillClasses,
   inferModuleFromJobType,
@@ -578,7 +581,8 @@ export const JobModal: React.FC<JobModalProps> = ({
   const modalVariant: 'corporate' | 'individual' | 'forme' | 'adhoc' =
     liveForm.module === 'Individual' ||
     liveForm.jobType === 'Form TP' ||
-    liveForm.jobType === 'Form TF'
+    liveForm.jobType === 'Form TF' ||
+    liveForm.jobType === 'Form P'
       ? 'individual'
       : isFormE
       ? 'forme'
@@ -738,6 +742,48 @@ export const JobModal: React.FC<JobModalProps> = ({
         )}-${String(agmDt.getDate()).padStart(2, '0')}`;
       }
     }
+    const shouldAutoSelectPartnership =
+      !job &&
+      isPartnershipCategory(found.category) &&
+      !(lockModule && (form.module === 'Form E' || form.module === 'Ad Hoc'));
+    const shouldAutoSelectIndividual =
+      !job &&
+      found.category === 'Individual' &&
+      (form.module === 'Individual' ||
+        (!lockModule && form.module !== 'Form E' && form.module !== 'Ad Hoc'));
+    const autoCategoryPatch: Partial<JobSavePayload> = shouldAutoSelectPartnership
+      ? (() => {
+          const autoType: JobType = 'Form P';
+          const dl = computeNonCorporateDeadlines('Individual', autoType, form.ya, false);
+          const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+            ? createDefaultDocumentsProvided('Individual', autoType)
+            : form.documentsProvided;
+          return {
+            module: 'Individual' as JobModule,
+            jobType: autoType,
+            formType: autoType,
+            originalStatutoryDeadline: dl.statutory,
+            lhdnEot1: dl.grace,
+            documentsProvided: nextDocs,
+          };
+        })()
+      : shouldAutoSelectIndividual
+      ? (() => {
+          const autoType = getDefaultIndividualJobType(found);
+          const dl = computeNonCorporateDeadlines('Individual', autoType, form.ya, false);
+          const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+            ? createDefaultDocumentsProvided('Individual', autoType)
+            : form.documentsProvided;
+          return {
+            module: 'Individual' as JobModule,
+            jobType: autoType,
+            formType: autoType,
+            originalStatutoryDeadline: dl.statutory,
+            lhdnEot1: dl.grace,
+            documentsProvided: nextDocs,
+          };
+        })()
+      : {};
     patchForm(
       {
         clientDocId: found.id,
@@ -749,9 +795,10 @@ export const JobModal: React.FC<JobModalProps> = ({
         auditor: found.auditor || form.auditor,
         personNo: found.personNo || form.personNo,
         trackTaxPayment: found.taxPaymentService === 'Yes',
+        ...autoCategoryPatch,
         ...(rosSuggestedDue ? { internalDeadline: rosSuggestedDue } : {}),
       },
-      fyeChanged
+      fyeChanged && !shouldAutoSelectIndividual && !shouldAutoSelectPartnership
     );
   };
 
@@ -1254,11 +1301,66 @@ export const JobModal: React.FC<JobModalProps> = ({
                         const nextClientId = e.target.value;
                         const matched = findMatchedClient({ clientId: nextClientId }, clientLookup);
                         if (matched) {
+                          const shouldAutoPartnership =
+                            !job &&
+                            isPartnershipCategory(matched.category) &&
+                            matched.id !== form.clientDocId &&
+                            !(lockModule && (form.module === 'Form E' || form.module === 'Ad Hoc'));
+                          const shouldAutoIndiv =
+                            !job &&
+                            matched.category === 'Individual' &&
+                            matched.id !== form.clientDocId &&
+                            (form.module === 'Individual' ||
+                              (!lockModule && form.module !== 'Form E' && form.module !== 'Ad Hoc'));
+                          const autoPatch: Partial<JobSavePayload> = shouldAutoPartnership
+                            ? (() => {
+                                const autoType: JobType = 'Form P';
+                                const dl = computeNonCorporateDeadlines(
+                                  'Individual',
+                                  autoType,
+                                  form.ya,
+                                  false
+                                );
+                                const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+                                  ? createDefaultDocumentsProvided('Individual', autoType)
+                                  : form.documentsProvided;
+                                return {
+                                  module: 'Individual' as JobModule,
+                                  jobType: autoType,
+                                  formType: autoType,
+                                  originalStatutoryDeadline: dl.statutory,
+                                  lhdnEot1: dl.grace,
+                                  documentsProvided: nextDocs,
+                                };
+                              })()
+                            : shouldAutoIndiv
+                            ? (() => {
+                                const autoType = getDefaultIndividualJobType(matched);
+                                const dl = computeNonCorporateDeadlines(
+                                  'Individual',
+                                  autoType,
+                                  form.ya,
+                                  false
+                                );
+                                const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+                                  ? createDefaultDocumentsProvided('Individual', autoType)
+                                  : form.documentsProvided;
+                                return {
+                                  module: 'Individual' as JobModule,
+                                  jobType: autoType,
+                                  formType: autoType,
+                                  originalStatutoryDeadline: dl.statutory,
+                                  lhdnEot1: dl.grace,
+                                  documentsProvided: nextDocs,
+                                };
+                              })()
+                            : {};
                           patchForm({
                             clientId: nextClientId,
                             clientDocId: matched.id,
                             clientName: liveForm.clientName || matched.clientName,
                             taxPic: liveForm.taxPic || matched.taxPic,
+                            ...autoPatch,
                           });
                         } else {
                           patchForm({ clientId: nextClientId });
@@ -1369,6 +1471,21 @@ export const JobModal: React.FC<JobModalProps> = ({
                             </option>
                           ))}
                         </select>
+                        {(matchedClientRecord?.category === 'Individual' ||
+                          isPartnershipCategory(matchedClientRecord?.category)) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] text-slate-500">Client profile:</span>
+                            {getIndividualIncomeTypeBadges(matchedClientRecord).map((b) => (
+                              <span
+                                key={b.key}
+                                title={b.fullLabel}
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${b.pillClasses}`}
+                              >
+                                {b.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </>
                   )}

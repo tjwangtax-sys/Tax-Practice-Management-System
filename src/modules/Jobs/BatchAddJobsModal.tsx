@@ -8,6 +8,7 @@ import {
   JobModule,
   JobType,
   isClientInactive,
+  isPartnershipCategory,
   isSocietyCategory,
 } from '../../types/tpms';
 import {
@@ -22,6 +23,8 @@ import {
   createDefaultDocumentsProvided,
   extractNormalizedFyeMonth,
   formatFyeTwoDigit,
+  getDefaultIndividualJobType,
+  getIndividualIncomeTypeBadges,
 } from '../../lib/jobUtils';
 import { JobSavePayload, useData } from '../../context/DataContext';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
@@ -47,19 +50,29 @@ const ADHOC_BATCH_JOB_TYPES: JobType[] = [
   'Other',
 ];
 
-type BatchCategoryFilter = 'ALL' | 'Corporate' | 'Individual' | 'Society' | 'Other';
+type BatchCategoryFilter =
+  | 'ALL'
+  | 'Corporate'
+  | 'Individual'
+  | 'Partnership'
+  | 'Society'
+  | 'Other';
+type BatchJobTypeSelection = JobType | 'AUTO_INDIVIDUAL';
 
 function resolveInitialCategoryFilter(
   variant: BatchModalVariant,
   defaultModule?: JobModule
 ): BatchCategoryFilter {
-  if (variant === 'individual' || defaultModule === 'Individual') return 'Individual';
+  if (variant === 'individual' || defaultModule === 'Individual') return 'ALL';
   if (defaultModule === 'Corporate') return 'Corporate';
   return 'ALL';
 }
 
-function resolveInitialJobType(variant: BatchModalVariant, defaultModule?: JobModule): JobType {
-  if (variant === 'individual' || defaultModule === 'Individual') return 'Form BE';
+function resolveInitialJobType(
+  variant: BatchModalVariant,
+  defaultModule?: JobModule
+): BatchJobTypeSelection {
+  if (variant === 'individual' || defaultModule === 'Individual') return 'AUTO_INDIVIDUAL';
   if (defaultModule === 'Form E') return 'Form E';
   if (defaultModule === 'Ad Hoc') return 'Tax Audit';
   return 'Form C';
@@ -138,9 +151,10 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     [variant, defaultModule]
   );
 
-  const [jobType, setJobType] = useState<JobType>(() =>
+  const [jobType, setJobType] = useState<BatchJobTypeSelection>(() =>
     resolveInitialJobType(variant, defaultModule)
   );
+  const [clientJobTypeOverrides, setClientJobTypeOverrides] = useState<Record<string, JobType>>({});
   const [ya, setYa] = useState<string>(String(new Date().getFullYear()));
   const [taxPicOverride, setTaxPicOverride] = useState('');
   const [reviewer, setReviewer] = useState('');
@@ -167,6 +181,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setJobType(resolveInitialJobType(variant, defaultModule));
+    setClientJobTypeOverrides({});
     setYa(String(new Date().getFullYear()));
     setTaxPicOverride('');
     setReviewer('');
@@ -184,9 +199,20 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     setError(null);
   }, [open, variant, defaultModule]);
 
+  const resolveJobTypeForClient = (c: ClientRecord): JobType => {
+    const override = clientJobTypeOverrides[c.id];
+    if (override) return override;
+    if (jobType !== 'AUTO_INDIVIDUAL') return jobType;
+    if (isPartnershipCategory(c.category)) return 'Form P';
+    if (c.category === 'Individual') return getDefaultIndividualJobType(c);
+    if (isSocietyCategory(c.category)) return 'Form TF';
+    return 'Form BE';
+  };
+
   const targetModule: JobModule = useMemo(() => {
     if (isIndividualMode) {
       if (
+        jobType === 'AUTO_INDIVIDUAL' ||
         ['Form B', 'Form BE', 'Form M', 'Form MT', 'Form TP', 'Form TF', 'Form P'].includes(jobType)
       ) {
         return 'Individual';
@@ -199,7 +225,8 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     if (defaultModule === 'Form E' && jobType === 'Form E') {
       return 'Form E';
     }
-    return inferModuleFromJobType(jobType, defaultModule || 'Corporate');
+    const concreteJobType: JobType = jobType === 'AUTO_INDIVIDUAL' ? 'Form BE' : jobType;
+    return inferModuleFromJobType(concreteJobType, defaultModule || 'Corporate');
   }, [isIndividualMode, jobType, defaultModule]);
 
   // Existing duplicate signature lookup: clientId + ya + jobType
@@ -215,7 +242,8 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   }, [jobs]);
 
   const isClientDuplicate = (c: ClientRecord) => {
-    const k = `${(c.clientId || '').trim().toLowerCase()}::${ya.trim().toLowerCase()}::${jobType
+    const resolvedType = resolveJobTypeForClient(c);
+    const k = `${(c.clientId || '').trim().toLowerCase()}::${ya.trim().toLowerCase()}::${resolvedType
       .trim()
       .toLowerCase()}`;
     return existingDuplicateKeys.has(k);
@@ -228,20 +256,34 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     return clients.filter((c) => {
       // Module-context client eligibility
       if (isIndividualMode) {
-        if (c.category !== 'Individual' && !isSocietyCategory(c.category)) {
+        if (
+          c.category !== 'Individual' &&
+          !isPartnershipCategory(c.category) &&
+          !isSocietyCategory(c.category)
+        ) {
           return false;
         }
         if (categoryFilter === 'Individual' && c.category !== 'Individual') return false;
+        if (categoryFilter === 'Partnership' && !isPartnershipCategory(c.category)) return false;
         if (categoryFilter === 'Society' && !isSocietyCategory(c.category)) return false;
       } else if (defaultModule === 'Corporate') {
-        if (c.category !== 'Corporate') return false;
+        if (jobType === 'Form P') {
+          if (!isPartnershipCategory(c.category) && c.category !== 'Corporate') return false;
+        } else if (c.category !== 'Corporate') {
+          return false;
+        }
       } else if (defaultModule === 'Form E') {
         const hasENumber = Boolean((c.eNumber || '').trim() || (c.businessENumber || '').trim());
-        const isEmployerEntity = c.category === 'Corporate' || isSocietyCategory(c.category);
+        const isEmployerEntity =
+          c.category === 'Corporate' ||
+          isPartnershipCategory(c.category) ||
+          isSocietyCategory(c.category);
         if (!hasENumber && !isEmployerEntity) return false;
         if (categoryFilter !== 'ALL') {
           if (categoryFilter === 'Society') {
             if (!isSocietyCategory(c.category)) return false;
+          } else if (categoryFilter === 'Partnership') {
+            if (!isPartnershipCategory(c.category)) return false;
           } else if (c.category !== categoryFilter) {
             return false;
           }
@@ -249,6 +291,8 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       } else if (categoryFilter !== 'ALL') {
         if (categoryFilter === 'Society') {
           if (!isSocietyCategory(c.category)) return false;
+        } else if (categoryFilter === 'Partnership') {
+          if (!isPartnershipCategory(c.category)) return false;
         } else if (c.category !== categoryFilter) {
           return false;
         }
@@ -279,6 +323,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     clients,
     isIndividualMode,
     defaultModule,
+    jobType,
     categoryFilter,
     onlyActiveClients,
     fyeFilter,
@@ -288,7 +333,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   const selectableClients = useMemo(
     () => filteredClients.filter((c) => !isClientDuplicate(c)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filteredClients, existingDuplicateKeys, ya, jobType]
+    [filteredClients, existingDuplicateKeys, ya, jobType, clientJobTypeOverrides]
   );
 
   const selectedClients = useMemo(
@@ -297,20 +342,25 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   );
 
   const buildPayloadForClient = (c: ClientRecord): JobSavePayload => {
-    const prefix = jobType.replace(/[^A-Z0-9]/gi, '').slice(0, 5).toUpperCase() || 'JOB';
+    const resolvedJobType = resolveJobTypeForClient(c);
+    const resolvedModule: JobModule =
+      isIndividualMode || resolvedJobType === 'Form P'
+        ? inferModuleFromJobType(resolvedJobType, 'Individual')
+        : targetModule;
+    const prefix = resolvedJobType.replace(/[^A-Z0-9]/gi, '').slice(0, 5).toUpperCase() || 'JOB';
     const normalizedFye = formatFyeTwoDigit(c.fye);
     const baseStatutory =
       statutoryOverride ||
-      computeDefaultStatutoryDeadline(targetModule, jobType, ya, normalizedFye);
+      computeDefaultStatutoryDeadline(resolvedModule, resolvedJobType, ya, normalizedFye);
     const nonCorpGrace =
-      targetModule === 'Individual' || targetModule === 'Form E'
-        ? computeNonCorporateGraceDeadline(targetModule, jobType, ya)
+      resolvedModule === 'Individual' || resolvedModule === 'Form E'
+        ? computeNonCorporateGraceDeadline(resolvedModule, resolvedJobType, ya)
         : '';
 
     const raw: JobSavePayload = {
       jobCode: `${prefix}-${ya || new Date().getFullYear()}-${c.clientId}`,
-      module: targetModule,
-      jobType,
+      module: resolvedModule,
+      jobType: resolvedJobType,
       clientDocId: c.id,
       clientId: c.clientId,
       clientName: c.clientName,
@@ -334,11 +384,11 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       finalApplicableDeadline: '',
       auditBookInDate: '',
       auditReportReceivedDate: '',
-      formCStatus: jobType === 'Form C' ? 'Pending' : '',
+      formCStatus: resolvedJobType === 'Form C' ? 'Pending' : '',
       formCDueDate: '',
       formCSubmissionDate: '',
       formCSubmissionReference: '',
-      mitrsStatus: jobType === 'Form C' ? 'Pending' : '',
+      mitrsStatus: resolvedJobType === 'Form C' ? 'Pending' : '',
       mitrsDueDate: '',
       mitrsSubmissionDate: '',
       mitrsSubmissionReference: '',
@@ -360,18 +410,18 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       finalTaxPayable: 0,
       finalTaxPayableDate: '',
       trackTaxPayment: c.taxPaymentService === 'Yes',
-      formEStatus: jobType === 'Form E' ? 'Pending' : '',
-      cp8dStatus: jobType === 'Form E' ? 'Pending' : '',
-      formEaStatus: jobType === 'Form E' ? 'Pending' : '',
+      formEStatus: resolvedJobType === 'Form E' ? 'Pending' : '',
+      cp8dStatus: resolvedJobType === 'Form E' ? 'Pending' : '',
+      formEaStatus: resolvedJobType === 'Form E' ? 'Pending' : '',
       complianceChecklist: createDefaultComplianceChecklist(),
       documentFollowups: [],
-      documentsProvided: createDefaultDocumentsProvided(targetModule, jobType),
+      documentsProvided: createDefaultDocumentsProvided(resolvedModule, resolvedJobType),
       feeAmount: defaultFee,
       billedAmount: 0,
       billingStatus: 'Unbilled WIP',
       hoursSpent: 0,
       remarks: batchRemarks,
-      formType: jobType,
+      formType: resolvedJobType,
       submissionDate: '',
       eFilingAckNo: '',
       taxPayable: 0,
@@ -407,6 +457,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     [
       selectedClients,
       jobType,
+      clientJobTypeOverrides,
       ya,
       taxPicOverride,
       reviewer,
@@ -448,9 +499,10 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     try {
       const payloads = selectedClients.map((c) => buildPayloadForClient(c));
       const res = await batchCreateJobs(payloads);
+      const batchTypeLabel = jobType === 'AUTO_INDIVIDUAL' ? 'Individual' : jobType;
       if (res.createdCount > 0) {
         showToast(
-          `Created ${res.createdCount} ${jobType} job(s) for YA ${ya}${
+          `Created ${res.createdCount} ${batchTypeLabel} job(s) for YA ${ya}${
             res.skippedCount > 0 ? ` (${res.skippedCount} duplicate skipped)` : ''
           }.`,
           'success',
@@ -458,7 +510,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
         );
       } else {
         showToast(
-          `No new jobs created — ${res.skippedCount} duplicate(s) already exist for YA ${ya} (${jobType}).`,
+          `No new jobs created — ${res.skippedCount} duplicate(s) already exist for YA ${ya} (${batchTypeLabel}).`,
           'info',
           4200
         );
@@ -530,9 +582,20 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
               <label className="block text-[11px] font-medium text-slate-600 mb-1">Job Type *</label>
               <select
                 value={jobType}
-                onChange={(e) => setJobType(e.target.value as JobType)}
+                onChange={(e) => {
+                  const nextVal = e.target.value as BatchJobTypeSelection;
+                  setJobType(nextVal);
+                  if (nextVal !== 'AUTO_INDIVIDUAL') {
+                    setClientJobTypeOverrides({});
+                  }
+                }}
                 className={inputCls}
               >
+                {isIndividualMode && (
+                  <option value="AUTO_INDIVIDUAL">
+                    Auto — Match Client Category / Income Type (Form BE / B / M / P)
+                  </option>
+                )}
                 {availableJobTypes.map((jt) => (
                   <option key={jt} value={jt}>
                     {formatJobTypeOptionLabel(jt)}
@@ -670,9 +733,10 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       onChange={(e) => setCategoryFilter(e.target.value as BatchCategoryFilter)}
                       className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
                     >
+                      <option value="ALL">Category: Individual, Partnership &amp; Society</option>
                       <option value="Individual">Category: Individual</option>
+                      <option value="Partnership">Category: Partnership (Form P)</option>
                       <option value="Society">Category: Society (Trust / Assoc.)</option>
-                      <option value="ALL">Category: Individual &amp; Society</option>
                     </select>
                   )}
                   {(defaultModule === 'Form E' || defaultModule === 'Ad Hoc') && (
@@ -688,6 +752,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       </option>
                       <option value="Corporate">Corporate</option>
                       <option value="Individual">Individual</option>
+                      <option value="Partnership">Partnership</option>
                       <option value="Society">Society</option>
                       <option value="Other">Other</option>
                     </select>
@@ -742,6 +807,12 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                         <th className="px-3 py-2 text-left font-semibold">Client ID</th>
                         <th className="px-3 py-2 text-left font-semibold">Client Name</th>
                         <th className="px-3 py-2 text-left font-semibold">Category</th>
+                        {isIndividualMode && (
+                          <th className="px-3 py-2 text-left font-semibold">Income Type</th>
+                        )}
+                        {isIndividualMode && (
+                          <th className="px-3 py-2 text-left font-semibold">Form Type</th>
+                        )}
                         <th className="px-3 py-2 text-left font-semibold">FYE</th>
                         <th className="px-3 py-2 text-left font-semibold">TAX PIC</th>
                         <th className="px-3 py-2 text-left font-semibold">Duplicate Check</th>
@@ -750,15 +821,22 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {filteredClients.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                          <td
+                            colSpan={isIndividualMode ? 9 : 7}
+                            className="px-4 py-8 text-center text-slate-500"
+                          >
                             No matching clients found.
                           </td>
                         </tr>
                       ) : (
                         filteredClients.map((c) => {
+                          const resolvedType = resolveJobTypeForClient(c);
                           const dup = isClientDuplicate(c);
                           const checked = selectedIds.has(c.id);
                           const normFye = formatFyeTwoDigit(c.fye);
+                          const incomeBadges = isIndividualMode
+                            ? getIndividualIncomeTypeBadges(c)
+                            : [];
                           return (
                             <tr
                               key={c.id}
@@ -785,6 +863,49 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                               </td>
                               <td className="px-3 py-2 font-medium">{c.clientName}</td>
                               <td className="px-3 py-2 whitespace-nowrap">{c.category}</td>
+                              {isIndividualMode && (
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  {incomeBadges.length > 0 ? (
+                                    <div className="inline-flex flex-wrap items-center gap-1">
+                                      {incomeBadges.map((b) => (
+                                        <span
+                                          key={b.key}
+                                          title={b.fullLabel}
+                                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${b.pillClasses}`}
+                                        >
+                                          {b.label}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                              )}
+                              {isIndividualMode && (
+                                <td
+                                  className="px-3 py-1.5 whitespace-nowrap"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <select
+                                    value={resolvedType}
+                                    onChange={(e) => {
+                                      const nextJt = e.target.value as JobType;
+                                      setClientJobTypeOverrides((prev) => ({
+                                        ...prev,
+                                        [c.id]: nextJt,
+                                      }));
+                                    }}
+                                    className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-slate-800 focus:outline-none focus:border-teal-700"
+                                  >
+                                    {availableJobTypes.map((jt) => (
+                                      <option key={jt} value={jt}>
+                                        {jt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+                              )}
                               <td className="px-3 py-2 font-mono whitespace-nowrap">
                                 {normFye || '—'}
                               </td>
@@ -792,7 +913,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                               <td className="px-3 py-2 whitespace-nowrap">
                                 {dup ? (
                                   <span className="text-[11px] font-medium text-amber-700">
-                                    Duplicate ({ya} · {jobType}) — Will Skip
+                                    Duplicate ({ya} · {resolvedType}) — Will Skip
                                   </span>
                                 ) : (
                                   <StatusPill group="CLIENT_STATUS" value={c.clientStatus} />

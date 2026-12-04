@@ -320,6 +320,7 @@ function hydrateClientRecord(id: string, raw: Partial<ClientRecord>): ClientReco
     sstNo: raw.sstNo ?? '',
     email: raw.email ?? '',
     phone: raw.phone ?? '',
+    secondaryPhone: raw.secondaryPhone ?? '',
     dateOfIncorporation: raw.dateOfIncorporation ?? '',
     dateOfCommencementBusiness: raw.dateOfCommencementBusiness ?? '',
     dateOfEngagement: raw.dateOfEngagement ?? '',
@@ -367,6 +368,9 @@ function hydrateClientRecord(id: string, raw: Partial<ClientRecord>): ClientReco
     spouseName: raw.spouseName ?? '',
     spouseTin: raw.spouseTin ?? '',
     employerDetails: raw.employerDetails ?? '',
+    incomeTypes: Array.isArray(raw.incomeTypes)
+      ? raw.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
+      : [],
     contactPerson: raw.contactPerson ?? '',
     correspondenceAddress: raw.correspondenceAddress ?? '',
     businessHistory: Array.isArray(raw.businessHistory) ? raw.businessHistory : [],
@@ -1762,6 +1766,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sstNo: clampStr(client.sstNo, 60),
         email: clampStr(client.email, 160),
         phone: clampStr(client.phone, 60),
+        secondaryPhone: clampStr(client.secondaryPhone, 60),
         dateOfIncorporation: clampStr(client.dateOfIncorporation, 20),
         dateOfCommencementBusiness: clampStr(client.dateOfCommencementBusiness, 20),
         dateOfEngagement: clampStr(client.dateOfEngagement, 20),
@@ -1809,6 +1814,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         spouseName: clampStr(client.spouseName, 160),
         spouseTin: clampStr(client.spouseTin, 60),
         employerDetails: clampStr(client.employerDetails, 250),
+        incomeTypes: Array.isArray(client.incomeTypes)
+          ? Array.from(new Set(client.incomeTypes.map((s) => clampStr(s, 80)).filter(Boolean))).slice(
+              0,
+              10
+            )
+          : [],
         contactPerson: clampStr(client.contactPerson, 120),
         correspondenceAddress: clampStr(client.correspondenceAddress, 500),
         businessHistory: (client.businessHistory || []).slice(0, 50),

@@ -23,6 +23,8 @@ import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
   formatFyeTwoDigit,
+  getClientIncomeTypeDisplayText,
+  getIndividualIncomeTypeBadges,
   matchesClientStatusFilterValue,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -33,6 +35,7 @@ const CLIENT_COLUMNS: ColumnDef[] = [
   { key: 'clientId', label: 'Client ID', defaultVisible: true },
   { key: 'clientName', label: 'Client Name', defaultVisible: true },
   { key: 'category', label: 'Category', defaultVisible: true, optional: true },
+  { key: 'incomeTypes', label: 'Income Type', defaultVisible: true, optional: true },
   { key: 'groupId', label: 'Group ID', defaultVisible: true, optional: true },
   { key: 'fye', label: 'FYE', defaultVisible: true },
   { key: 'firstYA', label: '1st YA', defaultVisible: true },
@@ -81,6 +84,7 @@ const CLIENT_COL_WIDTHS: Record<string, string> = {
   clientId: 'w-[110px] min-w-[110px]',
   clientName: 'min-w-[230px]',
   category: 'min-w-[105px]',
+  incomeTypes: 'min-w-[165px]',
   groupId: 'min-w-[115px]',
   fye: 'min-w-[75px]',
   firstYA: 'min-w-[85px]',
@@ -109,6 +113,7 @@ const CLIENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   clientId: 110,
   clientName: 230,
   category: 105,
+  incomeTypes: 165,
   groupId: 115,
   fye: 75,
   firstYA: 85,
@@ -294,6 +299,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           c.accountPic || c.account,
           c.smeStatus,
           c.taxCancellationRemarks,
+          getClientIncomeTypeDisplayText(c),
           ...getClientActivities(c),
           ...getClientMsicCodes(c),
         ]
@@ -319,6 +325,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       clientId: (c: ClientRecord) => c.clientId,
       clientName: (c: ClientRecord) => c.clientName,
       category: (c: ClientRecord) => c.category,
+      incomeTypes: (c: ClientRecord) => getClientIncomeTypeDisplayText(c),
       groupId: (c: ClientRecord) => c.groupId,
       fye: (c: ClientRecord) => formatFyeTwoDigit(c.fye),
       firstYA: (c: ClientRecord) => c.firstYA || c.firstYa || '',
@@ -377,6 +384,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       clientId: c.clientId,
       clientName: c.clientName,
       category: c.category,
+      incomeTypes: getClientIncomeTypeDisplayText(c),
       groupId: c.groupId,
       fye: formatFyeTwoDigit(c.fye),
       firstYA: c.firstYA || c.firstYa || '',
@@ -595,6 +603,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
               <option value="">All Categories</option>
               <option value="Corporate">Corporate</option>
               <option value="Individual">Individual</option>
+              <option value="Partnership">Partnership</option>
               <option value="Society">Society</option>
               <option value="Other">Other</option>
             </select>
@@ -799,6 +808,30 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               'px-3 py-2 text-slate-600 whitespace-nowrap',
                               c.category
                             );
+                          case 'incomeTypes': {
+                            const badges = getIndividualIncomeTypeBadges(c);
+                            return wrapTd(
+                              'px-3 py-2 whitespace-nowrap',
+                              badges.length > 0 ? (
+                                <div className="inline-flex flex-wrap items-center gap-1">
+                                  {badges.map((badge) => (
+                                    <span
+                                      key={badge.key}
+                                      title={badge.fullLabel}
+                                      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${badge.pillClasses}`}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              ),
+                              badges.length > 0
+                                ? badges.map((b) => b.fullLabel).join(' · ')
+                                : undefined
+                            );
+                          }
                           case 'groupId':
                             return wrapTd(
                               'px-3 py-2 font-mono text-slate-600 whitespace-nowrap',
