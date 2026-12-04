@@ -20,9 +20,12 @@ import {
 } from '../../lib/deadlineUtils';
 import {
   FYE_MONTH_LABELS,
+  clientHasEmployerENumber,
   createDefaultDocumentsProvided,
   extractNormalizedFyeMonth,
   formatFyeTwoDigit,
+  getClientBusinessSearchTerms,
+  getClientPrimaryTradeName,
   getDefaultIndividualJobType,
   getIndividualIncomeTypeBadges,
 } from '../../lib/jobUtils';
@@ -164,18 +167,35 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   const [defaultFee, setDefaultFee] = useState<number>(0);
   const [batchRemarks, setBatchRemarks] = useState('');
 
-  // Client filter controls — default FYE filter to "" ("All FYEs"), Category pre-scoped by module, and Active Clients Only = true
+  // Client filter controls — default Active Clients Only = true & Exclude Existing YA Duplicates = true
   const [clientSearch, setClientSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<BatchCategoryFilter>(() =>
     resolveInitialCategoryFilter(variant, defaultModule)
   );
   const [fyeFilter, setFyeFilter] = useState('');
+  const [incomeTypeFilter, setIncomeTypeFilter] = useState<
+    '' | 'FORM_BE' | 'FORM_B' | 'FORM_M'
+  >('');
+  const [picFilter, setPicFilter] = useState('');
   const [onlyActiveClients, setOnlyActiveClients] = useState(true);
+  const [onlyWithENumber, setOnlyWithENumber] = useState(false);
+  const [excludeExistingInYa, setExcludeExistingInYa] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showPreview, setShowPreview] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const picFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const opt of activeStaffOptions) {
+      if (opt.value.trim()) set.add(opt.value.trim());
+    }
+    for (const c of clients) {
+      if ((c.taxPic || '').trim()) set.add(c.taxPic.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [activeStaffOptions, clients]);
 
   // Reset modal defaults cleanly whenever opened or switched between module tabs
   useEffect(() => {
@@ -193,7 +213,11 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     setClientSearch('');
     setCategoryFilter(resolveInitialCategoryFilter(variant, defaultModule));
     setFyeFilter('');
+    setIncomeTypeFilter('');
+    setPicFilter('');
     setOnlyActiveClients(true);
+    setOnlyWithENumber(false);
+    setExcludeExistingInYa(true);
     setSelectedIds(new Set());
     setShowPreview(false);
     setError(null);
@@ -249,9 +273,10 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     return existingDuplicateKeys.has(k);
   };
 
-  const filteredClients = useMemo(() => {
+  const baseFilteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
     const selectedFyeMonth = fyeFilter ? extractNormalizedFyeMonth(fyeFilter) : null;
+    const isFormEBatch = defaultModule === 'Form E' || jobType === 'Form E';
 
     return clients.filter((c) => {
       // Module-context client eligibility
@@ -273,7 +298,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
           return false;
         }
       } else if (defaultModule === 'Form E') {
-        const hasENumber = Boolean((c.eNumber || '').trim() || (c.businessENumber || '').trim());
+        const hasENumber = clientHasEmployerENumber(c);
         const isEmployerEntity =
           c.category === 'Corporate' ||
           isPartnershipCategory(c.category) ||
@@ -302,6 +327,37 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
         return false;
       }
 
+      if (isFormEBatch && onlyWithENumber && !clientHasEmployerENumber(c)) {
+        return false;
+      }
+
+      if (isIndividualMode && incomeTypeFilter) {
+        if (incomeTypeFilter === 'FORM_BE') {
+          if (c.category !== 'Individual' || getDefaultIndividualJobType(c) !== 'Form BE') {
+            return false;
+          }
+        } else if (incomeTypeFilter === 'FORM_B') {
+          const isFormBIndiv =
+            c.category === 'Individual' && getDefaultIndividualJobType(c) === 'Form B';
+          if (!isFormBIndiv && !isPartnershipCategory(c.category)) {
+            return false;
+          }
+        } else if (incomeTypeFilter === 'FORM_M') {
+          if (c.category !== 'Individual' || getDefaultIndividualJobType(c) !== 'Form M') {
+            return false;
+          }
+        }
+      }
+
+      if (picFilter) {
+        const picVal = (c.taxPic || '').trim();
+        if (picFilter === '__UNASSIGNED__') {
+          if (picVal !== '') return false;
+        } else if (picVal !== picFilter) {
+          return false;
+        }
+      }
+
       if (fyeFilter) {
         const clientFyeMonth = extractNormalizedFyeMonth(c.fye);
         if (selectedFyeMonth !== null) {
@@ -312,7 +368,17 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       }
 
       if (q) {
-        const hay = [c.clientId, c.clientName, c.companyNo, c.tin, c.eNumber, c.groupId, c.personNo]
+        const hay = [
+          c.clientId,
+          c.clientName,
+          c.companyNo,
+          c.tin,
+          c.eNumber,
+          c.groupId,
+          c.personNo,
+          ...getClientBusinessSearchTerms(c),
+        ]
+          .filter(Boolean)
           .join(' ')
           .toLowerCase();
         if (!hay.includes(q)) return false;
@@ -326,14 +392,39 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
     jobType,
     categoryFilter,
     onlyActiveClients,
+    onlyWithENumber,
+    incomeTypeFilter,
+    picFilter,
     fyeFilter,
     clientSearch,
   ]);
 
-  const selectableClients = useMemo(
-    () => filteredClients.filter((c) => !isClientDuplicate(c)),
+  const excludedDuplicateCount = useMemo(
+    () => baseFilteredClients.filter((c) => isClientDuplicate(c)).length,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filteredClients, existingDuplicateKeys, ya, jobType, clientJobTypeOverrides]
+    [baseFilteredClients, existingDuplicateKeys, ya, jobType, clientJobTypeOverrides]
+  );
+
+  const filteredClients = useMemo(
+    () =>
+      excludeExistingInYa
+        ? baseFilteredClients.filter((c) => !isClientDuplicate(c))
+        : baseFilteredClients,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      baseFilteredClients,
+      excludeExistingInYa,
+      existingDuplicateKeys,
+      ya,
+      jobType,
+      clientJobTypeOverrides,
+    ]
+  );
+
+  const selectableClients = useMemo(
+    () => baseFilteredClients.filter((c) => !isClientDuplicate(c)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [baseFilteredClients, existingDuplicateKeys, ya, jobType, clientJobTypeOverrides]
   );
 
   const selectedClients = useMemo(
@@ -715,15 +806,15 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
           {/* Client Picker OR Preview Table */}
           {!showPreview ? (
             <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="relative min-w-[220px] flex-1 max-w-sm">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={clientSearch}
                       onChange={(e) => setClientSearch(e.target.value)}
-                      placeholder="Search Client ID, Name, TIN, SSM, E No., Group..."
+                      placeholder="Search Client ID, Name, Trade Name, Group, SSM, TIN..."
                       className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-teal-700"
                     />
                   </div>
@@ -737,6 +828,22 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       <option value="Individual">Category: Individual</option>
                       <option value="Partnership">Category: Partnership (Form P)</option>
                       <option value="Society">Category: Society (Trust / Assoc.)</option>
+                    </select>
+                  )}
+                  {isIndividualMode && (
+                    <select
+                      value={incomeTypeFilter}
+                      onChange={(e) =>
+                        setIncomeTypeFilter(
+                          e.target.value as '' | 'FORM_BE' | 'FORM_B' | 'FORM_M'
+                        )
+                      }
+                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                    >
+                      <option value="">All Income Types</option>
+                      <option value="FORM_BE">Form BE (Employment)</option>
+                      <option value="FORM_B">Form B (Business / Partnership)</option>
+                      <option value="FORM_M">Form M (Non-Resident)</option>
                     </select>
                   )}
                   {(defaultModule === 'Form E' || defaultModule === 'Ad Hoc') && (
@@ -769,32 +876,81 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       </option>
                     ))}
                   </select>
-                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={onlyActiveClients}
-                      onChange={(e) => setOnlyActiveClients(e.target.checked)}
-                      className="rounded border-slate-300 text-teal-700"
-                    />
-                    Active Clients Only
-                  </label>
+                  <select
+                    value={picFilter}
+                    onChange={(e) => setPicFilter(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                  >
+                    <option value="">All TAX PICs</option>
+                    <option value="__UNASSIGNED__">Unassigned PIC</option>
+                    {picFilterOptions.map((pic) => (
+                      <option key={pic} value={pic}>
+                        PIC: {pic}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={selectAllVisible}
-                    className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100"
-                  >
-                    Select All Eligible ({selectableClients.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={clearSelection}
-                    className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50"
-                  >
-                    Clear ({selectedIds.size})
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlyActiveClients}
+                        onChange={(e) => setOnlyActiveClients(e.target.checked)}
+                        className="rounded border-slate-300 text-teal-700"
+                      />
+                      Active Clients Only
+                    </label>
+                    {(defaultModule === 'Form E' || jobType === 'Form E') && (
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={onlyWithENumber}
+                          onChange={(e) => setOnlyWithENumber(e.target.checked)}
+                          className="rounded border-slate-300 text-teal-700"
+                        />
+                        Has Employer E-Number Only
+                      </label>
+                    )}
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={excludeExistingInYa}
+                        onChange={(e) => setExcludeExistingInYa(e.target.checked)}
+                        className="rounded border-slate-300 text-teal-700"
+                      />
+                      <span>
+                        Exclude clients that already have a{' '}
+                        <span className="font-semibold">
+                          {jobType === 'AUTO_INDIVIDUAL' ? 'matching' : jobType}
+                        </span>{' '}
+                        job for YA <span className="font-mono font-semibold">{ya || '—'}</span>
+                      </span>
+                      {excludeExistingInYa && excludedDuplicateCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                          {excludedDuplicateCount} hidden
+                        </span>
+                      )}
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={selectAllVisible}
+                      className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100"
+                    >
+                      Select All Eligible ({selectableClients.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearSelection}
+                      className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50"
+                    >
+                      Clear ({selectedIds.size})
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -825,7 +981,9 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                             colSpan={isIndividualMode ? 9 : 7}
                             className="px-4 py-8 text-center text-slate-500"
                           >
-                            No matching clients found.
+                            {excludeExistingInYa && excludedDuplicateCount > 0
+                              ? `All ${excludedDuplicateCount} matching client(s) already have a job for YA ${ya}. Uncheck "Exclude clients..." above to view them.`
+                              : 'No matching clients found.'}
                           </td>
                         </tr>
                       ) : (
@@ -834,6 +992,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                           const dup = isClientDuplicate(c);
                           const checked = selectedIds.has(c.id);
                           const normFye = formatFyeTwoDigit(c.fye);
+                          const tradeName = getClientPrimaryTradeName(c);
                           const incomeBadges = isIndividualMode
                             ? getIndividualIncomeTypeBadges(c)
                             : [];
@@ -861,7 +1020,14 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                               <td className="px-3 py-2 font-mono font-medium whitespace-nowrap">
                                 {c.clientId}
                               </td>
-                              <td className="px-3 py-2 font-medium">{c.clientName}</td>
+                              <td className="px-3 py-2 font-medium">
+                                <div>{c.clientName}</div>
+                                {tradeName && (
+                                  <div className="text-[10px] font-normal text-slate-500">
+                                    Trade: {tradeName}
+                                  </div>
+                                )}
+                              </td>
                               <td className="px-3 py-2 whitespace-nowrap">{c.category}</td>
                               {isIndividualMode && (
                                 <td className="px-3 py-2 whitespace-nowrap">
@@ -912,8 +1078,8 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                               <td className="px-3 py-2 whitespace-nowrap">{c.taxPic || '—'}</td>
                               <td className="px-3 py-2 whitespace-nowrap">
                                 {dup ? (
-                                  <span className="text-[11px] font-medium text-amber-700">
-                                    Duplicate ({ya} · {resolvedType}) — Will Skip
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                    Already in YA {ya} · {resolvedType}
                                   </span>
                                 ) : (
                                   <StatusPill group="CLIENT_STATUS" value={c.clientStatus} />

@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { showToast } from './toast';
+import type { ClientRecord } from '../types/tpms';
 
 export interface ExportColumn {
   key: string;
@@ -150,6 +151,222 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+const CLIENT_EXPORT_CATEGORIES = new Set([
+  'corporate',
+  'individual',
+  'partnership',
+  'society',
+  'other',
+]);
+
+const CORPORATE_ONLY_CLIENT_EXPORT_KEYS = new Set([
+  'fye',
+  'smestatus',
+  'sme status',
+  'firstya',
+  '1st ya',
+  'firstyastatus',
+  '1st ya status',
+  'secondya',
+  '2nd ya',
+  'secondyastatus',
+  '2nd ya status',
+  'dateofincorporation',
+  'date of incorporation',
+  'incorporationdate',
+  'incorporation date',
+  'dateofcommencementbusiness',
+  'date of commencement business',
+  'commencementdate',
+  'commencement date',
+  'auditor',
+  'companysecretary',
+  'company secretary',
+  'principalactivity',
+  'principal activity',
+  'principalactivity1',
+  'principal activity 1',
+  'principalactivity2',
+  'principal activity 2',
+  'principalactivity3',
+  'principal activity 3',
+  'msiccode',
+  'msic code',
+  'msiccode1',
+  'msic code 1',
+  'msiccode2',
+  'msic code 2',
+  'msiccode3',
+  'msic code 3',
+]);
+
+function getClientRowCategory(row: Record<string, unknown>): string | null {
+  if ('jobCode' in row || 'Job ID' in row || 'jobType' in row || 'Job Type' in row) {
+    return null;
+  }
+  const rawCat = row.category ?? row.Category;
+  if (typeof rawCat !== 'string') return null;
+  const trimmed = rawCat.trim();
+  if (!trimmed || !CLIENT_EXPORT_CATEGORIES.has(trimmed.toLowerCase())) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Ensures Client Master Excel/CSV/backup exports output blank cells ("") for
+ * Corporate-only columns when Category !== "Corporate", and blank ("") for
+ * Business Status when Category === "Individual" with no business name or history.
+ */
+export function sanitizeClientExportCell(
+  row: Record<string, unknown>,
+  columnKeyOrLabel: string,
+  rawVal: unknown
+): unknown {
+  const category = getClientRowCategory(row);
+  if (!category) return rawVal;
+
+  const normKey = columnKeyOrLabel.trim().toLowerCase();
+  const isCorporate = category.toLowerCase() === 'corporate';
+
+  if (!isCorporate && CORPORATE_ONLY_CLIENT_EXPORT_KEYS.has(normKey)) {
+    return '';
+  }
+
+  if (
+    category.toLowerCase() === 'individual' &&
+    (normKey === 'businessstatus' || normKey === 'business status')
+  ) {
+    const bizName = String(row.businessName ?? row['Business Name'] ?? '').trim();
+    const bizHistoryArr = row.businessHistory;
+    const hasBizHistory =
+      (Array.isArray(bizHistoryArr) && bizHistoryArr.length > 0) ||
+      (typeof row._businessHistoryCount === 'number' && row._businessHistoryCount > 0);
+    if (!bizName && !hasBizHistory) {
+      return '';
+    }
+  }
+
+  return rawVal;
+}
+
+export const CLIENT_MASTER_SECTION6_EXPORT_COLUMNS: ExportColumn[] = [
+  { key: 'contactPerson', label: 'Contact Person' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'secondaryPhone', label: 'Secondary / Office Contact No.' },
+  { key: 'email', label: 'Email' },
+  { key: 'ccEmail', label: 'CC Email' },
+  { key: 'registeredAddress', label: 'Registered Address' },
+  { key: 'correspondenceAddress', label: 'Correspondence Address' },
+];
+
+const SECTION6_KEY_SET = new Set(CLIENT_MASTER_SECTION6_EXPORT_COLUMNS.map((c) => c.key));
+
+/**
+ * Ensures Client Master Excel/CSV exports always include all Section 6 Contact & Address
+ * columns ("Contact Person", "Phone", "Secondary / Office Contact No.", "Email",
+ * "Registered Address", "Correspondence Address") grouped cleanly together without duplicates.
+ */
+export function withClientMasterSection6Columns(columns: ExportColumn[]): ExportColumn[] {
+  const firstContactIdx = columns.findIndex((c) => SECTION6_KEY_SET.has(c.key));
+  const nonSection6 = columns.filter((c) => !SECTION6_KEY_SET.has(c.key));
+
+  if (firstContactIdx >= 0) {
+    // Count how many non-Section-6 columns appeared before the first Section 6 column
+    let insertAt = 0;
+    for (let i = 0; i < firstContactIdx; i++) {
+      if (!SECTION6_KEY_SET.has(columns[i].key)) insertAt += 1;
+    }
+    return [
+      ...nonSection6.slice(0, insertAt),
+      ...CLIENT_MASTER_SECTION6_EXPORT_COLUMNS,
+      ...nonSection6.slice(insertAt),
+    ];
+  }
+
+  const remarksIdx = nonSection6.findIndex((c) => c.key === 'specialRemarks');
+  if (remarksIdx >= 0) {
+    return [
+      ...nonSection6.slice(0, remarksIdx),
+      ...CLIENT_MASTER_SECTION6_EXPORT_COLUMNS,
+      ...nonSection6.slice(remarksIdx),
+    ];
+  }
+
+  return [...nonSection6, ...CLIENT_MASTER_SECTION6_EXPORT_COLUMNS];
+}
+
+/**
+ * Builds a clean, backup-ready Clients_Master Excel row with all Section 6 Contact & Address
+ * fields and blank cells ("") for Corporate-only fields on non-Corporate clients (and blank
+ * Business Status for Individual clients with no businessName and no businessHistory rows).
+ */
+export function buildClientMasterBackupRow(c: ClientRecord): Record<string, unknown> {
+  const isCorp = (c.category || 'Corporate') === 'Corporate';
+  const isIndiv = c.category === 'Individual';
+  const bizHistoryCount = Array.isArray(c.businessHistory) ? c.businessHistory.length : 0;
+  const hasIndivBusiness = Boolean((c.businessName || '').trim()) || bizHistoryCount > 0;
+
+  return {
+    'Client ID': c.clientId || c.id,
+    'Client Name': c.clientName || '',
+    'Company No': c.companyNo || '',
+    TIN: c.tin || '',
+    FYE: isCorp ? (c.fye || '') : '',
+    'Tax PIC': c.taxPic || '',
+    Category: c.category || 'Corporate',
+    'Client Status': c.clientStatus || 'Active',
+    'SME Status': isCorp ? (c.smeStatus || '') : '',
+    'Tax Agent': c.taxAgent || '',
+    'MyTax Appointment': c.myTaxAppointment || '',
+    'e-Invoice Status': c.eInvoiceStatus || '',
+    'SST Registered': c.sstRegistered || '',
+    'SST No': c.sstNo || '',
+    'Contact Person': c.contactPerson || '',
+    Phone: c.phone || '',
+    'Secondary / Office Contact No.': c.secondaryPhone || '',
+    Email: c.email || '',
+    'CC Email': c.ccEmail || '',
+    'Date of Incorporation': isCorp ? (c.dateOfIncorporation || '') : '',
+    'Date of Commencement Business': isCorp ? (c.dateOfCommencementBusiness || '') : '',
+    'Date of Engagement': c.dateOfEngagement || '',
+    'Date of Resigned': c.dateOfResigned || '',
+    'Last AGM Date': c.lastAgmDate || '',
+    'C Number Cancellation Date': c.cNumberCancellationDate || '',
+    'E Number Cancellation Date': c.eNumberCancellationDate || '',
+    'Tax Cancellation Remarks': c.taxCancellationRemarks || '',
+    Auditor: isCorp ? (c.auditor || '') : '',
+    Account: c.account || '',
+    'E Number': c.eNumber || '',
+    'Special Remarks': c.specialRemarks || '',
+    'Person No': c.personNo || '',
+    Relationship: c.relationship || '',
+    'Engagement Status': c.engagementStatus || '',
+    'Tax Payment Service': c.taxPaymentService === 'Yes' ? 'Yes' : 'No',
+    'Business Name': c.businessName || '',
+    'Business Type': c.businessType || '',
+    'Business SSM No': c.businessSsmNo || '',
+    'Business E Number': c.businessENumber || '',
+    'Business Start Date': c.businessStartDate || '',
+    'Business Status': isIndiv && !hasIndivBusiness ? '' : (c.businessStatus || ''),
+    '1st YA': isCorp ? (c.firstYA || c.firstYa || '') : '',
+    '1st YA Status': isCorp ? (c.firstYaStatus || '') : '',
+    '2nd YA': isCorp ? (c.secondYa || '') : '',
+    '2nd YA Status': isCorp ? (c.secondYaStatus || '') : '',
+    'Group ID': c.groupId || '',
+    'Company Secretary': isCorp ? (c.companySecretary || '') : '',
+    'Registered Address': c.registeredAddress || '',
+    'Correspondence Address': c.correspondenceAddress || '',
+    'Principal Activity 1': isCorp ? (c.principalActivity1 || c.principalActivity || '') : '',
+    'MSIC Code 1': isCorp ? (c.msicCode1 || '') : '',
+    'Principal Activity 2': isCorp ? (c.principalActivity2 || '') : '',
+    'MSIC Code 2': isCorp ? (c.msicCode2 || '') : '',
+    'Principal Activity 3': isCorp ? (c.principalActivity3 || '') : '',
+    'MSIC Code 3': isCorp ? (c.msicCode3 || '') : '',
+    _businessHistoryCount: bizHistoryCount,
+  };
+}
+
 /**
  * Exports rows to an Excel .xlsx workbook using SheetJS (xlsx) via Blob download.
  */
@@ -161,18 +378,26 @@ export function exportToExcel(
 ): void {
   try {
     const header = columns.map((c) => c.label);
-    const data = rows.map((row) =>
-      columns.map((c) => {
-        let val = row[c.key];
+    const data = rows.map((row) => {
+      const clientCategory = getClientRowCategory(row);
+      const isNonCorporateClient =
+        Boolean(clientCategory) && clientCategory!.toLowerCase() !== 'corporate';
+      return columns.map((c) => {
+        let val = sanitizeClientExportCell(
+          row,
+          c.key,
+          sanitizeClientExportCell(row, c.label, row[c.key])
+        );
         if (
+          !isNonCorporateClient &&
           c.key === 'fye' &&
           (val === null || val === undefined || String(val).trim() === '')
         ) {
           val = row.companyFye || '-';
         }
         return val === null || val === undefined ? '' : val;
-      })
-    );
+      });
+    });
 
     const worksheet = XLSX.utils.aoa_to_sheet([header, ...data]);
 
@@ -222,7 +447,17 @@ export function exportToCsv(
 
     const headerLine = columns.map((c) => escapeCsvCell(c.label)).join(',');
     const dataLines = rows.map((row) =>
-      columns.map((c) => escapeCsvCell(row[c.key])).join(',')
+      columns
+        .map((c) =>
+          escapeCsvCell(
+            sanitizeClientExportCell(
+              row,
+              c.key,
+              sanitizeClientExportCell(row, c.label, row[c.key])
+            )
+          )
+        )
+        .join(',')
     );
     const csvContent = '\uFEFF' + [headerLine, ...dataLines].join('\r\n');
     const safeFilename = filename.endsWith('.csv') ? filename : `${filename}.csv`;
@@ -256,7 +491,7 @@ export function exportMultiSheetExcel(
   for (const tab of tabs) {
     const matrix = tab.rows.map((row) =>
       tab.headers.map((header) => {
-        const val = row[header];
+        const val = sanitizeClientExportCell(row, header, row[header]);
         return val === null || val === undefined ? '' : val;
       })
     );

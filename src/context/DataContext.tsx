@@ -319,6 +319,7 @@ function hydrateClientRecord(id: string, raw: Partial<ClientRecord>): ClientReco
     sstRegistered: raw.sstRegistered ?? '',
     sstNo: raw.sstNo ?? '',
     email: raw.email ?? '',
+    ccEmail: raw.ccEmail ?? '',
     phone: raw.phone ?? '',
     secondaryPhone: raw.secondaryPhone ?? '',
     dateOfIncorporation: raw.dateOfIncorporation ?? '',
@@ -1765,6 +1766,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sstRegistered: clampStr(client.sstRegistered, 20),
         sstNo: clampStr(client.sstNo, 60),
         email: clampStr(client.email, 160),
+        ccEmail: clampStr(client.ccEmail, 200),
         phone: clampStr(client.phone, 60),
         secondaryPhone: clampStr(client.secondaryPhone, 60),
         dateOfIncorporation: clampStr(client.dateOfIncorporation, 20),
@@ -1820,7 +1822,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               10
             )
           : [],
-        contactPerson: clampStr(client.contactPerson, 120),
+        contactPerson: clampStr(client.contactPerson, 160),
         correspondenceAddress: clampStr(client.correspondenceAddress, 500),
         businessHistory: (client.businessHistory || []).slice(0, 50),
         relatedPersons: (client.relatedPersons || []).slice(0, 50),

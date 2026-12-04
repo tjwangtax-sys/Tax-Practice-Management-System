@@ -344,6 +344,7 @@ export interface ClientRecord {
   sstRegistered: string;
   sstNo: string;
   email: string;
+  ccEmail?: string;
   phone: string;
   secondaryPhone?: string;
   dateOfIncorporation: string;
@@ -835,7 +836,7 @@ export interface NavigationFilterPreset {
   overdueOnly?: boolean;
   dueTodayOnly?: boolean;
   clientStatus?: string;
-  category?: 'Corporate' | 'Individual' | 'Society' | 'All';
+  category?: 'Corporate' | 'Individual' | 'Partnership' | 'Society' | 'Other' | 'All';
   reassignFromPic?: string;
   nonce: number;
 }

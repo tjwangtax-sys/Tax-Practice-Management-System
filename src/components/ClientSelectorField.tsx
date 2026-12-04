@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { ClientRecord, isSocietyCategory } from '../types/tpms';
+import { ClientRecord, isPartnershipCategory, isSocietyCategory } from '../types/tpms';
 import { extractFyeMonth } from '../lib/deadlineUtils';
+import {
+  getClientBusinessSearchTerms,
+  getClientPrimaryTradeName,
+} from '../lib/jobUtils';
 
 export interface ClientSelectorFieldProps {
   clients: ClientRecord[];
@@ -22,7 +26,7 @@ export const ClientSelectorField: React.FC<ClientSelectorFieldProps> = ({
   label = 'Client',
   required = false,
   disabled = false,
-  placeholder = 'Type client name or ID to narrow the list...',
+  placeholder = 'Type client name, ID, trade name, SSM, TIN or E No...',
   selectPlaceholder = '-- Select Client ID --',
   filterClients,
 }) => {
@@ -37,7 +41,15 @@ export const ClientSelectorField: React.FC<ClientSelectorFieldProps> = ({
     const q = query.trim().toLowerCase();
     const matched = q
       ? scopedClients.filter((c) => {
-          const hay = [c.clientId, c.clientName, c.companyNo, c.tin, c.category]
+          const hay = [
+            c.clientId,
+            c.clientName,
+            c.companyNo,
+            c.tin,
+            c.eNumber,
+            c.category,
+            ...getClientBusinessSearchTerms(c),
+          ]
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
@@ -93,10 +105,16 @@ export const ClientSelectorField: React.FC<ClientSelectorFieldProps> = ({
         {narrowedClients.map((c) => {
           const fyeNum = extractFyeMonth(c.fye);
           const fyeTag = fyeNum ? ` (FYE ${String(fyeNum).padStart(2, '0')})` : '';
-          const catTag = isSocietyCategory(c.category) ? ` [${c.category}]` : '';
+          const catTag =
+            isSocietyCategory(c.category) || isPartnershipCategory(c.category)
+              ? ` [${c.category}]`
+              : '';
+          const tradeName = getClientPrimaryTradeName(c);
+          const tradeTag = tradeName ? ` (Trade: ${tradeName})` : '';
           return (
             <option key={c.id} value={c.clientId}>
               {c.clientId} — {c.clientName}
+              {tradeTag}
               {catTag}
               {fyeTag}
             </option>

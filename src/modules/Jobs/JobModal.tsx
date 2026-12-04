@@ -40,10 +40,12 @@ import {
   formatDisplayDate,
   formatFyeTwoDigit,
   formatOverdueLabel,
+  getClientEffectiveEmployerENumber,
   getDeadlineStageBadge,
   getDefaultIndividualJobType,
   getIndividualIncomeTypeBadges,
   getOverdueDays,
+  getPrimaryOperatingBusiness,
   getStagePillClasses,
   inferModuleFromJobType,
   isFormCJob,
@@ -784,11 +786,15 @@ export const JobModal: React.FC<JobModalProps> = ({
           };
         })()
       : {};
+    const isNewFormE = !job && (form.module === 'Form E' || form.jobType === 'Form E');
+    const operatingBiz =
+      isNewFormE && found.category === 'Individual' ? getPrimaryOperatingBusiness(found) : null;
+    const resolvedEmployerOrClientName = operatingBiz?.businessName || found.clientName;
     patchForm(
       {
         clientDocId: found.id,
         clientId: found.clientId,
-        clientName: found.clientName,
+        clientName: resolvedEmployerOrClientName,
         groupId: found.groupId || form.groupId,
         fye: normalizedClientFye,
         taxPic: found.taxPic || form.taxPic,
@@ -1355,10 +1361,19 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 };
                               })()
                             : {};
+                          const isNewFormEMatch =
+                            !job && (form.module === 'Form E' || form.jobType === 'Form E');
+                          const matchedOperatingBiz =
+                            isNewFormEMatch && matched.category === 'Individual'
+                              ? getPrimaryOperatingBusiness(matched)
+                              : null;
                           patchForm({
                             clientId: nextClientId,
                             clientDocId: matched.id,
-                            clientName: liveForm.clientName || matched.clientName,
+                            clientName:
+                              liveForm.clientName ||
+                              matchedOperatingBiz?.businessName ||
+                              matched.clientName,
                             taxPic: liveForm.taxPic || matched.taxPic,
                             ...autoPatch,
                           });
@@ -1386,7 +1401,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                       <div>
                         <label className={labelCls}>E Number (Client Master)</label>
                         <div className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md text-slate-700 truncate">
-                          {matchedClientRecord?.eNumber?.trim() || '— Not set —'}
+                          {getClientEffectiveEmployerENumber(matchedClientRecord) || '— Not set —'}
                         </div>
                       </div>
                     </>
@@ -1475,15 +1490,24 @@ export const JobModal: React.FC<JobModalProps> = ({
                           isPartnershipCategory(matchedClientRecord?.category)) && (
                           <div className="mt-1 flex flex-wrap items-center gap-1">
                             <span className="text-[10px] text-slate-500">Client profile:</span>
-                            {getIndividualIncomeTypeBadges(matchedClientRecord).map((b) => (
+                            {isPartnershipCategory(matchedClientRecord?.category) ? (
                               <span
-                                key={b.key}
-                                title={b.fullLabel}
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${b.pillClasses}`}
+                                title="Partnership entity — defaults to Form P"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none bg-violet-50 text-violet-700 border border-violet-200"
                               >
-                                {b.label}
+                                Partnership (Form P)
                               </span>
-                            ))}
+                            ) : (
+                              getIndividualIncomeTypeBadges(matchedClientRecord).map((b) => (
+                                <span
+                                  key={b.key}
+                                  title={b.fullLabel}
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${b.pillClasses}`}
+                                >
+                                  {b.label}
+                                </span>
+                              ))
+                            )}
                           </div>
                         )}
                       </div>

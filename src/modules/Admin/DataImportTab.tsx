@@ -22,7 +22,11 @@ import {
 import { auth, db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
-import { exportMultiSheetExcel, MultiSheetExportTab } from '../../lib/exportUtils';
+import {
+  buildClientMasterBackupRow,
+  exportMultiSheetExcel,
+  MultiSheetExportTab,
+} from '../../lib/exportUtils';
 import { showToast } from '../../lib/toast';
 import {
   ClientRecord,
@@ -1618,58 +1622,7 @@ export const DataImportTab: React.FC = () => {
         'Sort Order': s.sortOrder ?? 0,
       }));
 
-      const clientRows: Record<string, unknown>[] = clients.map((c) => ({
-        'Client ID': c.clientId || c.id,
-        'Client Name': c.clientName || '',
-        'Company No': c.companyNo || '',
-        TIN: c.tin || '',
-        FYE: c.fye || '',
-        'Tax PIC': c.taxPic || '',
-        Category: c.category || 'Corporate',
-        'Client Status': c.clientStatus || 'Active',
-        'SME Status': c.smeStatus || '',
-        'Tax Agent': c.taxAgent || '',
-        'MyTax Appointment': c.myTaxAppointment || '',
-        'e-Invoice Status': c.eInvoiceStatus || '',
-        'SST Registered': c.sstRegistered || '',
-        'SST No': c.sstNo || '',
-        Email: c.email || '',
-        Phone: c.phone || '',
-        'Date of Incorporation': c.dateOfIncorporation || '',
-        'Date of Commencement Business': c.dateOfCommencementBusiness || '',
-        'Date of Engagement': c.dateOfEngagement || '',
-        'Date of Resigned': c.dateOfResigned || '',
-        'Last AGM Date': c.lastAgmDate || '',
-        'C Number Cancellation Date': c.cNumberCancellationDate || '',
-        'E Number Cancellation Date': c.eNumberCancellationDate || '',
-        'Tax Cancellation Remarks': c.taxCancellationRemarks || '',
-        Auditor: c.auditor || '',
-        Account: c.account || '',
-        'E Number': c.eNumber || '',
-        'Special Remarks': c.specialRemarks || '',
-        'Person No': c.personNo || '',
-        Relationship: c.relationship || '',
-        'Engagement Status': c.engagementStatus || '',
-        'Business Name': c.businessName || '',
-        'Business Type': c.businessType || '',
-        'Business SSM No': c.businessSsmNo || '',
-        'Business E Number': c.businessENumber || '',
-        'Business Start Date': c.businessStartDate || '',
-        'Business Status': c.businessStatus || '',
-        '1st YA': c.firstYA || c.firstYa || '',
-        '1st YA Status': c.firstYaStatus || '',
-        '2nd YA': c.secondYa || '',
-        '2nd YA Status': c.secondYaStatus || '',
-        'Group ID': c.groupId || '',
-        'Company Secretary': c.companySecretary || '',
-        'Registered Address': c.registeredAddress || '',
-        'Principal Activity 1': c.principalActivity1 || c.principalActivity || '',
-        'MSIC Code 1': c.msicCode1 || '',
-        'Principal Activity 2': c.principalActivity2 || '',
-        'MSIC Code 2': c.msicCode2 || '',
-        'Principal Activity 3': c.principalActivity3 || '',
-        'MSIC Code 3': c.msicCode3 || '',
-      }));
+      const clientRows: Record<string, unknown>[] = clients.map(buildClientMasterBackupRow);
 
       const jobHeaders = [
         ...getTargetDefinition('jobs').templateHeaders,

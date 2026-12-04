@@ -136,12 +136,13 @@ export const IMPORT_TARGETS: ImportTargetDefinition[] = [
     templateHeaders: [
       'Client ID', 'Client Name', 'Company No', 'TIN', 'FYE', 'Tax PIC', 'Category', 'Client Status',
       'SME Status', 'Tax Agent', 'MyTax Appointment', 'e-Invoice Status', 'SST Registered', 'SST No',
-      'Email', 'Phone', 'Date of Incorporation', 'Date of Commencement Business', 'Date of Engagement',
+      'Contact Person', 'Phone', 'Secondary / Office Contact No.', 'Email', 'CC Email',
+      'Date of Incorporation', 'Date of Commencement Business', 'Date of Engagement',
       'Date of Resigned', 'Last AGM Date', 'C Number Cancellation Date', 'E Number Cancellation Date', 'Tax Cancellation Remarks',
       'Auditor', 'Account', 'E Number', 'Special Remarks', 'Person No', 'Relationship',
       'Engagement Status', 'Tax Payment Service', 'Business Name', 'Business Type', 'Business SSM No', 'Business E Number',
       'Business Start Date', 'Business Status', '1st YA', '1st YA Status', '2nd YA', '2nd YA Status',
-      'Group ID', 'Company Secretary', 'Registered Address',
+      'Group ID', 'Company Secretary', 'Registered Address', 'Correspondence Address',
       'Principal Activity 1', 'MSIC Code 1', 'Principal Activity 2', 'MSIC Code 2',
       'Principal Activity 3', 'MSIC Code 3',
     ],
@@ -766,8 +767,18 @@ export function parseAndValidateRow(
         CLIENT_CATEGORIES,
         'Corporate'
       );
+      const isCorporateClient = category === 'Corporate';
       const clientStatus = pickStr(m, ['Client Status', 'Status'], 60, 'Active');
-      const fye = normalizeFyeMonth(pickRaw(m, ['FYE', 'FYE Month', 'Financial Year End']));
+      const fye = isCorporateClient
+        ? normalizeFyeMonth(pickRaw(m, ['FYE', 'FYE Month', 'Financial Year End']))
+        : '';
+      const importedBusinessName = pickStr(m, ['Business Name', 'businessName'], 200);
+      const rawBusinessStatus = pickStr(m, ['Business Status', 'businessStatus'], 60);
+      const importedBusinessStatus =
+        category === 'Individual' && !importedBusinessName ? '' : rawBusinessStatus;
+      const importedFirstYa = isCorporateClient
+        ? pickStr(m, ['1st YA', 'First YA', 'firstYA', 'firstYa', '1st_ya', 'first_ya'], 20)
+        : '';
 
       const payload: Record<string, unknown> = {
         clientId,
@@ -782,19 +793,27 @@ export function parseAndValidateRow(
         taxPic: pickStr(m, ['Tax PIC', 'taxPic', 'PIC'], 120),
         category,
         clientStatus,
-        smeStatus: pickStr(m, ['SME Status', 'smeStatus'], 40),
+        smeStatus: isCorporateClient ? pickStr(m, ['SME Status', 'smeStatus'], 40) : '',
         taxAgent: pickStr(m, ['Tax Agent', 'taxAgent'], 120),
         myTaxAppointment: pickStr(m, ['MyTax Appointment', 'myTaxAppointment', 'MyTax'], 60),
         eInvoiceStatus: pickStr(m, ['e-Invoice Status', 'eInvoiceStatus', 'E-Invoice'], 60),
         sstRegistered: pickStr(m, ['SST Registered', 'sstRegistered'], 20),
         sstNo: pickStr(m, ['SST No', 'sstNo'], 60),
-        email: pickStr(m, ['Email', 'Client Email'], 160),
-        phone: pickStr(m, ['Phone', 'Contact No', 'Telephone'], 60),
-        dateOfIncorporation: normalizeImportDate(pickRaw(m, ['Date of Incorporation', 'dateOfIncorporation', 'Incorporation Date'])),
-        dateOfCommencementBusiness: normalizeImportDate(pickRaw(m, ['Date of Commencement Business', 'Date of Commencement', 'dateOfCommencementBusiness'])),
+        email: pickStr(m, ['Email', 'Personal / Primary Email', 'Client Email', 'email'], 160),
+        phone: pickStr(
+          m,
+          ['Phone', 'Mobile / WhatsApp No.', 'Mobile / WhatsApp', 'Contact No', 'Contact No.', 'Telephone', 'phone'],
+          60
+        ),
+        dateOfIncorporation: isCorporateClient
+          ? normalizeImportDate(pickRaw(m, ['Date of Incorporation', 'dateOfIncorporation', 'Incorporation Date']))
+          : '',
+        dateOfCommencementBusiness: isCorporateClient
+          ? normalizeImportDate(pickRaw(m, ['Date of Commencement Business', 'Date of Commencement', 'dateOfCommencementBusiness']))
+          : '',
         dateOfEngagement: normalizeImportDate(pickRaw(m, ['Date of Engagement', 'dateOfEngagement', 'Engagement Date'])),
         dateOfResigned: normalizeImportDate(pickRaw(m, ['Date of Resigned', 'dateOfResigned', 'Resigned Date'])),
-        auditor: pickStr(m, ['Auditor', 'Audit Firm'], 120),
+        auditor: isCorporateClient ? pickStr(m, ['Auditor', 'Audit Firm'], 120) : '',
         account: pickStr(m, ['Account', 'Accountant', 'Account Prep'], 120),
         eNumber: pickStr(m, ['E Number', 'eNumber', 'Employer No', 'employerNo', 'E No'], 60),
         specialRemarks: pickStr(m, ['Special Remarks', 'specialRemarks', 'Remarks', 'Notes'], 2000),
@@ -807,44 +826,89 @@ export function parseAndValidateRow(
         )
           ? 'Yes'
           : 'No',
-        businessName: pickStr(m, ['Business Name', 'businessName'], 200),
+        businessName: importedBusinessName,
         businessType: pickStr(m, ['Business Type', 'businessType'], 80),
         businessSsmNo: pickStr(m, ['Business SSM No', 'businessSsmNo'], 60),
         businessENumber: pickStr(m, ['Business E Number', 'businessENumber'], 60),
         businessStartDate: normalizeImportDate(pickRaw(m, ['Business Start Date', 'businessStartDate'])),
-        businessStatus: pickStr(m, ['Business Status', 'businessStatus'], 60),
-        firstYa: pickStr(m, ['1st YA', 'First YA', 'firstYA', 'firstYa', '1st_ya', 'first_ya'], 20),
-        firstYA: pickStr(m, ['1st YA', 'First YA', 'firstYA', 'firstYa', '1st_ya', 'first_ya'], 20),
-        firstYaStatus: pickStr(m, ['1st YA Status', 'First YA Status', 'firstYaStatus'], 60),
-        secondYa: pickStr(m, ['2nd YA', 'Second YA', 'secondYa'], 20),
-        secondYaStatus: pickStr(m, ['2nd YA Status', 'Second YA Status', 'secondYaStatus'], 60),
+        businessStatus: importedBusinessStatus,
+        firstYa: importedFirstYa,
+        firstYA: importedFirstYa,
+        firstYaStatus: isCorporateClient
+          ? pickStr(m, ['1st YA Status', 'First YA Status', 'firstYaStatus'], 60)
+          : '',
+        secondYa: isCorporateClient ? pickStr(m, ['2nd YA', 'Second YA', 'secondYa'], 20) : '',
+        secondYaStatus: isCorporateClient
+          ? pickStr(m, ['2nd YA Status', 'Second YA Status', 'secondYaStatus'], 60)
+          : '',
         groupId: pickStr(m, ['Group ID', 'groupId', 'Group'], 60),
-        companySecretary: pickStr(m, ['Company Secretary', 'companySecretary', 'Co Sec'], 120),
+        companySecretary: isCorporateClient
+          ? pickStr(m, ['Company Secretary', 'companySecretary', 'Co Sec'], 120)
+          : '',
         registeredAddress: pickStr(m, ['Registered Address', 'registeredAddress', 'Address'], 500),
       };
 
-      const resolvedPrincipalActivity1 = pickStr(
-        m,
-        ['Principal Activity 1', 'Activity 1', 'principalActivity1', 'Principal Activity', 'principalActivity'],
-        250
-      );
+      const resolvedPrincipalActivity1 = isCorporateClient
+        ? pickStr(
+            m,
+            ['Principal Activity 1', 'Activity 1', 'principalActivity1', 'Principal Activity', 'principalActivity'],
+            250
+          )
+        : '';
       const optionalClientExtras: Array<[string, string]> = [
         ['oldRegNo', pickStr(m, ['Old Reg No', 'Old Reg. No.', 'oldRegNo'], 60)],
         ['principalActivity', resolvedPrincipalActivity1],
         ['principalActivity1', resolvedPrincipalActivity1],
-        ['msicCode1', pickStr(m, ['MSIC Code 1', 'MSIC 1', 'msicCode1', 'MSIC Code', 'MSIC', 'msicCode'], 20)],
-        ['principalActivity2', pickStr(m, ['Principal Activity 2', 'Activity 2', 'principalActivity2'], 250)],
-        ['msicCode2', pickStr(m, ['MSIC Code 2', 'MSIC 2', 'msicCode2'], 20)],
-        ['principalActivity3', pickStr(m, ['Principal Activity 3', 'Activity 3', 'principalActivity3'], 250)],
-        ['msicCode3', pickStr(m, ['MSIC Code 3', 'MSIC 3', 'msicCode3'], 20)],
+        [
+          'msicCode1',
+          isCorporateClient
+            ? pickStr(m, ['MSIC Code 1', 'MSIC 1', 'msicCode1', 'MSIC Code', 'MSIC', 'msicCode'], 20)
+            : '',
+        ],
+        [
+          'principalActivity2',
+          isCorporateClient ? pickStr(m, ['Principal Activity 2', 'Activity 2', 'principalActivity2'], 250) : '',
+        ],
+        [
+          'msicCode2',
+          isCorporateClient ? pickStr(m, ['MSIC Code 2', 'MSIC 2', 'msicCode2'], 20) : '',
+        ],
+        [
+          'principalActivity3',
+          isCorporateClient ? pickStr(m, ['Principal Activity 3', 'Activity 3', 'principalActivity3'], 250) : '',
+        ],
+        [
+          'msicCode3',
+          isCorporateClient ? pickStr(m, ['MSIC Code 3', 'MSIC 3', 'msicCode3'], 20) : '',
+        ],
         ['feeBillingNotes', pickStr(m, ['Fee / Billing Notes', 'Fee Notes', 'Billing Notes', 'feeBillingNotes'], 500)],
         ['eInvoiceImplDate', normalizeImportDate(pickRaw(m, ['e-Invoice Implementation Date', 'eInvoiceImplDate']))],
         ['maritalStatus', pickStr(m, ['Marital Status', 'maritalStatus'], 40)],
         ['spouseName', pickStr(m, ['Spouse Name', 'spouseName'], 160)],
         ['spouseTin', pickStr(m, ['Spouse TIN', 'spouseTin'], 60)],
         ['employerDetails', pickStr(m, ['Employer Details', 'employerDetails'], 250)],
-        ['contactPerson', pickStr(m, ['Contact Person', 'contactPerson'], 120)],
-        ['correspondenceAddress', pickStr(m, ['Correspondence Address', 'correspondenceAddress'], 500)],
+        ['contactPerson', pickStr(m, ['Contact Person', 'contactPerson', 'Primary Contact'], 160)],
+        [
+          'secondaryPhone',
+          pickStr(
+            m,
+            [
+              'Secondary / Office Contact No.',
+              'Secondary Phone',
+              'secondaryPhone',
+              'Office Phone',
+              'Secondary / Office Contact No',
+              'Secondary Contact No',
+              'Office Contact No',
+            ],
+            60
+          ),
+        ],
+        ['ccEmail', pickStr(m, ['CC Email', 'ccEmail', 'CC'], 200)],
+        [
+          'correspondenceAddress',
+          pickStr(m, ['Correspondence Address', 'correspondenceAddress', 'Mailing Address'], 300),
+        ],
         ['lastAgmDate', normalizeImportDate(pickRaw(m, ['Last AGM Date', 'AGM Date', 'lastAgmDate']))],
         ['cNumberCancellationDate', normalizeImportDate(pickRaw(m, ['C Number Cancellation Date', 'C Number / TIN Cancellation Date', 'TIN Cancellation Date', 'cNumberCancellationDate']))],
         ['eNumberCancellationDate', normalizeImportDate(pickRaw(m, ['E Number Cancellation Date', 'Employer Cancellation Date', 'eNumberCancellationDate']))],

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Building2, ArrowLeftRight } from 'lucide-react';
+import { Plus, Building2, ArrowLeftRight, Phone } from 'lucide-react';
 import {
   CLIENT_STATUS_OPTIONS,
   ClientCategory,
@@ -18,11 +18,17 @@ import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
-import { exportToCsv, exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
+import {
+  exportToCsv,
+  exportToExcel,
+  printRegisterHtml,
+  withClientMasterSection6Columns,
+} from '../../lib/exportUtils';
 import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
   formatFyeTwoDigit,
+  getClientBusinessSearchTerms,
   getClientIncomeTypeDisplayText,
   getIndividualIncomeTypeBadges,
   matchesClientStatusFilterValue,
@@ -77,6 +83,23 @@ const CLIENT_COLUMNS: ColumnDef[] = [
   { key: 'companySecretary', label: 'Company Secretary', defaultVisible: false, optional: true },
   { key: 'principalActivity', label: 'Principal Activity', defaultVisible: false, optional: true },
   { key: 'msicCode', label: 'MSIC Code', defaultVisible: false, optional: true },
+  { key: 'contactPerson', label: 'Contact Person', defaultVisible: false, optional: true },
+  { key: 'phone', label: 'Contact No.', defaultVisible: false, optional: true },
+  {
+    key: 'secondaryPhone',
+    label: 'Secondary / Office Contact No.',
+    defaultVisible: false,
+    optional: true,
+  },
+  { key: 'email', label: 'Email', defaultVisible: false, optional: true },
+  { key: 'ccEmail', label: 'CC Email', defaultVisible: false, optional: true },
+  { key: 'registeredAddress', label: 'Registered Address', defaultVisible: false, optional: true },
+  {
+    key: 'correspondenceAddress',
+    label: 'Correspondence Address',
+    defaultVisible: false,
+    optional: true,
+  },
   { key: 'specialRemarks', label: 'Special Remarks', defaultVisible: false, optional: true },
 ];
 
@@ -106,6 +129,13 @@ const CLIENT_COL_WIDTHS: Record<string, string> = {
   companySecretary: 'min-w-[175px]',
   principalActivity: 'min-w-[240px]',
   msicCode: 'min-w-[145px]',
+  contactPerson: 'min-w-[165px]',
+  phone: 'min-w-[155px]',
+  secondaryPhone: 'min-w-[180px]',
+  email: 'min-w-[205px]',
+  ccEmail: 'min-w-[205px]',
+  registeredAddress: 'min-w-[240px]',
+  correspondenceAddress: 'min-w-[240px]',
   specialRemarks: 'min-w-[230px]',
 };
 
@@ -135,8 +165,22 @@ const CLIENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   companySecretary: 175,
   principalActivity: 240,
   msicCode: 145,
+  contactPerson: 165,
+  phone: 155,
+  secondaryPhone: 180,
+  email: 205,
+  ccEmail: 205,
+  registeredAddress: 240,
+  correspondenceAddress: 240,
   specialRemarks: 230,
 };
+
+function getClientContactDisplay(c: ClientRecord): string {
+  return [c.phone, c.secondaryPhone]
+    .map((s) => (s ?? '').trim())
+    .filter(Boolean)
+    .join(' / ');
+}
 
 function getClientActivities(c: ClientRecord): string[] {
   return [c.principalActivity1 || c.principalActivity || '', c.principalActivity2 || '', c.principalActivity3 || '']
@@ -150,7 +194,7 @@ function getClientMsicCodes(c: ClientRecord): string[] {
     .filter(Boolean);
 }
 
-type ClientTab = 'Corporate' | 'Individual' | 'Society' | 'All';
+type ClientTab = 'Corporate' | 'Individual' | 'Partnership' | 'Society' | 'Other' | 'All';
 
 interface ClientMasterViewProps {
   initialFilter?: NavigationFilterPreset | null;
@@ -201,10 +245,23 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
+  const [modalInitialSection, setModalInitialSection] = useState<number>(1);
+  const [modalReadOnly, setModalReadOnly] = useState(false);
   const [reassignModalOpen, setReassignModalOpen] = useState(false);
   const [reassignInitialFromPic, setReassignInitialFromPic] = useState<string | undefined>(
     undefined
   );
+
+  const openClientModal = (
+    targetClient: ClientRecord | null,
+    section = 1,
+    viewOnly = false
+  ) => {
+    setEditingClient(targetClient);
+    setModalInitialSection(section);
+    setModalReadOnly(viewOnly);
+    setModalOpen(true);
+  };
 
   // Inactivate confirmation dialog state
   const [inactivatingClient, setInactivatingClient] = useState<ClientRecord | null>(null);
@@ -247,18 +304,24 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   const tabCounts = useMemo(() => {
     let corp = 0;
     let indiv = 0;
+    let partnership = 0;
     let society = 0;
+    let other = 0;
     let activeCount = 0;
     for (const c of clients) {
       if (c.category === 'Corporate') corp += 1;
       else if (c.category === 'Individual') indiv += 1;
+      else if (c.category === 'Partnership') partnership += 1;
       else if (isSocietyCategory(c.category)) society += 1;
+      else if (c.category === 'Other') other += 1;
       if (!isClientInactive(c.clientStatus)) activeCount += 1;
     }
     return {
       Corporate: corp,
       Individual: indiv,
+      Partnership: partnership,
       Society: society,
+      Other: other,
       All: clients.length,
       Active: activeCount,
       Inactive: clients.length - activeCount,
@@ -270,7 +333,9 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     return clients.filter((c) => {
       if (activeTab === 'Corporate' && c.category !== 'Corporate') return false;
       if (activeTab === 'Individual' && c.category !== 'Individual') return false;
+      if (activeTab === 'Partnership' && c.category !== 'Partnership') return false;
       if (activeTab === 'Society' && !isSocietyCategory(c.category)) return false;
+      if (activeTab === 'Other' && c.category !== 'Other') return false;
       if (groupFilter && c.groupId !== groupFilter) return false;
       if (categoryFilter) {
         if (categoryFilter === 'Society') {
@@ -299,7 +364,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           c.accountPic || c.account,
           c.smeStatus,
           c.taxCancellationRemarks,
+          c.phone,
+          c.secondaryPhone,
+          c.email,
+          c.ccEmail,
+          c.contactPerson,
           getClientIncomeTypeDisplayText(c),
+          ...getClientBusinessSearchTerms(c),
           ...getClientActivities(c),
           ...getClientMsicCodes(c),
         ]
@@ -349,6 +420,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       companySecretary: (c: ClientRecord) => c.companySecretary,
       principalActivity: (c: ClientRecord) => getClientActivities(c).join(' | '),
       msicCode: (c: ClientRecord) => getClientMsicCodes(c).join(', '),
+      contactPerson: (c: ClientRecord) => (c.contactPerson || '').trim(),
+      phone: (c: ClientRecord) => getClientContactDisplay(c),
+      secondaryPhone: (c: ClientRecord) => (c.secondaryPhone || '').trim(),
+      email: (c: ClientRecord) => (c.email || '').trim(),
+      ccEmail: (c: ClientRecord) => (c.ccEmail || '').trim(),
+      registeredAddress: (c: ClientRecord) => (c.registeredAddress || '').trim(),
+      correspondenceAddress: (c: ClientRecord) => (c.correspondenceAddress || '').trim(),
       specialRemarks: (c: ClientRecord) => c.specialRemarks,
     }),
     []
@@ -380,38 +458,48 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   const activeExportCols = activeColumns;
 
   const buildExportRows = () =>
-    displayedClients.map((c) => ({
-      clientId: c.clientId,
-      clientName: c.clientName,
-      category: c.category,
-      incomeTypes: getClientIncomeTypeDisplayText(c),
-      groupId: c.groupId,
-      fye: formatFyeTwoDigit(c.fye),
-      firstYA: c.firstYA || c.firstYa || '',
-      taxPic: c.taxPic,
-      accountPic: (c.accountPic || c.account || '').trim(),
-      clientStatus: c.clientStatus,
-      smeStatus: (c.smeStatus || '').trim(),
-      taxPaymentService: c.taxPaymentService === 'Yes' ? 'Yes' : 'No',
-      taxAgent: c.taxAgent,
-      companyNo: c.companyNo,
-      tin: c.tin,
-      eNumber: c.eNumber,
-      myTaxAppointment: c.myTaxAppointment,
-      dateOfIncorporation: c.dateOfIncorporation,
-      dateOfCommencementBusiness: c.dateOfCommencementBusiness,
-      lastAgmDate: c.lastAgmDate || '',
-      cNumberCancellationDate: c.cNumberCancellationDate
-        ? formatDateDDMMYYYY(c.cNumberCancellationDate)
-        : '',
-      eNumberCancellationDate: c.eNumberCancellationDate
-        ? formatDateDDMMYYYY(c.eNumberCancellationDate)
-        : '',
-      companySecretary: c.companySecretary,
-      principalActivity: getClientActivities(c).join(' | '),
-      msicCode: getClientMsicCodes(c).join(', '),
-      specialRemarks: c.specialRemarks,
-    }));
+    displayedClients.map((c) => {
+      const isCorp = c.category === 'Corporate';
+      return {
+        clientId: c.clientId,
+        clientName: c.clientName,
+        category: c.category,
+        incomeTypes: getClientIncomeTypeDisplayText(c),
+        groupId: c.groupId,
+        fye: isCorp ? formatFyeTwoDigit(c.fye) : '',
+        firstYA: isCorp ? (c.firstYA || c.firstYa || '') : '',
+        taxPic: c.taxPic,
+        accountPic: (c.accountPic || c.account || '').trim(),
+        clientStatus: c.clientStatus,
+        smeStatus: isCorp ? (c.smeStatus || '').trim() : '',
+        taxPaymentService: c.taxPaymentService === 'Yes' ? 'Yes' : 'No',
+        taxAgent: c.taxAgent,
+        companyNo: c.companyNo,
+        tin: c.tin,
+        eNumber: c.eNumber,
+        myTaxAppointment: c.myTaxAppointment,
+        dateOfIncorporation: isCorp ? c.dateOfIncorporation : '',
+        dateOfCommencementBusiness: isCorp ? c.dateOfCommencementBusiness : '',
+        lastAgmDate: c.lastAgmDate || '',
+        cNumberCancellationDate: c.cNumberCancellationDate
+          ? formatDateDDMMYYYY(c.cNumberCancellationDate)
+          : '',
+        eNumberCancellationDate: c.eNumberCancellationDate
+          ? formatDateDDMMYYYY(c.eNumberCancellationDate)
+          : '',
+        companySecretary: isCorp ? c.companySecretary : '',
+        principalActivity: isCorp ? getClientActivities(c).join(' | ') : '',
+        msicCode: isCorp ? getClientMsicCodes(c).join(', ') : '',
+        contactPerson: (c.contactPerson || '').trim(),
+        phone: (c.phone || '').trim(),
+        secondaryPhone: (c.secondaryPhone || '').trim(),
+        email: (c.email || '').trim(),
+        ccEmail: (c.ccEmail || '').trim(),
+        registeredAddress: (c.registeredAddress || '').trim(),
+        correspondenceAddress: (c.correspondenceAddress || '').trim(),
+        specialRemarks: c.specialRemarks,
+      };
+    });
 
   const handleToggleTaxPaymentService = async (c: ClientRecord) => {
     if (isReadOnly || togglingPaymentId) return;
@@ -474,8 +562,12 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   const defaultModalCategory: ClientCategory =
     activeTab === 'Individual'
       ? 'Individual'
+      : activeTab === 'Partnership'
+      ? 'Partnership'
       : activeTab === 'Society'
       ? 'Society'
+      : activeTab === 'Other'
+      ? 'Other'
       : 'Corporate';
 
   return (
@@ -485,20 +577,22 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
         <div>
           <h2 className="font-display font-bold text-lg text-slate-900">Client Master</h2>
           <p className="text-xs text-slate-500">
-            Central Malaysian corporate, individual, society, and group tax client register ·{' '}
+            Central Malaysian corporate, individual, partnership, society, and group tax client register ·{' '}
             <span className="font-mono font-medium text-emerald-700">{tabCounts.Active} Active</span>{' '}
             ·{' '}
             <span className="font-mono text-slate-500">{tabCounts.Inactive} Inactive</span>
           </p>
         </div>
 
-        {/* Category Tabs: Corporate, Individual, Society, All Clients */}
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-lg no-print">
+        {/* Category Tabs: Corporate, Individual, Partnership, Society, Other, All Clients */}
+        <div className="inline-flex flex-wrap p-1 bg-slate-200/70 rounded-lg no-print">
           {(
             [
               { id: 'Corporate', label: 'Corporate', count: tabCounts.Corporate },
               { id: 'Individual', label: 'Individual', count: tabCounts.Individual },
+              { id: 'Partnership', label: 'Partnership', count: tabCounts.Partnership },
               { id: 'Society', label: 'Society', count: tabCounts.Society },
+              { id: 'Other', label: 'Other', count: tabCounts.Other },
               { id: 'All', label: 'All Clients', count: tabCounts.All },
             ] as const
           ).map((t) => (
@@ -540,14 +634,14 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           exportToExcel(
             `TPMS_Client_Master_${activeTab}_${new Date().toISOString().slice(0, 10)}.xlsx`,
             `Clients_${activeTab}`,
-            activeExportCols,
+            withClientMasterSection6Columns(activeExportCols),
             buildExportRows()
           )
         }
         onExportCsv={() =>
           exportToCsv(
             `TPMS_Client_Master_${activeTab}_${new Date().toISOString().slice(0, 10)}.csv`,
-            activeExportCols,
+            withClientMasterSection6Columns(activeExportCols),
             buildExportRows()
           )
         }
@@ -593,7 +687,9 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                   nextCat &&
                   ((activeTab === 'Corporate' && nextCat !== 'Corporate') ||
                     (activeTab === 'Individual' && nextCat !== 'Individual') ||
-                    (activeTab === 'Society' && !isSocietyCategory(nextCat)))
+                    (activeTab === 'Partnership' && nextCat !== 'Partnership') ||
+                    (activeTab === 'Society' && !isSocietyCategory(nextCat)) ||
+                    (activeTab === 'Other' && nextCat !== 'Other'))
                 ) {
                   setActiveTab('All');
                 }
@@ -668,10 +764,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setEditingClient(null);
-                  setModalOpen(true);
-                }}
+                onClick={() => openClientModal(null, 1)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -739,10 +832,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                     {!isReadOnly && clients.length === 0 && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingClient(null);
-                          setModalOpen(true);
-                        }}
+                        onClick={() => openClientModal(null, 1)}
                         className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                       >
                         <Plus className="w-3.5 h-3.5" /> Add First Client
@@ -780,29 +870,55 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               'px-3 py-2 font-mono font-medium text-slate-900 whitespace-nowrap',
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditingClient(c);
-                                  setModalOpen(true);
-                                }}
+                                onClick={() => openClientModal(c, 1)}
                                 className="text-left font-mono font-medium hover:text-teal-700 hover:underline cursor-pointer"
                               >
                                 {c.clientId}
                               </button>
                             );
-                          case 'clientName':
+                          case 'clientName': {
+                            const contactPhones = getClientContactDisplay(c);
+                            const contactEmail = (c.email || '').trim();
+                            const hasContactInfo = Boolean(contactPhones || contactEmail);
+                            const contactPreview = [
+                              (c.contactPerson || '').trim(),
+                              contactPhones,
+                              contactEmail,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
+                            const contactTooltip = contactPreview
+                              ? `${contactPreview} — View Contact & Other Info (Read-Only)`
+                              : 'View Contact & Other Info (Read-Only)';
                             return wrapTd(
                               'px-3 py-2 font-medium text-slate-900',
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingClient(c);
-                                  setModalOpen(true);
-                                }}
-                                className="text-left font-medium hover:text-teal-700 hover:underline cursor-pointer"
-                              >
-                                {c.clientName}
-                              </button>
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openClientModal(c, 1)}
+                                  className="text-left font-medium hover:text-teal-700 hover:underline cursor-pointer min-w-0"
+                                >
+                                  {c.clientName}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openClientModal(c, 6, true);
+                                  }}
+                                  title={contactTooltip}
+                                  aria-label={`View Contact & Other Info for ${c.clientName}`}
+                                  className={`shrink-0 p-1 rounded transition-colors cursor-pointer no-print ${
+                                    hasContactInfo
+                                      ? 'text-teal-600 bg-teal-50/70 hover:bg-teal-100 hover:text-teal-800'
+                                      : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <Phone className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             );
+                          }
                           case 'category':
                             return wrapTd(
                               'px-3 py-2 text-slate-600 whitespace-nowrap',
@@ -1004,6 +1120,60 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               codes.length > 0 ? codes.join(', ') : '—'
                             );
                           }
+                          case 'contactPerson': {
+                            const cp = (c.contactPerson || '').trim();
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 whitespace-nowrap',
+                              cp || '—',
+                              cp || undefined
+                            );
+                          }
+                          case 'phone': {
+                            const contactText = getClientContactDisplay(c);
+                            return wrapTd(
+                              'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
+                              contactText || '—'
+                            );
+                          }
+                          case 'secondaryPhone': {
+                            const secPhone = (c.secondaryPhone || '').trim();
+                            return wrapTd(
+                              'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
+                              secPhone || '—'
+                            );
+                          }
+                          case 'email': {
+                            const emailVal = (c.email || '').trim();
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 whitespace-nowrap',
+                              emailVal || '—',
+                              emailVal || undefined
+                            );
+                          }
+                          case 'ccEmail': {
+                            const ccVal = (c.ccEmail || '').trim();
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 whitespace-nowrap',
+                              ccVal || '—',
+                              ccVal || undefined
+                            );
+                          }
+                          case 'registeredAddress': {
+                            const addr = (c.registeredAddress || '').trim();
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 max-w-[240px] truncate',
+                              addr || '—',
+                              addr || undefined
+                            );
+                          }
+                          case 'correspondenceAddress': {
+                            const addr = (c.correspondenceAddress || '').trim();
+                            return wrapTd(
+                              'px-3 py-2 text-slate-700 max-w-[240px] truncate',
+                              addr || '—',
+                              addr || undefined
+                            );
+                          }
                           case 'specialRemarks':
                             return wrapTd(
                               'px-3 py-2 whitespace-nowrap',
@@ -1022,10 +1192,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                         <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingClient(c);
-                              setModalOpen(true);
-                            }}
+                            onClick={() => openClientModal(c, 1)}
                             title={isReadOnly ? 'View client details' : 'Edit client'}
                             className="font-medium text-teal-700 hover:text-teal-900 hover:underline"
                           >
@@ -1091,7 +1258,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
         open={modalOpen}
         client={editingClient}
         defaultCategory={defaultModalCategory}
-        onClose={() => setModalOpen(false)}
+        initialSection={modalInitialSection}
+        readOnly={modalReadOnly}
+        onClose={() => {
+          setModalOpen(false);
+          setModalInitialSection(1);
+          setModalReadOnly(false);
+        }}
         onRequestInactivate={(c) => {
           setResignDate(new Date().toISOString().slice(0, 10));
           setInactivatingClient(c);

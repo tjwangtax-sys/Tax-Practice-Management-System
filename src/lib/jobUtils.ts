@@ -1057,27 +1057,16 @@ function mapIncomeTypeToBadge(raw: string): IncomeTypeBadge {
 }
 
 /**
- * Returns compact color-coded Income Type badges for Individual and Partnership clients
- * (empty array for Corporate/other). Automatically falls back to "Form P" for Partnership,
- * "Form B" if an Individual has an active business, or "Form BE" otherwise.
+ * Returns compact color-coded Income Type badges for Individual clients (empty array for Corporate/Partnership/other).
+ * Automatically falls back to "Form B" if an Individual has an active business or "Form BE" otherwise
+ * when `incomeTypes` has not yet been populated.
  */
 export function getIndividualIncomeTypeBadges(
   client?: Partial<
     Pick<ClientRecord, 'category' | 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'>
   > | null
 ): IncomeTypeBadge[] {
-  if (!client) return [];
-  if (isPartnershipCategory(client.category)) {
-    return [
-      {
-        key: '__partnership_form_p__',
-        label: 'Form P',
-        fullLabel: 'Partnership (Form P)',
-        pillClasses: 'bg-violet-50 text-violet-700 border border-violet-200',
-      },
-    ];
-  }
-  if (client.category !== 'Individual') return [];
+  if (!client || client.category !== 'Individual') return [];
   const selected = Array.isArray(client.incomeTypes)
     ? client.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
     : [];
@@ -1119,5 +1108,133 @@ export function getClientIncomeTypeDisplayText(
   return badges.map((b) => b.label).join(', ');
 }
 
+export interface OperatingBusinessSummary {
+  businessName: string;
+  ssmNo: string;
+  eNumber: string;
+}
 
+function isOperatingBusinessHistoryRow(row?: {
+  endDate?: string;
+  status?: string;
+}): boolean {
+  if (!row) return false;
+  if ((row.endDate ?? '').trim()) return false;
+  const st = (row.status ?? '').trim().toLowerCase();
+  if (isClosedBusinessStatus(st) || st === 'dormant') return false;
+  return true;
+}
 
+/**
+ * Resolves a client's primary Operating trade/business registration from Business History
+ * (preferring an active/Operating row without End Date) or falling back to top-level
+ * Section 5 business fields.
+ */
+export function getPrimaryOperatingBusiness(
+  client?: Partial<
+    Pick<
+      ClientRecord,
+      'businessHistory' | 'businessName' | 'businessSsmNo' | 'businessENumber' | 'businessStatus'
+    >
+  > | null
+): OperatingBusinessSummary | null {
+  if (!client) return null;
+  const rows = Array.isArray(client.businessHistory) ? client.businessHistory : [];
+  const operatingRow = rows.find(
+    (r) =>
+      isOperatingBusinessHistoryRow(r) &&
+      Boolean((r.businessName ?? '').trim() || (r.eNumber ?? '').trim() || (r.ssmNo ?? '').trim())
+  );
+  if (operatingRow) {
+    return {
+      businessName: (operatingRow.businessName ?? '').trim(),
+      ssmNo: (operatingRow.ssmNo ?? '').trim(),
+      eNumber: (operatingRow.eNumber ?? '').trim(),
+    };
+  }
+  const topName = (client.businessName ?? '').trim();
+  const topSsm = (client.businessSsmNo ?? '').trim();
+  const topENum = (client.businessENumber ?? '').trim();
+  if ((topName || topSsm || topENum) && !isClosedBusinessStatus(client.businessStatus)) {
+    return {
+      businessName: topName,
+      ssmNo: topSsm,
+      eNumber: topENum,
+    };
+  }
+  return null;
+}
+
+/**
+ * Returns the primary trade/business name to display alongside a client's legal/personal name
+ * (returns empty string if none exists or if identical to clientName).
+ */
+export function getClientPrimaryTradeName(
+  client?: Partial<
+    Pick<
+      ClientRecord,
+      'clientName' | 'businessHistory' | 'businessName' | 'businessSsmNo' | 'businessENumber' | 'businessStatus'
+    >
+  > | null
+): string {
+  if (!client) return '';
+  const operating = getPrimaryOperatingBusiness(client);
+  let trade = operating?.businessName || (client.businessName ?? '').trim();
+  if (!trade && Array.isArray(client.businessHistory)) {
+    const anyNamed = client.businessHistory.find((r) => Boolean((r.businessName ?? '').trim()));
+    trade = (anyNamed?.businessName ?? '').trim();
+  }
+  if (!trade) return '';
+  if (trade.toLowerCase() === (client.clientName ?? '').trim().toLowerCase()) return '';
+  return trade;
+}
+
+/**
+ * Resolves the effective Employer E Number for a client, checking:
+ * 1. Main `client.eNumber`
+ * 2. Section 5 `client.businessENumber`
+ * 3. Any Operating `businessHistory` row's `eNumber`
+ */
+export function getClientEffectiveEmployerENumber(
+  client?: Partial<Pick<ClientRecord, 'eNumber' | 'businessENumber' | 'businessHistory'>> | null
+): string {
+  if (!client) return '';
+  const mainE = (client.eNumber ?? '').trim();
+  if (mainE) return mainE;
+  const bizE = (client.businessENumber ?? '').trim();
+  if (bizE) return bizE;
+  const rows = Array.isArray(client.businessHistory) ? client.businessHistory : [];
+  const operatingWithE = rows.find(
+    (r) => isOperatingBusinessHistoryRow(r) && Boolean((r.eNumber ?? '').trim())
+  );
+  return (operatingWithE?.eNumber ?? '').trim();
+}
+
+export function clientHasEmployerENumber(
+  client?: Partial<Pick<ClientRecord, 'eNumber' | 'businessENumber' | 'businessHistory'>> | null
+): boolean {
+  return Boolean(getClientEffectiveEmployerENumber(client));
+}
+
+/**
+ * Collects all trade/business registration search terms from top-level fields and all Business History rows.
+ */
+export function getClientBusinessSearchTerms(
+  client?: Partial<
+    Pick<ClientRecord, 'businessName' | 'businessSsmNo' | 'businessENumber' | 'businessHistory'>
+  > | null
+): string[] {
+  if (!client) return [];
+  const terms: string[] = [];
+  if (client.businessName) terms.push(client.businessName);
+  if (client.businessSsmNo) terms.push(client.businessSsmNo);
+  if (client.businessENumber) terms.push(client.businessENumber);
+  if (Array.isArray(client.businessHistory)) {
+    for (const row of client.businessHistory) {
+      if (row.businessName) terms.push(row.businessName);
+      if (row.ssmNo) terms.push(row.ssmNo);
+      if (row.eNumber) terms.push(row.eNumber);
+    }
+  }
+  return terms;
+}

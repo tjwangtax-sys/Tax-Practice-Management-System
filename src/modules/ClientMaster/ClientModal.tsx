@@ -13,9 +13,6 @@ import {
   Check,
   Link2,
   History,
-  ChevronDown,
-  ChevronUp,
-  Phone,
   Users,
 } from 'lucide-react';
 import {
@@ -60,6 +57,8 @@ interface ClientModalProps {
   open: boolean;
   client: ClientRecord | null;
   defaultCategory?: ClientCategory;
+  initialSection?: number;
+  readOnly?: boolean;
   onClose: () => void;
   onRequestInactivate?: (client: ClientRecord) => void;
   onRequestReactivate?: (client: ClientRecord) => void;
@@ -97,30 +96,67 @@ const DETAILS_SUB_TABS: Array<{ id: DetailsSubTab; label: string; shortLabel: st
   { id: 'contact-other', label: 'Contact & Other Info', shortLabel: '6. Contact & Other Info' },
 ];
 
+const SECTION_NUMBER_TO_SUB_TAB: Record<number, DetailsSubTab> = {
+  1: 'basic',
+  2: 'corporate-dates',
+  3: 'tax-setup',
+  4: 'compliance',
+  5: 'business-individual',
+  6: 'contact-other',
+};
+
+function resolveDetailsSubTabBySection(
+  section?: number,
+  category?: ClientCategory
+): DetailsSubTab {
+  const mapped = section ? SECTION_NUMBER_TO_SUB_TAB[section] : undefined;
+  if (!mapped) return 'basic';
+  if (mapped === 'corporate-dates' && category && category !== 'Corporate') {
+    return 'basic';
+  }
+  return mapped;
+}
+
 type ClientFormState = Omit<
   ClientRecord,
   'id' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
 >;
 
+function hasIndividualBusinessContext(
+  state: Pick<ClientFormState, 'incomeTypes' | 'businessHistory' | 'businessName'>
+): boolean {
+  const types = Array.isArray(state.incomeTypes) ? state.incomeTypes : [];
+  const hasBizIncome =
+    types.includes('Business / Sole Prop (Form B)') || types.includes('Partnership');
+  return (
+    hasBizIncome ||
+    (Array.isArray(state.businessHistory) && state.businessHistory.length > 0) ||
+    Boolean((state.businessName || '').trim())
+  );
+}
+
 function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): ClientFormState {
   const defaultFirstYa = String(new Date().getFullYear());
+  const isCorp = defaultCategory === 'Corporate';
+  const isIndiv = defaultCategory === 'Individual';
   const isSoc = isSocietyCategory(defaultCategory);
   return {
     clientId: '',
     clientName: '',
     companyNo: '',
     tin: '',
-    fye: '12',
+    fye: isCorp ? '12' : '',
     taxPic: '',
     category: defaultCategory,
     clientStatus: 'Active',
-    smeStatus: isSoc ? 'N/A' : 'SME',
+    smeStatus: isCorp ? 'SME' : '',
     taxAgent: '',
     myTaxAppointment: 'Pending',
     eInvoiceStatus: isSoc ? 'Not Applicable' : 'Phase 3 (RM5M–25M)',
     sstRegistered: 'No',
     sstNo: '',
     email: '',
+    ccEmail: '',
     phone: '',
     secondaryPhone: '',
     dateOfIncorporation: '',
@@ -144,12 +180,12 @@ function createEmptyClient(defaultCategory: ClientCategory = 'Corporate'): Clien
     businessSsmNo: '',
     businessENumber: '',
     businessStartDate: '',
-    businessStatus: 'Operating',
-    firstYa: defaultFirstYa,
-    firstYA: defaultFirstYa,
-    firstYaStatus: 'In Progress',
-    secondYa: String(new Date().getFullYear() + 1),
-    secondYaStatus: 'Pending Docs',
+    businessStatus: isIndiv ? '' : 'Operating',
+    firstYa: isCorp ? defaultFirstYa : '',
+    firstYA: isCorp ? defaultFirstYa : '',
+    firstYaStatus: isCorp ? 'In Progress' : '',
+    secondYa: isCorp ? String(new Date().getFullYear() + 1) : '',
+    secondYaStatus: isCorp ? 'Pending Docs' : '',
     groupId: '',
     companySecretary: '',
     registeredAddress: '',
@@ -216,16 +252,18 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   open,
   client,
   defaultCategory = 'Corporate',
+  initialSection = 1,
+  readOnly = false,
   onClose,
   onRequestInactivate,
   onRequestReactivate,
 }) => {
-  const { isReadOnly, hasFullOperationalAccess, role } = useAuth();
+  const { isReadOnly: authIsReadOnly, hasFullOperationalAccess, role } = useAuth();
+  const isReadOnly = authIsReadOnly || readOnly;
   const { jobs, cp204Records, saveClient, reactivateClient, getSettingsByGroup } = useData();
 
   const [tab, setTab] = useState<ModalTab>('details');
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>('basic');
-  const [showSection5Contact, setShowSection5Contact] = useState(false);
   const [form, setForm] = useState<ClientFormState>(() => createEmptyClient(defaultCategory));
   const [editingManualYaId, setEditingManualYaId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -234,41 +272,57 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const targetCategory = client ? normalizeClientCategory(client.category) : defaultCategory;
     setTab('details');
-    setDetailsSubTab('basic');
-    setShowSection5Contact(false);
+    setDetailsSubTab(resolveDetailsSubTabBySection(initialSection, targetCategory));
     setEditingManualYaId(null);
     setError(null);
     if (client) {
-      const resolvedFirstYa = client.firstYA || client.firstYa || '';
-      const resolvedActivity1 = client.principalActivity1 || client.principalActivity || '';
+      const normalizedCategory = normalizeClientCategory(client.category);
+      const isCorpClient = normalizedCategory === 'Corporate';
+      const resolvedFirstYa = isCorpClient ? (client.firstYA || client.firstYa || '') : '';
+      const resolvedActivity1 = isCorpClient
+        ? (client.principalActivity1 || client.principalActivity || '')
+        : '';
+      const loadedIncomeTypes = Array.isArray(client.incomeTypes) ? client.incomeTypes : [];
+      const loadedBusinessHistory = Array.isArray(client.businessHistory)
+        ? client.businessHistory
+        : [];
+      const loadedBusinessName = client.businessName ?? '';
+      const loadedHasIndivBiz = hasIndividualBusinessContext({
+        incomeTypes: loadedIncomeTypes,
+        businessHistory: loadedBusinessHistory,
+        businessName: loadedBusinessName,
+      });
+
       setForm({
         clientId: client.clientId ?? '',
         clientName: client.clientName ?? '',
         companyNo: client.companyNo ?? '',
         tin: client.tin ?? '',
-        fye: formatFyeTwoDigit(client.fye),
+        fye: isCorpClient ? formatFyeTwoDigit(client.fye) : '',
         taxPic: client.taxPic ?? '',
-        category: normalizeClientCategory(client.category),
+        category: normalizedCategory,
         clientStatus: client.clientStatus ?? 'Active',
-        smeStatus: client.smeStatus ?? '',
+        smeStatus: isCorpClient ? (client.smeStatus ?? '') : '',
         taxAgent: client.taxAgent ?? '',
         myTaxAppointment: client.myTaxAppointment ?? '',
         eInvoiceStatus: client.eInvoiceStatus ?? '',
         sstRegistered: client.sstRegistered ?? 'No',
         sstNo: client.sstNo ?? '',
         email: client.email ?? '',
+        ccEmail: client.ccEmail ?? '',
         phone: client.phone ?? '',
         secondaryPhone: client.secondaryPhone ?? '',
-        dateOfIncorporation: client.dateOfIncorporation ?? '',
-        dateOfCommencementBusiness: client.dateOfCommencementBusiness ?? '',
+        dateOfIncorporation: isCorpClient ? (client.dateOfIncorporation ?? '') : '',
+        dateOfCommencementBusiness: isCorpClient ? (client.dateOfCommencementBusiness ?? '') : '',
         dateOfEngagement: client.dateOfEngagement ?? '',
         dateOfResigned: client.dateOfResigned ?? '',
         lastAgmDate: client.lastAgmDate ?? '',
         cNumberCancellationDate: client.cNumberCancellationDate ?? '',
         eNumberCancellationDate: client.eNumberCancellationDate ?? '',
         taxCancellationRemarks: client.taxCancellationRemarks ?? '',
-        auditor: client.auditor ?? '',
+        auditor: isCorpClient ? (client.auditor ?? '') : '',
         account: client.account ?? '',
         eNumber: client.eNumber ?? '',
         specialRemarks: client.specialRemarks ?? '',
@@ -276,38 +330,41 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         relationship: client.relationship ?? '',
         engagementStatus: client.engagementStatus ?? '',
         taxPaymentService: client.taxPaymentService === 'Yes' ? 'Yes' : 'No',
-        businessName: client.businessName ?? '',
+        businessName: loadedBusinessName,
         businessType: client.businessType ?? '',
         businessSsmNo: client.businessSsmNo ?? '',
         businessENumber: client.businessENumber ?? '',
         businessStartDate: client.businessStartDate ?? '',
-        businessStatus: client.businessStatus ?? '',
+        businessStatus:
+          normalizedCategory === 'Individual' && !loadedHasIndivBiz
+            ? ''
+            : (client.businessStatus ?? ''),
         firstYa: resolvedFirstYa,
         firstYA: resolvedFirstYa,
-        firstYaStatus: client.firstYaStatus ?? '',
-        secondYa: client.secondYa ?? '',
-        secondYaStatus: client.secondYaStatus ?? '',
+        firstYaStatus: isCorpClient ? (client.firstYaStatus ?? '') : '',
+        secondYa: isCorpClient ? (client.secondYa ?? '') : '',
+        secondYaStatus: isCorpClient ? (client.secondYaStatus ?? '') : '',
         groupId: client.groupId ?? '',
-        companySecretary: client.companySecretary ?? '',
+        companySecretary: isCorpClient ? (client.companySecretary ?? '') : '',
         registeredAddress: client.registeredAddress ?? '',
         oldRegNo: client.oldRegNo ?? '',
         principalActivity: resolvedActivity1,
         principalActivity1: resolvedActivity1,
-        msicCode1: client.msicCode1 ?? '',
-        principalActivity2: client.principalActivity2 ?? '',
-        msicCode2: client.msicCode2 ?? '',
-        principalActivity3: client.principalActivity3 ?? '',
-        msicCode3: client.msicCode3 ?? '',
+        msicCode1: isCorpClient ? (client.msicCode1 ?? '') : '',
+        principalActivity2: isCorpClient ? (client.principalActivity2 ?? '') : '',
+        msicCode2: isCorpClient ? (client.msicCode2 ?? '') : '',
+        principalActivity3: isCorpClient ? (client.principalActivity3 ?? '') : '',
+        msicCode3: isCorpClient ? (client.msicCode3 ?? '') : '',
         feeBillingNotes: client.feeBillingNotes ?? '',
         eInvoiceImplDate: client.eInvoiceImplDate ?? '',
         maritalStatus: client.maritalStatus ?? '',
         spouseName: client.spouseName ?? '',
         spouseTin: client.spouseTin ?? '',
         employerDetails: client.employerDetails ?? '',
-        incomeTypes: Array.isArray(client.incomeTypes) ? client.incomeTypes : [],
+        incomeTypes: loadedIncomeTypes,
         contactPerson: client.contactPerson ?? '',
         correspondenceAddress: client.correspondenceAddress ?? '',
-        businessHistory: Array.isArray(client.businessHistory) ? client.businessHistory : [],
+        businessHistory: loadedBusinessHistory,
         relatedPersons: Array.isArray(client.relatedPersons) ? client.relatedPersons : [],
         partnershipPartners: Array.isArray(client.partnershipPartners)
           ? client.partnershipPartners
@@ -318,7 +375,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     } else {
       setForm(createEmptyClient(defaultCategory));
     }
-  }, [open, client, defaultCategory]);
+  }, [open, client, defaultCategory, initialSection]);
 
   const consolidatedYaRows = useMemo(
     () =>
@@ -351,6 +408,28 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   );
 
   const staffOptions = useStaffOptions(form.taxPic);
+
+  // Safety fallback: if Category changes and hides the currently active relational tab or sub-tab,
+  // switch cleanly back to 'details' / 'basic'.
+  useEffect(() => {
+    if (!open) return;
+    const isCorp = form.category === 'Corporate';
+    const isPart = isPartnershipCategory(form.category);
+    const canShowBizHistory =
+      form.category === 'Individual' || isPart || form.businessHistory.length > 0;
+
+    if (
+      (tab === 'ya-monitoring' && !isCorp) ||
+      (tab === 'partnership-partners' && !isPart) ||
+      (tab === 'business-history' && !canShowBizHistory)
+    ) {
+      setTab('details');
+    }
+
+    if (detailsSubTab === 'corporate-dates' && !isCorp) {
+      setDetailsSubTab('basic');
+    }
+  }, [open, form.category, form.businessHistory.length, tab, detailsSubTab]);
 
   if (!open) return null;
 
@@ -408,6 +487,25 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     setForm((prev) => ({ ...prev, [key]: val }));
   };
 
+  const handleCategoryChange = (nextCategory: ClientCategory) => {
+    setForm((prev) => {
+      const next: ClientFormState = { ...prev, category: nextCategory };
+      if (nextCategory !== 'Corporate') {
+        next.smeStatus = '';
+        next.fye = '';
+        next.firstYa = '';
+        next.firstYA = '';
+        next.firstYaStatus = '';
+        next.secondYa = '';
+        next.secondYaStatus = '';
+      }
+      if (nextCategory === 'Individual' && !hasIndividualBusinessContext(next)) {
+        next.businessStatus = '';
+      }
+      return next;
+    });
+  };
+
   const canEditStatus = !isEdit || hasFullOperationalAccess;
   const inputCls =
     'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
@@ -426,17 +524,39 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     setSaving(true);
     setError(null);
     try {
-      const syncedFirstYa = form.firstYA ?? form.firstYa ?? '';
-      const syncedActivity1 = form.principalActivity1 ?? form.principalActivity ?? '';
-      const normalizedFye = formatFyeTwoDigit(form.fye);
+      const isCorporateClient = form.category === 'Corporate';
+      const syncedFirstYa = isCorporateClient ? (form.firstYA ?? form.firstYa ?? '') : '';
+      const syncedActivity1 = isCorporateClient
+        ? (form.principalActivity1 ?? form.principalActivity ?? '')
+        : '';
+      const normalizedFye = isCorporateClient ? formatFyeTwoDigit(form.fye) : '';
+      const sanitizedBusinessStatus =
+        form.category === 'Individual' && !hasIndividualBusinessContext(form)
+          ? ''
+          : form.businessStatus;
+
       await saveClient(
         {
           ...form,
           fye: normalizedFye,
+          smeStatus: isCorporateClient ? form.smeStatus : '',
           firstYa: syncedFirstYa,
           firstYA: syncedFirstYa,
+          firstYaStatus: isCorporateClient ? form.firstYaStatus : '',
+          secondYa: isCorporateClient ? form.secondYa : '',
+          secondYaStatus: isCorporateClient ? form.secondYaStatus : '',
+          dateOfIncorporation: isCorporateClient ? form.dateOfIncorporation : '',
+          dateOfCommencementBusiness: isCorporateClient ? form.dateOfCommencementBusiness : '',
+          auditor: isCorporateClient ? form.auditor : '',
+          companySecretary: isCorporateClient ? form.companySecretary : '',
           principalActivity: syncedActivity1,
           principalActivity1: syncedActivity1,
+          msicCode1: isCorporateClient ? (form.msicCode1 ?? '') : '',
+          principalActivity2: isCorporateClient ? (form.principalActivity2 ?? '') : '',
+          msicCode2: isCorporateClient ? (form.msicCode2 ?? '') : '',
+          principalActivity3: isCorporateClient ? (form.principalActivity3 ?? '') : '',
+          msicCode3: isCorporateClient ? (form.msicCode3 ?? '') : '',
+          businessStatus: sanitizedBusinessStatus,
         },
         client?.id
       );
@@ -567,7 +687,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       const current = Array.isArray(prev.incomeTypes) ? prev.incomeTypes : [];
       const exists = current.includes(option);
       const nextTypes = exists ? current.filter((item) => item !== option) : [...current, option];
-      return { ...prev, incomeTypes: nextTypes };
+      const nextState: ClientFormState = { ...prev, incomeTypes: nextTypes };
+      if (prev.category === 'Individual' && !hasIndividualBusinessContext(nextState)) {
+        nextState.businessStatus = '';
+      }
+      return nextState;
     });
   };
 
@@ -718,14 +842,17 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     hasBusinessOrPartnershipSelected ||
     form.businessHistory.length > 0 ||
     Boolean((form.businessName || '').trim());
+  const showYaMonitoringTab = isCorporate;
+  const showPartnershipPartnersTab = isPartnership;
+  const showBusinessHistoryTab =
+    isIndividual || isPartnership || form.businessHistory.length > 0;
+  const showCorporateDatesSubTab = isCorporate;
+  const visibleDetailsSubTabs = DETAILS_SUB_TABS.filter(
+    (sub) => sub.id !== 'corporate-dates' || showCorporateDatesSubTab
+  );
   const highlightBusinessHistoryTab =
     isIndividual && (hasBusinessOrPartnershipSelected || form.businessHistory.length > 0);
   const highlightPartnershipPartnersTab = isPartnership;
-  const hasSavedContactDetails = Boolean(
-    (form.phone || '').trim() ||
-      (form.email || '').trim() ||
-      (form.secondaryPhone || '').trim()
-  );
   const isMarried = (form.maritalStatus || '').toLowerCase().includes('married');
   const defaultIndividualFormType = isIndividual ? getDefaultIndividualJobType(form) : null;
   const primaryBusinessRowIdx = findPrimaryBusinessRowIndex(form.businessHistory);
@@ -866,7 +993,12 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {isEdit && client && hasFullOperationalAccess && !isInactive && onRequestInactivate && (
+            {!isReadOnly &&
+              isEdit &&
+              client &&
+              hasFullOperationalAccess &&
+              !isInactive &&
+              onRequestInactivate && (
               <button
                 type="button"
                 onClick={() => onRequestInactivate(client)}
@@ -876,7 +1008,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 Inactivate (Resigned)
               </button>
             )}
-            {isEdit && client && hasFullOperationalAccess && isInactive && (
+            {!isReadOnly && isEdit && client && hasFullOperationalAccess && isInactive && (
               <button
                 type="button"
                 disabled={reactivating}
@@ -902,16 +1034,31 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         <div className="px-5 pt-2.5 border-b border-slate-200 bg-white flex items-center gap-1 overflow-x-auto shrink-0">
           {(
             [
-              { id: 'details', label: 'Client Details (40 Fields)' },
-              { id: 'business-history', label: `Business History (${form.businessHistory.length})` },
-              { id: 'related-persons', label: `Related Persons (${form.relatedPersons.length})` },
+              { id: 'details', label: 'Client Details (40 Fields)', visible: true },
+              {
+                id: 'business-history',
+                label: `Business History (${form.businessHistory.length})`,
+                visible: showBusinessHistoryTab,
+              },
+              {
+                id: 'related-persons',
+                label: `Related Persons (${form.relatedPersons.length})`,
+                visible: true,
+              },
               {
                 id: 'partnership-partners',
                 label: `Partnership Partners (${form.partnershipPartners.length})`,
+                visible: showPartnershipPartnersTab,
               },
-              { id: 'ya-monitoring', label: `YA Monitoring (${consolidatedYaRows.length})` },
+              {
+                id: 'ya-monitoring',
+                label: `YA Monitoring (${consolidatedYaRows.length})`,
+                visible: showYaMonitoringTab,
+              },
             ] as const
-          ).map((t) => {
+          )
+            .filter((t) => t.visible)
+            .map((t) => {
             const isHighlightedBiz = t.id === 'business-history' && highlightBusinessHistoryTab;
             const isHighlightedPartners =
               t.id === 'partnership-partners' && highlightPartnershipPartnersTab;
@@ -959,14 +1106,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
             {tab === 'details' && (
               <div className="space-y-4">
-                {/* 6 Organized Core Sub-Tabs */}
+                {/* Organized Core Sub-Tabs */}
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-1.5 flex items-center gap-1 overflow-x-auto">
-                  {DETAILS_SUB_TABS.map((sub) => {
+                  {visibleDetailsSubTabs.map((sub) => {
                     const isActive = detailsSubTab === sub.id;
-                    const subLabel =
-                      sub.id === 'corporate-dates' && isSociety
-                        ? '2. Society Dates & Operational'
-                        : sub.shortLabel;
                     return (
                       <button
                         key={sub.id}
@@ -978,7 +1121,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             : 'text-slate-600 hover:text-slate-900 hover:bg-white'
                         }`}
                       >
-                        {subLabel}
+                        {sub.shortLabel}
                       </button>
                     );
                   })}
@@ -1016,7 +1159,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         <select
                           disabled={isReadOnly}
                           value={form.category}
-                          onChange={(e) => setField('category', e.target.value as ClientCategory)}
+                          onChange={(e) => handleCategoryChange(e.target.value as ClientCategory)}
                           className={inputCls}
                         >
                           <option value="Corporate">Corporate</option>
@@ -1151,8 +1294,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                   </section>
                 )}
 
-                {/* Sub-Tab 2: Corporate / Society Dates & Operational */}
-                {detailsSubTab === 'corporate-dates' && (
+                {/* Sub-Tab 2: Corporate Dates & Operational (Corporate only) */}
+                {detailsSubTab === 'corporate-dates' && showCorporateDatesSubTab && (
                   <section className="space-y-3">
                     <div className="pb-2 border-b border-slate-200">
                       <h3 className="text-xs font-semibold text-slate-900">
@@ -1380,87 +1523,91 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         Tax &amp; Engagement Setup
                       </h3>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        {isSociety
-                          ? 'Financial year end, 1st & 2nd basis period YA tracking, assigned Tax PIC, and engagement setup.'
-                          : 'Financial year end, 1st & 2nd basis period YA tracking, assigned Tax PIC, and SME profile.'}
+                        {isCorporate
+                          ? 'Financial year end, 1st & 2nd basis period YA tracking, assigned Tax PIC, SME profile, and engagement setup.'
+                          : 'Assigned Tax PIC, tax agent, engagement & resignation dates, and billing setup.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                      <div>
-                        <label className={labelCls}>FYE [01–12]</label>
-                        <select
-                          disabled={isReadOnly}
-                          value={formatFyeTwoDigit(form.fye)}
-                          onChange={(e) => setField('fye', formatFyeTwoDigit(e.target.value))}
-                          className={`${inputCls} font-mono`}
-                        >
-                          <option value="">Select FYE Month</option>
-                          {FYE_MONTHS.map((m) => (
-                            <option key={m} value={m}>
-                              {FYE_MONTH_LABELS[m] || m}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className={labelCls}>1st YA</label>
-                        <input
-                          type="text"
-                          maxLength={20}
-                          disabled={isReadOnly}
-                          value={form.firstYA ?? form.firstYa}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setForm((prev) => ({ ...prev, firstYa: val, firstYA: val }));
-                          }}
-                          placeholder="e.g. 2026, 2027"
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>1st YA Status</label>
-                        <select
-                          disabled={isReadOnly}
-                          value={form.firstYaStatus}
-                          onChange={(e) => setField('firstYaStatus', e.target.value)}
-                          className={inputCls}
-                        >
-                          <option value="">Select YA Status</option>
-                          {firstYaStatusOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className={labelCls}>2nd YA</label>
-                        <input
-                          type="text"
-                          maxLength={20}
-                          disabled={isReadOnly}
-                          value={form.secondYa}
-                          onChange={(e) => setField('secondYa', e.target.value)}
-                          placeholder="e.g. 2027, 2028"
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>2nd YA Status</label>
-                        <select
-                          disabled={isReadOnly}
-                          value={form.secondYaStatus}
-                          onChange={(e) => setField('secondYaStatus', e.target.value)}
-                          className={inputCls}
-                        >
-                          <option value="">Select YA Status</option>
-                          {secondYaStatusOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      {isCorporate && (
+                        <>
+                          <div>
+                            <label className={labelCls}>FYE [01–12]</label>
+                            <select
+                              disabled={isReadOnly}
+                              value={formatFyeTwoDigit(form.fye)}
+                              onChange={(e) => setField('fye', formatFyeTwoDigit(e.target.value))}
+                              className={`${inputCls} font-mono`}
+                            >
+                              <option value="">Select FYE Month</option>
+                              {FYE_MONTHS.map((m) => (
+                                <option key={m} value={m}>
+                                  {FYE_MONTH_LABELS[m] || m}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className={labelCls}>1st YA</label>
+                            <input
+                              type="text"
+                              maxLength={20}
+                              disabled={isReadOnly}
+                              value={form.firstYA ?? form.firstYa}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setForm((prev) => ({ ...prev, firstYa: val, firstYA: val }));
+                              }}
+                              placeholder="e.g. 2026, 2027"
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>1st YA Status</label>
+                            <select
+                              disabled={isReadOnly}
+                              value={form.firstYaStatus}
+                              onChange={(e) => setField('firstYaStatus', e.target.value)}
+                              className={inputCls}
+                            >
+                              <option value="">Select YA Status</option>
+                              {firstYaStatusOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className={labelCls}>2nd YA</label>
+                            <input
+                              type="text"
+                              maxLength={20}
+                              disabled={isReadOnly}
+                              value={form.secondYa}
+                              onChange={(e) => setField('secondYa', e.target.value)}
+                              placeholder="e.g. 2027, 2028"
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>2nd YA Status</label>
+                            <select
+                              disabled={isReadOnly}
+                              value={form.secondYaStatus}
+                              onChange={(e) => setField('secondYaStatus', e.target.value)}
+                              className={inputCls}
+                            >
+                              <option value="">Select YA Status</option>
+                              {secondYaStatusOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </>
+                      )}
                       <div>
                         <label className={labelCls}>TAX PIC</label>
                         <select
@@ -1488,7 +1635,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           className={inputCls}
                         />
                       </div>
-                      {!isSociety && (
+                      {isCorporate && (
                         <div>
                           <label className={labelCls}>SME Status</label>
                           <select
@@ -1505,6 +1652,30 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             ))}
                           </select>
                         </div>
+                      )}
+                      {!isCorporate && (
+                        <>
+                          <div>
+                            <label className={labelCls}>Date of Engagement</label>
+                            <input
+                              type="date"
+                              disabled={isReadOnly}
+                              value={form.dateOfEngagement}
+                              onChange={(e) => setField('dateOfEngagement', e.target.value)}
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Date of Resigned</label>
+                            <input
+                              type="date"
+                              disabled={isReadOnly || !canEditStatus}
+                              value={form.dateOfResigned}
+                              onChange={(e) => setField('dateOfResigned', e.target.value)}
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                        </>
                       )}
                       <div>
                         <label className={labelCls}>Engagement Status</label>
@@ -1696,28 +1867,38 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                         <span>Top tabs:</span>
-                        <button
-                          type="button"
-                          onClick={() => setTab('business-history')}
-                          className={`font-medium hover:underline ${
-                            highlightBusinessHistoryTab ? 'text-amber-700 font-semibold' : 'text-teal-700'
-                          }`}
-                        >
-                          Business History ({form.businessHistory.length})
-                        </button>
-                        <span>·</span>
-                        <button
-                          type="button"
-                          onClick={() => setTab('partnership-partners')}
-                          className={`font-medium hover:underline ${
-                            highlightPartnershipPartnersTab
-                              ? 'text-violet-700 font-semibold'
-                              : 'text-teal-700'
-                          }`}
-                        >
-                          Partnership Partners ({form.partnershipPartners.length})
-                        </button>
-                        <span>·</span>
+                        {showBusinessHistoryTab && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setTab('business-history')}
+                              className={`font-medium hover:underline ${
+                                highlightBusinessHistoryTab
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-teal-700'
+                              }`}
+                            >
+                              Business History ({form.businessHistory.length})
+                            </button>
+                            <span>·</span>
+                          </>
+                        )}
+                        {showPartnershipPartnersTab && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setTab('partnership-partners')}
+                              className={`font-medium hover:underline ${
+                                highlightPartnershipPartnersTab
+                                  ? 'text-violet-700 font-semibold'
+                                  : 'text-teal-700'
+                              }`}
+                            >
+                              Partnership Partners ({form.partnershipPartners.length})
+                            </button>
+                            <span>·</span>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => setTab('related-persons')}
@@ -1757,115 +1938,6 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         </button>
                       </div>
                     )}
-
-                    {/* Collapsible Contact & Email Toggle Control (Hidden by Default, Two-Way Synced with Section 6) */}
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowSection5Contact((prev) => !prev)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-                            showSection5Contact
-                              ? 'bg-teal-50 text-teal-800 border-teal-300 hover:bg-teal-100/70'
-                              : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Phone className="w-3.5 h-3.5 text-teal-700" />
-                          <span>
-                            {showSection5Contact
-                              ? 'Hide Contact & Email'
-                              : 'Show Contact & Email'}
-                          </span>
-                          {hasSavedContactDetails && (
-                            <span
-                              className="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"
-                              title="Saved contact details on file"
-                            />
-                          )}
-                          {showSection5Contact ? (
-                            <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                          )}
-                        </button>
-
-                        {!showSection5Contact && hasSavedContactDetails && (
-                          <button
-                            type="button"
-                            onClick={() => setShowSection5Contact(true)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-50 hover:bg-teal-50/70 border border-slate-200 hover:border-teal-200 text-[11px] text-slate-600 hover:text-teal-800 transition-colors max-w-full"
-                            title="Click to quick-edit Contact & Email fields"
-                          >
-                            <span className="truncate max-w-[340px]">
-                              {[form.phone, form.email, form.secondaryPhone]
-                                .map((s) => (s || '').trim())
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </span>
-                            <span className="text-[10px] font-semibold text-teal-700 shrink-0">
-                              Quick Edit
-                            </span>
-                          </button>
-                        )}
-                      </div>
-
-                      {showSection5Contact && (
-                        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-slate-800">
-                              Quick Contact &amp; Email Details
-                            </span>
-                            <span className="inline-flex items-center gap-1 text-[10px] text-teal-700 font-medium">
-                              <Link2 className="w-3 h-3" />
-                              Synced two-way with Section 6 (Contact &amp; Other Info)
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                            <div>
-                              <label className={labelCls}>Mobile / WhatsApp No.</label>
-                              <input
-                                type="text"
-                                maxLength={60}
-                                disabled={isReadOnly}
-                                value={form.phone}
-                                onChange={(e) => setField('phone', e.target.value)}
-                                placeholder="+60 12-XXX XXXX"
-                                className={`${inputCls} font-mono`}
-                              />
-                            </div>
-                            <div>
-                              <label className={labelCls}>Personal / Primary Email</label>
-                              <input
-                                type="email"
-                                maxLength={160}
-                                disabled={isReadOnly}
-                                value={form.email}
-                                onChange={(e) => setField('email', e.target.value)}
-                                placeholder="name@email.com"
-                                className={inputCls}
-                              />
-                            </div>
-                            <div>
-                              <label className={labelCls}>
-                                Secondary / Office Contact No.{' '}
-                                <span className="text-[10px] text-slate-400 font-normal">
-                                  (Optional)
-                                </span>
-                              </label>
-                              <input
-                                type="text"
-                                maxLength={60}
-                                disabled={isReadOnly}
-                                value={form.secondaryPhone ?? ''}
-                                onChange={(e) => setField('secondaryPhone', e.target.value)}
-                                placeholder="+60 3-XXXX XXXX"
-                                className={`${inputCls} font-mono`}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
 
                     {/* Individual Income Type Selector + Default Form Indicator */}
                     {isIndividual && (
@@ -2041,13 +2113,15 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                               Synced with Business History
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setTab('business-history')}
-                            className="text-[11px] font-medium text-teal-700 hover:underline"
-                          >
-                            Open Business History Tab →
-                          </button>
+                          {showBusinessHistoryTab && (
+                            <button
+                              type="button"
+                              onClick={() => setTab('business-history')}
+                              className="text-[11px] font-medium text-teal-700 hover:underline"
+                            >
+                              Open Business History Tab →
+                            </button>
+                          )}
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -2154,56 +2228,72 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         Primary contact person, phone/WhatsApp, email, registered/correspondence addresses, and permanent remarks.
                       </p>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                      <div>
-                        <label className={labelCls}>Contact Person</label>
-                        <input
-                          type="text"
-                          maxLength={120}
-                          disabled={isReadOnly}
-                          value={form.contactPerson ?? ''}
-                          onChange={(e) => setField('contactPerson', e.target.value)}
-                          placeholder="e.g. Ms. Lim Mei Ling (Finance Manager)"
-                          className={inputCls}
-                        />
+                    <div className="space-y-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                        <div>
+                          <label className={labelCls}>Contact Person</label>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            disabled={isReadOnly}
+                            value={form.contactPerson ?? ''}
+                            onChange={(e) => setField('contactPerson', e.target.value)}
+                            placeholder="e.g. Ms. Lim Mei Ling (Finance Manager)"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelCls}>Mobile / WhatsApp No.</label>
+                          <input
+                            type="text"
+                            maxLength={60}
+                            disabled={isReadOnly}
+                            value={form.phone}
+                            onChange={(e) => setField('phone', e.target.value)}
+                            placeholder="+60 12-XXX XXXX"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelCls}>Secondary / Office Contact No.</label>
+                          <input
+                            type="text"
+                            maxLength={60}
+                            disabled={isReadOnly}
+                            value={form.secondaryPhone ?? ''}
+                            onChange={(e) => setField('secondaryPhone', e.target.value)}
+                            placeholder="+60 3-XXXX XXXX (Optional)"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className={labelCls}>Mobile / WhatsApp No.</label>
-                        <input
-                          type="text"
-                          maxLength={60}
-                          disabled={isReadOnly}
-                          value={form.phone}
-                          onChange={(e) => setField('phone', e.target.value)}
-                          placeholder="+60 12-XXX XXXX"
-                          className={`${inputCls} font-mono`}
-                        />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div>
+                          <label className={labelCls}>Personal / Primary Email</label>
+                          <input
+                            type="email"
+                            maxLength={160}
+                            disabled={isReadOnly}
+                            value={form.email}
+                            onChange={(e) => setField('email', e.target.value)}
+                            placeholder="finance@client.com.my"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelCls}>CC Email</label>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            disabled={isReadOnly}
+                            value={form.ccEmail ?? ''}
+                            onChange={(e) => setField('ccEmail', e.target.value)}
+                            placeholder="Optional CC email(s), comma-separated"
+                            className={inputCls}
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className={labelCls}>Secondary / Office Contact No.</label>
-                        <input
-                          type="text"
-                          maxLength={60}
-                          disabled={isReadOnly}
-                          value={form.secondaryPhone ?? ''}
-                          onChange={(e) => setField('secondaryPhone', e.target.value)}
-                          placeholder="+60 3-XXXX XXXX (Optional)"
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Personal / Primary Email</label>
-                        <input
-                          type="email"
-                          maxLength={160}
-                          disabled={isReadOnly}
-                          value={form.email}
-                          onChange={(e) => setField('email', e.target.value)}
-                          placeholder="finance@client.com.my"
-                          className={inputCls}
-                        />
-                      </div>
-                      <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
                           <label className={labelCls}>Registered Address</label>
                           <textarea
@@ -2248,9 +2338,13 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 {/* Quick Sub-Tab Stepper Footer */}
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                   {(() => {
-                    const idx = DETAILS_SUB_TABS.findIndex((s) => s.id === detailsSubTab);
-                    const prev = idx > 0 ? DETAILS_SUB_TABS[idx - 1] : null;
-                    const next = idx < DETAILS_SUB_TABS.length - 1 ? DETAILS_SUB_TABS[idx + 1] : null;
+                    const idx = visibleDetailsSubTabs.findIndex((s) => s.id === detailsSubTab);
+                    const safeIdx = idx >= 0 ? idx : 0;
+                    const prev = safeIdx > 0 ? visibleDetailsSubTabs[safeIdx - 1] : null;
+                    const next =
+                      safeIdx < visibleDetailsSubTabs.length - 1
+                        ? visibleDetailsSubTabs[safeIdx + 1]
+                        : null;
                     return (
                       <>
                         <div>
@@ -2265,7 +2359,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           )}
                         </div>
                         <span className="text-[11px] text-slate-400">
-                          Section {idx + 1} of {DETAILS_SUB_TABS.length}
+                          Section {safeIdx + 1} of {visibleDetailsSubTabs.length}
                         </span>
                         <div>
                           {next && (
@@ -2286,7 +2380,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
             )}
 
             {/* TAB 2: Business History */}
-            {tab === 'business-history' && (
+            {tab === 'business-history' && showBusinessHistoryTab && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -2617,7 +2711,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
             )}
 
             {/* TAB 4: Partnership Partners */}
-            {tab === 'partnership-partners' && (
+            {tab === 'partnership-partners' && showPartnershipPartnersTab && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
@@ -2774,7 +2868,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
             )}
 
             {/* TAB 5: YA Monitoring (Consolidated Multi-Pillar Compliance Schedule) */}
-            {tab === 'ya-monitoring' && (
+            {tab === 'ya-monitoring' && showYaMonitoringTab && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
