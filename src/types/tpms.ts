@@ -843,6 +843,9 @@ export interface NavigationFilterPreset {
   dueThisWeek?: boolean;
   overdueOnly?: boolean;
   dueTodayOnly?: boolean;
+  dueMonth?: string;
+  paymentType?: TaxPaymentType;
+  followUpStatus?: TaxPaymentFollowUpStatus;
   clientStatus?: string;
   category?: 'Corporate' | 'Individual' | 'Partnership' | 'Society' | 'Other' | 'All';
   reassignFromPic?: string;

@@ -127,7 +127,7 @@ const AppWorkspace: React.FC = () => {
       case 'form-e':
         return <JobsModuleView mode="Form E" initialFilter={navPreset} />;
       case 'tax-payment-monitor':
-        return <TaxPaymentMonitorView />;
+        return <TaxPaymentMonitorView initialFilter={navPreset} />;
       case 'correspondence':
         return <CorrespondenceView />;
       case 'work-done-finance':

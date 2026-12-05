@@ -18,6 +18,7 @@ import {
   ColumnDef,
   formatCurrencyRM,
   isClientInactive,
+  NavigationFilterPreset,
   safeNum,
   TAX_PAYMENT_FOLLOWUP_STATUSES,
   TAX_PAYMENT_TYPES,
@@ -625,7 +626,11 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
 // =============================================================================
 // Tax Payment Monitor Main View
 // =============================================================================
-export const TaxPaymentMonitorView: React.FC = () => {
+interface TaxPaymentMonitorViewProps {
+  initialFilter?: NavigationFilterPreset | null;
+}
+
+export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ initialFilter }) => {
   const { isReadOnly, hasFullOperationalAccess: isManagerOrAdmin } = useAuth();
   const {
     clients,
@@ -680,6 +685,18 @@ export const TaxPaymentMonitorView: React.FC = () => {
   const [followUpFilter, setFollowUpFilter] = useState('');
   const [yaFilter, setYaFilter] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
+  const [overdueOnlyFilter, setOverdueOnlyFilter] = useState(false);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setSearch(initialFilter.search || '');
+    setTypeFilter(initialFilter.paymentType || '');
+    setVerificationFilter('');
+    setFollowUpFilter(initialFilter.followUpStatus || '');
+    setYaFilter(initialFilter.ya || '');
+    setMonthFilter(initialFilter.dueMonth || '');
+    setOverdueOnlyFilter(Boolean(initialFilter.overdueOnly));
+  }, [initialFilter]);
 
   const {
     visibleColumns,
@@ -724,6 +741,14 @@ export const TaxPaymentMonitorView: React.FC = () => {
       if (followUpFilter && p.followUpStatus !== followUpFilter) return false;
       if (yaFilter && (p.ya || '').trim() !== yaFilter) return false;
       if (monthFilter && !(p.dueDate || '').startsWith(monthFilter)) return false;
+      if (overdueOnlyFilter) {
+        const isOverdueUnpaid =
+          safeNum(p.outstandingAmount) > 0 &&
+          p.followUpStatus !== 'Verified Paid' &&
+          Boolean(p.dueDate) &&
+          p.dueDate < todayStr;
+        if (!isOverdueUnpaid) return false;
+      }
       if (q) {
         const hay = `${p.paymentId} ${p.clientName} ${p.clientId} ${p.paymentType} ${p.ya} ${p.pic || ''} ${p.referenceCaseNo} ${p.paymentReference} ${p.remarks}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -737,6 +762,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
     followUpFilter,
     yaFilter,
     monthFilter,
+    overdueOnlyFilter,
+    todayStr,
     search,
   ]);
 
@@ -1930,6 +1957,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       followUpFilter ||
       yaFilter ||
       monthFilter ||
+      overdueOnlyFilter ||
       excel.hasActiveColumnFilters
   );
 
@@ -1940,6 +1968,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
     setFollowUpFilter('');
     setYaFilter('');
     setMonthFilter('');
+    setOverdueOnlyFilter(false);
     excel.resetColumnFilters();
   };
 
@@ -2374,6 +2403,18 @@ export const TaxPaymentMonitorView: React.FC = () => {
                 title={`Toggle filter for ${formatMonthLabel(currentMonthStr)}`}
               >
                 This Month
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverdueOnlyFilter((prev) => !prev)}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors ${
+                  overdueOnlyFilter
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+                title="Show only unpaid payments past due date"
+              >
+                Overdue
               </button>
             </div>
           </>

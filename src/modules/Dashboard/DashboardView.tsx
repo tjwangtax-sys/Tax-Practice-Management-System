@@ -14,7 +14,15 @@ import {
   ArrowRight,
   ExternalLink,
 } from 'lucide-react';
-import { NavigationFilterPreset, NavRoute, TaxJob } from '../../types/tpms';
+import {
+  formatCurrencyRM,
+  NavigationFilterPreset,
+  NavRoute,
+  safeNum,
+  TaxJob,
+  TaxPaymentFollowUpStatus,
+  TaxPaymentRecord,
+} from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { extractFyeMonth, formatDateDDMMYYYY, isIsoDateString } from '../../lib/deadlineUtils';
@@ -80,7 +88,26 @@ function isSpecialIncludedStatus(status: string | undefined): boolean {
   return s.includes('re-appoint') || s.includes('reappoint');
 }
 
-type PanelKey = 'cp204' | 'formC' | 'overdueJobs' | 'overdueCorr';
+type PanelKey = 'cp204' | 'formC' | 'payments' | 'overdueJobs' | 'overdueCorr';
+
+function getPaymentFollowUpBadgeClass(status: TaxPaymentFollowUpStatus): string {
+  switch (status) {
+    case 'Verified Paid':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    case 'Paid - Pending Verification':
+      return 'bg-sky-50 text-sky-800 border-sky-200';
+    case 'Reminder Sent':
+      return 'bg-blue-50 text-blue-800 border-blue-200';
+    case 'Partially Paid':
+      return 'bg-amber-50 text-amber-800 border-amber-200';
+    case 'Overdue':
+      return 'bg-rose-50 text-rose-800 border-rose-200';
+    case 'On Hold':
+      return 'bg-slate-100 text-slate-600 border-slate-200';
+    default:
+      return 'bg-amber-50/70 text-amber-900 border-amber-200';
+  }
+}
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const { user, staffProfile } = useAuth();
@@ -88,6 +115,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     clients,
     jobs,
     cp204Records,
+    taxPayments,
     correspondenceRecords,
     refreshAll,
     refreshing,
@@ -99,6 +127,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const [openPanels, setOpenPanels] = useState<Record<PanelKey, boolean>>({
     cp204: true,
     formC: true,
+    payments: true,
     overdueJobs: true,
     overdueCorr: true,
   });
@@ -115,6 +144,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1; // 1..12
+  const currentYm = todayStr.slice(0, 7);
   const currentMonthLabel = `${MONTH_SHORT_NAMES[currentMonth - 1]} ${currentYear}`;
   const myStaffMatchKeys = useMemo(
     () =>
@@ -132,7 +162,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const togglePanel = (key: PanelKey) =>
     setOpenPanels((prev) => ({ ...prev, [key]: !prev[key] }));
   const setAllPanels = (open: boolean) =>
-    setOpenPanels({ cp204: open, formC: open, overdueJobs: open, overdueCorr: open });
+    setOpenPanels({
+      cp204: open,
+      formC: open,
+      payments: open,
+      overdueJobs: open,
+      overdueCorr: open,
+    });
 
   const handleRefreshTimeline = () => {
     setTimelineNonce((n) => n + 1);
@@ -420,8 +456,103 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     });
   }, [jobs, clientLookup, currentYear, currentMonth, currentMonthLabel]);
 
+  // 3. Current Month Focus — Tax Payment Monitor (in-memory taxPayments, no extra Firestore queries)
+  const { paymentMetrics, duePaymentsQueue } = useMemo(() => {
+    let dueThisMonthCount = 0;
+    let dueThisMonthAmount = 0;
+    let collectedThisMonthAmount = 0;
+    let verifiedThisMonthAmount = 0;
+    let pendingFollowUpCount = 0;
+    let pendingFollowUpAmount = 0;
+    let overdueUnpaidCount = 0;
+    let overdueUnpaidAmount = 0;
+
+    const queue: Array<TaxPaymentRecord & { isOverdue: boolean; daysOverdue: number }> = [];
+
+    for (const p of taxPayments) {
+      const dueDate = (p.dueDate || '').trim();
+      const isDueThisMonth = dueDate.startsWith(currentYm);
+      const outstanding = safeNum(p.outstandingAmount);
+      const isUnpaid = outstanding > 0 && p.followUpStatus !== 'Verified Paid';
+      const isOverdue = isUnpaid && Boolean(dueDate) && dueDate < todayStr;
+
+      if (isDueThisMonth) {
+        dueThisMonthCount += 1;
+        dueThisMonthAmount += safeNum(p.amountDue);
+        const paid = safeNum(p.amountPaid);
+        collectedThisMonthAmount += paid;
+        if (p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid') {
+          verifiedThisMonthAmount += paid;
+        }
+        if (
+          isUnpaid &&
+          (p.followUpStatus === 'Pending' ||
+            p.followUpStatus === 'Reminder Sent' ||
+            p.followUpStatus === 'Partially Paid')
+        ) {
+          pendingFollowUpCount += 1;
+          pendingFollowUpAmount += outstanding;
+        }
+      }
+
+      if (isOverdue) {
+        overdueUnpaidCount += 1;
+        overdueUnpaidAmount += outstanding;
+      }
+
+      if (isUnpaid && (isOverdue || isDueThisMonth)) {
+        queue.push({
+          ...p,
+          isOverdue,
+          daysOverdue: isOverdue ? daysBetweenIso(dueDate, todayStr) : 0,
+        });
+      }
+    }
+
+    queue.sort((a, b) => {
+      const dateCmp = (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99');
+      if (dateCmp !== 0) return dateCmp;
+      return a.clientName.localeCompare(b.clientName);
+    });
+
+    return {
+      paymentMetrics: {
+        dueThisMonthCount,
+        dueThisMonthAmount,
+        collectedThisMonthAmount,
+        verifiedThisMonthAmount,
+        pendingFollowUpCount,
+        pendingFollowUpAmount,
+        overdueUnpaidCount,
+        overdueUnpaidAmount,
+      },
+      duePaymentsQueue: queue,
+    };
+  }, [taxPayments, currentYm, todayStr]);
+
   // Apply quick search across tables
   const q = quickSearch.trim().toLowerCase();
+
+  const visibleDuePayments = useMemo(() => {
+    const filtered = q
+      ? duePaymentsQueue.filter((p) =>
+          [
+            p.paymentId,
+            p.clientName,
+            p.clientId,
+            p.paymentType,
+            p.ya,
+            p.pic,
+            p.referenceCaseNo,
+            p.followUpStatus,
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : duePaymentsQueue;
+    return filtered.slice(0, 10);
+  }, [duePaymentsQueue, q]);
 
   const visibleOverdueJobs = useMemo(() => {
     const filtered = q
@@ -884,6 +1015,218 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+      </section>
+
+      {/* Collapsible Panel 3: Current Month Focus — Tax Payment Monitor */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Current Month Focus — Tax Payment Monitor ({currentMonthLabel})
+            </h2>
+            <p className="text-[11px] text-slate-500">
+              Engaged client CP204 / CP500 instalments and tax balances due in {currentMonthLabel} or overdue.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('tax-payment-monitor')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 whitespace-nowrap"
+            >
+              Open Tax Payment Monitor <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => togglePanel('payments')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 whitespace-nowrap"
+            >
+              {openPanels.payments ? (
+                <>
+                  Hide <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  Show <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {openPanels.payments && (
+          <div>
+            {/* 4-Column Monthly & Overdue Summary Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-4 border-b border-slate-200 bg-slate-50/40">
+              <button
+                type="button"
+                onClick={() => onNavigate('tax-payment-monitor', { dueMonth: currentYm })}
+                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-teal-400 transition-colors"
+              >
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Due This Month
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-base font-bold text-slate-900">
+                  {formatCurrencyRM(paymentMetrics.dueThisMonthAmount)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  {paymentMetrics.dueThisMonthCount} item
+                  {paymentMetrics.dueThisMonthCount === 1 ? '' : 's'} due in {currentMonthLabel}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('tax-payment-monitor', { dueMonth: currentYm })}
+                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-emerald-400 transition-colors"
+              >
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Collected / Verified
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-base font-bold text-emerald-700">
+                  {formatCurrencyRM(paymentMetrics.collectedThisMonthAmount)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  Verified: {formatCurrencyRM(paymentMetrics.verifiedThisMonthAmount)}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('tax-payment-monitor', { dueMonth: currentYm })}
+                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-amber-400 transition-colors"
+              >
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Pending Follow-Up
+                </div>
+                <div
+                  className={`mt-1 font-mono tabular-nums text-base font-bold ${
+                    paymentMetrics.pendingFollowUpAmount > 0 ? 'text-amber-700' : 'text-slate-800'
+                  }`}
+                >
+                  {formatCurrencyRM(paymentMetrics.pendingFollowUpAmount)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  {paymentMetrics.pendingFollowUpCount} unpaid item
+                  {paymentMetrics.pendingFollowUpCount === 1 ? '' : 's'} this month
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('tax-payment-monitor', { overdueOnly: true })}
+                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-rose-400 transition-colors"
+              >
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Overdue Unpaid
+                </div>
+                <div
+                  className={`mt-1 font-mono tabular-nums text-base font-bold ${
+                    paymentMetrics.overdueUnpaidCount > 0 ? 'text-rose-700' : 'text-slate-800'
+                  }`}
+                >
+                  {formatCurrencyRM(paymentMetrics.overdueUnpaidAmount)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  {paymentMetrics.overdueUnpaidCount} item
+                  {paymentMetrics.overdueUnpaidCount === 1 ? '' : 's'} past due (all months)
+                </div>
+              </button>
+            </div>
+
+            {/* Compact Urgent / Current-Month Payments Table */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50/70 border-b border-slate-200">
+                  <tr className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-2 px-4">Client</th>
+                    <th className="py-2 px-3">Payment Type</th>
+                    <th className="py-2 px-3">YA</th>
+                    <th className="py-2 px-3">PIC</th>
+                    <th className="py-2 px-3">Due Date</th>
+                    <th className="py-2 px-3 text-right">Outstanding (RM)</th>
+                    <th className="py-2 px-3">Follow-Up</th>
+                    <th className="py-2 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {visibleDuePayments.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                        No unpaid tax payments due in {currentMonthLabel} or overdue.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleDuePayments.map((p) => (
+                      <tr key={p.id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-slate-900 leading-tight">
+                            {p.clientName}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-400">
+                            {p.clientId}
+                            {p.referenceCaseNo ? ` · ${p.referenceCaseNo}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                          {p.paymentType}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                          {p.ya || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                          {p.pic || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`font-mono tabular-nums ${
+                                p.isOverdue ? 'text-rose-700 font-semibold' : 'text-slate-700'
+                              }`}
+                            >
+                              {formatDateDDMMYYYY(p.dueDate)}
+                            </span>
+                            {p.isOverdue && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-mono font-semibold">
+                                Overdue {p.daysOverdue}d
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-rose-700 whitespace-nowrap">
+                          {formatCurrencyRM(p.outstandingAmount)}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-medium ${getPaymentFollowUpBadgeClass(
+                              p.followUpStatus
+                            )}`}
+                          >
+                            {p.followUpStatus}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onNavigate('tax-payment-monitor', {
+                                search: p.paymentId || p.clientName,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline"
+                          >
+                            Open
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </section>
