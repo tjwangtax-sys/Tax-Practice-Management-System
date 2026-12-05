@@ -9,11 +9,15 @@ import {
   RefreshCw,
   Pencil,
   Trash2,
+  Calendar,
+  CalendarClock,
+  Copy,
 } from 'lucide-react';
 import {
   ClientRecord,
   ColumnDef,
   formatCurrencyRM,
+  isClientInactive,
   safeNum,
   TAX_PAYMENT_FOLLOWUP_STATUSES,
   TAX_PAYMENT_TYPES,
@@ -35,9 +39,20 @@ import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import { findClientRecordForRow, normalizeClientIdKey } from '../../lib/jobUtils';
+import {
+  extractYaYear,
+  findClientRecordForRow,
+  isIndividualCp500Job,
+  normalizeClientIdKey,
+} from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
+import {
+  computeCp204BasisDates,
+  computeCp204CurrentEstimatedTax,
+  generateTwelveCp204Instalments,
+  normalizeCp204Instalments,
+} from '../CP204/cp204Utils';
 
 const PAYMENT_COLUMNS: ColumnDef[] = [
   { key: 'paymentId', label: 'Payment ID', defaultVisible: true },
@@ -71,7 +86,7 @@ const PAYMENT_COL_WIDTHS: Record<string, string> = {
   paymentDate: 'min-w-[120px]',
   paymentReference: 'min-w-[150px]',
   verificationStatus: 'min-w-[150px]',
-  followUpStatus: 'min-w-[165px]',
+  followUpStatus: 'min-w-[190px]',
   remarks: 'min-w-[200px]',
 };
 
@@ -89,13 +104,116 @@ const PAYMENT_COL_FALLBACK_WIDTHS: Record<string, number> = {
   paymentDate: 120,
   paymentReference: 150,
   verificationStatus: 150,
-  followUpStatus: 165,
+  followUpStatus: 190,
   remarks: 200,
 };
 
 const inputCls =
   'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
 const labelCls = 'block text-[11px] font-medium text-slate-600 mb-1';
+
+const MONTH_SHORT_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatMonthLabel(ym: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec((ym || '').trim());
+  if (!m) return ym || '';
+  const idx = Number(m[2]) - 1;
+  return `${MONTH_SHORT_NAMES[idx] || m[2]} ${m[1]}`;
+}
+
+function extractInstalmentNumber(ref?: string): number | null {
+  if (!ref) return null;
+  const m =
+    /#0*(\d{1,2})(?:\s*\/\s*\d{1,2})?/i.exec(ref) ||
+    /instalment\s*(?:no\.?\s*)?0*(\d{1,2})/i.exec(ref);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 1 && n <= 12 ? n : null;
+}
+
+function parseOptionalMoney(raw?: string | number | null): number {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw).replace(/[^0-9.-]/g, '').trim();
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function splitAmountEvenly(total: number, count: number): number[] {
+  if (count <= 0) return [];
+  const safeTotal = Math.max(0, Math.round(total * 100) / 100);
+  const base = Math.floor((safeTotal / count) * 100) / 100;
+  const out: number[] = [];
+  let running = 0;
+  for (let i = 0; i < count; i++) {
+    if (i === count - 1) {
+      out.push(Math.max(0, Math.round((safeTotal - running) * 100) / 100));
+    } else {
+      out.push(base);
+      running = Math.round((running + base) * 100) / 100;
+    }
+  }
+  return out;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback for restricted iframe permissions
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function getFollowUpSelectClasses(status: TaxPaymentFollowUpStatus): string {
+  switch (status) {
+    case 'Verified Paid':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200 focus:border-emerald-500';
+    case 'Paid - Pending Verification':
+      return 'bg-sky-50 text-sky-800 border-sky-200 focus:border-sky-500';
+    case 'Reminder Sent':
+      return 'bg-blue-50 text-blue-800 border-blue-200 focus:border-blue-500';
+    case 'Partially Paid':
+      return 'bg-amber-50 text-amber-800 border-amber-200 focus:border-amber-500';
+    case 'Overdue':
+      return 'bg-rose-50 text-rose-800 border-rose-200 focus:border-rose-500';
+    case 'On Hold':
+      return 'bg-slate-100 text-slate-700 border-slate-200 focus:border-slate-400';
+    default:
+      return 'bg-amber-50/70 text-amber-900 border-amber-200 focus:border-amber-500';
+  }
+}
 
 // =============================================================================
 // Record / Edit Tax Payment Modal
@@ -512,6 +630,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
   const {
     clients,
     jobs,
+    cp204Records,
     taxPayments,
     saveTaxPayment,
     deleteTaxPayment,
@@ -521,6 +640,19 @@ export const TaxPaymentMonitorView: React.FC = () => {
   } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
   const [syncingFormC, setSyncingFormC] = useState(false);
+
+  // Sync CP204 / CP500 Instalments preview modal state
+  const [instalmentSyncModalOpen, setInstalmentSyncModalOpen] = useState(false);
+  const [instalmentSyncSelection, setInstalmentSyncSelection] = useState<Record<string, boolean>>({});
+  const [instalmentModalFilter, setInstalmentModalFilter] = useState<
+    'all' | 'CP204 Instalment' | 'CP500 Instalment' | 'this_month'
+  >('all');
+  const [instalmentModalYaFilter, setInstalmentModalYaFilter] = useState('');
+  const [syncingInstalments, setSyncingInstalments] = useState(false);
+
+  // Inline follow-up & copy reminder UI feedback state
+  const [updatingFollowUpId, setUpdatingFollowUpId] = useState<string | null>(null);
+  const [copiedPaymentId, setCopiedPaymentId] = useState<string | null>(null);
 
   // Bulk selection & cleanup modal states
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
@@ -547,6 +679,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
   const [verificationFilter, setVerificationFilter] = useState('');
   const [followUpFilter, setFollowUpFilter] = useState('');
   const [yaFilter, setYaFilter] = useState('');
+  const [monthFilter, setMonthFilter] = useState('');
 
   const {
     visibleColumns,
@@ -572,6 +705,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
   const in14DaysStr = useMemo(() => addCalendarDays(todayStr, 14), [todayStr]);
 
   const distinctYas = useMemo(() => {
@@ -589,13 +723,22 @@ export const TaxPaymentMonitorView: React.FC = () => {
       if (verificationFilter && p.verificationStatus !== verificationFilter) return false;
       if (followUpFilter && p.followUpStatus !== followUpFilter) return false;
       if (yaFilter && (p.ya || '').trim() !== yaFilter) return false;
+      if (monthFilter && !(p.dueDate || '').startsWith(monthFilter)) return false;
       if (q) {
         const hay = `${p.paymentId} ${p.clientName} ${p.clientId} ${p.paymentType} ${p.ya} ${p.pic || ''} ${p.referenceCaseNo} ${p.paymentReference} ${p.remarks}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [taxPayments, typeFilter, verificationFilter, followUpFilter, yaFilter, search]);
+  }, [
+    taxPayments,
+    typeFilter,
+    verificationFilter,
+    followUpFilter,
+    yaFilter,
+    monthFilter,
+    search,
+  ]);
 
   const paymentValueGetters = useMemo(
     () => ({
@@ -654,6 +797,60 @@ export const TaxPaymentMonitorView: React.FC = () => {
       overdueAmount,
     };
   }, [displayedPayments, todayStr, in14DaysStr]);
+
+  const showMonthlySummaryStrip = Boolean(
+    monthFilter || typeFilter === 'CP204 Instalment' || typeFilter === 'CP500 Instalment'
+  );
+  const activeSummaryMonth = monthFilter || currentMonthStr;
+
+  const monthlyStats = useMemo(() => {
+    const scopeRows = monthFilter
+      ? displayedPayments
+      : displayedPayments.filter((p) => (p.dueDate || '').startsWith(currentMonthStr));
+    let dueCount = 0;
+    let dueAmount = 0;
+    let collectedAmount = 0;
+    let verifiedAmount = 0;
+    let pendingCount = 0;
+    let pendingAmount = 0;
+    let reminderSentCount = 0;
+    let overdueCount = 0;
+    let overdueAmount = 0;
+
+    for (const p of scopeRows) {
+      dueCount += 1;
+      dueAmount += safeNum(p.amountDue);
+      const paid = safeNum(p.amountPaid);
+      const out = safeNum(p.outstandingAmount);
+      collectedAmount += paid;
+      if (p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid') {
+        verifiedAmount += paid;
+      }
+      if (out > 0 && p.followUpStatus !== 'Verified Paid') {
+        pendingCount += 1;
+        pendingAmount += out;
+        if (p.followUpStatus === 'Reminder Sent') {
+          reminderSentCount += 1;
+        }
+        if (p.dueDate && p.dueDate < todayStr) {
+          overdueCount += 1;
+          overdueAmount += out;
+        }
+      }
+    }
+
+    return {
+      dueCount,
+      dueAmount,
+      collectedAmount,
+      verifiedAmount,
+      pendingCount,
+      pendingAmount,
+      reminderSentCount,
+      overdueCount,
+      overdueAmount,
+    };
+  }, [displayedPayments, monthFilter, currentMonthStr, todayStr]);
 
   // Prune stale selectedIds whenever taxPayments changes
   useEffect(() => {
@@ -968,6 +1165,697 @@ export const TaxPaymentMonitorView: React.FC = () => {
     }
   };
 
+  // ===========================================================================
+  // 1-Click Sync CP204 / CP500 Instalments (Engaged Clients Only, In-Memory)
+  // ===========================================================================
+  interface InstalmentSyncCandidate {
+    key: string;
+    paymentType: 'CP204 Instalment' | 'CP500 Instalment';
+    clientId: string;
+    clientName: string;
+    ya: string;
+    instalmentNo: number;
+    totalInstalments: number;
+    referenceCaseNo: string;
+    dueDate: string;
+    amountDue: number;
+    initialAmountPaid: number;
+    initialPaymentDate: string;
+    initialPaymentRef: string;
+    pic: string;
+    sourceNote: string;
+    syncState: 'new' | 'update' | 'protected' | 'synced';
+    existing?: TaxPaymentRecord;
+  }
+
+  const instalmentSyncCandidates = useMemo<InstalmentSyncCandidate[]>(() => {
+    const existingByInstKey = new Map<string, TaxPaymentRecord>();
+    const existingByMonthKey = new Map<string, TaxPaymentRecord>();
+
+    for (const p of taxPayments) {
+      if (p.paymentType !== 'CP204 Instalment' && p.paymentType !== 'CP500 Instalment') continue;
+      const normCid = normalizeClientIdKey(p.clientId);
+      const yaNorm = (p.ya || '').trim();
+      const instNo = extractInstalmentNumber(p.referenceCaseNo);
+      if (instNo !== null) {
+        const k = `${normCid}|${p.paymentType}|${yaNorm}|#${instNo}`;
+        if (!existingByInstKey.has(k)) existingByInstKey.set(k, p);
+      }
+      const dueYm = (p.dueDate || '').slice(0, 7);
+      if (dueYm.length === 7) {
+        const mk = `${normCid}|${p.paymentType}|${yaNorm}|M:${dueYm}`;
+        if (!existingByMonthKey.has(mk)) existingByMonthKey.set(mk, p);
+      }
+    }
+
+    const findExistingInstalment = (
+      clientId: string,
+      paymentType: 'CP204 Instalment' | 'CP500 Instalment',
+      ya: string,
+      instNo: number,
+      dueDate: string
+    ): TaxPaymentRecord | undefined => {
+      const normCid = normalizeClientIdKey(clientId);
+      const yaNorm = (ya || '').trim();
+      const byNo = existingByInstKey.get(`${normCid}|${paymentType}|${yaNorm}|#${instNo}`);
+      if (byNo) return byNo;
+      const dueYm = (dueDate || '').slice(0, 7);
+      if (dueYm.length === 7) {
+        return existingByMonthKey.get(`${normCid}|${paymentType}|${yaNorm}|M:${dueYm}`);
+      }
+      return undefined;
+    };
+
+    const isProtectedPaid = (existing?: TaxPaymentRecord): boolean => {
+      if (!existing) return false;
+      return (
+        safeNum(existing.amountPaid) > 0 ||
+        existing.verificationStatus === 'Verified' ||
+        existing.followUpStatus === 'Verified Paid'
+      );
+    };
+
+    const dedup = new Map<string, InstalmentSyncCandidate>();
+
+    // 1. Corporate CP204 / CP204A monthly instalments (Engaged clients only)
+    for (const rec of cp204Records) {
+      const matchedClient = findClientRecordForRow(clients, {
+        clientId: rec.clientId,
+        clientName: rec.clientName,
+      });
+      if (!matchedClient || matchedClient.taxPaymentService !== 'Yes') continue;
+
+      const recStatusLower = (rec.status || '').toLowerCase();
+      if (
+        recStatusLower.includes('exempt') ||
+        recStatusLower.includes('inactive') ||
+        recStatusLower.includes('resigned') ||
+        isClientInactive(matchedClient.clientStatus)
+      ) {
+        continue;
+      }
+
+      const effectiveEstimate =
+        safeNum(rec.currentEstimatedTax) > 0
+          ? Math.round(safeNum(rec.currentEstimatedTax) * 100) / 100
+          : computeCp204CurrentEstimatedTax(rec.originalEstimatedTax, rec.revisions);
+      if (effectiveEstimate <= 0) continue;
+
+      const yaNorm = (rec.ya || '').trim();
+      const existingRowsOnRec = normalizeCp204Instalments(rec.instalments);
+      const resolvedFye = (rec.fye || matchedClient.fye || '').trim();
+      const basisStart =
+        (rec.basisPeriodStart || '').trim() ||
+        computeCp204BasisDates(yaNorm, resolvedFye).basisPeriodStart;
+
+      let schedule =
+        existingRowsOnRec.length > 0
+          ? existingRowsOnRec
+          : basisStart
+          ? generateTwelveCp204Instalments(basisStart, effectiveEstimate)
+          : [];
+      if (schedule.length === 0) continue;
+
+      // Reconcile CP204A revisions across unpaid instalments without touching paid/verified ones
+      const currentScheduleTotal = schedule.reduce((acc, s) => acc + safeNum(s.amountDue), 0);
+      const anyTaxPayPaid = schedule.some((s) =>
+        isProtectedPaid(
+          findExistingInstalment(
+            matchedClient.clientId,
+            'CP204 Instalment',
+            yaNorm,
+            s.instalmentNo,
+            s.dueDate
+          )
+        )
+      );
+      if (Math.abs(currentScheduleTotal - effectiveEstimate) > 0.05 || anyTaxPayPaid) {
+        let lockedTotal = 0;
+        const unlockedIndices: number[] = [];
+        schedule.forEach((s, idx) => {
+          const ex = findExistingInstalment(
+            matchedClient.clientId,
+            'CP204 Instalment',
+            yaNorm,
+            s.instalmentNo,
+            s.dueDate
+          );
+          if (isProtectedPaid(ex)) {
+            lockedTotal += safeNum(ex!.amountPaid) > 0 ? safeNum(ex!.amountPaid) : safeNum(ex!.amountDue);
+          } else if (safeNum(s.amountPaid) > 0) {
+            lockedTotal += safeNum(s.amountPaid);
+          } else {
+            unlockedIndices.push(idx);
+          }
+        });
+        if (unlockedIndices.length > 0 && Math.abs(currentScheduleTotal - effectiveEstimate) > 0.05) {
+          const shares = splitAmountEvenly(
+            Math.max(0, effectiveEstimate - lockedTotal),
+            unlockedIndices.length
+          );
+          schedule = schedule.map((s) => ({ ...s }));
+          unlockedIndices.forEach((idx, pos) => {
+            schedule[idx].amountDue = shares[pos];
+          });
+        }
+      }
+
+      const pic = (rec.pic || matchedClient.taxPic || '').trim();
+      for (const inst of schedule) {
+        const dueAmount = Math.round(safeNum(inst.amountDue) * 100) / 100;
+        const existing = findExistingInstalment(
+          matchedClient.clientId,
+          'CP204 Instalment',
+          yaNorm,
+          inst.instalmentNo,
+          inst.dueDate
+        );
+        if (dueAmount <= 0 && !existing) continue;
+
+        const refLabel = `CP204 Instalment #${String(inst.instalmentNo).padStart(2, '0')}/12`;
+        const key = `${normalizeClientIdKey(matchedClient.clientId)}|CP204 Instalment|${yaNorm}|#${inst.instalmentNo}`;
+        if (dedup.has(key)) continue;
+
+        let syncState: InstalmentSyncCandidate['syncState'] = 'new';
+        if (existing) {
+          if (isProtectedPaid(existing)) {
+            syncState = 'protected';
+          } else {
+            const nextDueDate = inst.dueDate || existing.dueDate || '';
+            const nextPic = existing.pic || pic;
+            const nextRef = existing.referenceCaseNo || refLabel;
+            const needsUpdate =
+              Math.abs(safeNum(existing.amountDue) - dueAmount) > 0.005 ||
+              nextDueDate !== (existing.dueDate || '') ||
+              nextPic !== (existing.pic || '') ||
+              nextRef !== (existing.referenceCaseNo || '');
+            syncState = needsUpdate ? 'update' : 'synced';
+          }
+        }
+
+        const hasCp204Paid = safeNum(inst.amountPaid) > 0 && Boolean((inst.paymentDate || '').trim());
+        dedup.set(key, {
+          key,
+          paymentType: 'CP204 Instalment',
+          clientId: matchedClient.clientId,
+          clientName: matchedClient.clientName,
+          ya: yaNorm,
+          instalmentNo: inst.instalmentNo,
+          totalInstalments: 12,
+          referenceCaseNo: refLabel,
+          dueDate: inst.dueDate || '',
+          amountDue: dueAmount,
+          initialAmountPaid: hasCp204Paid ? Math.round(safeNum(inst.amountPaid) * 100) / 100 : 0,
+          initialPaymentDate: hasCp204Paid ? (inst.paymentDate || '').trim() : '',
+          initialPaymentRef: hasCp204Paid ? (inst.paymentReference || '').trim() : '',
+          pic,
+          sourceNote: `Synced from CP204 (${rec.cp204Id || rec.ya})`,
+          syncState,
+          existing,
+        });
+      }
+    }
+
+    // 2. Individual CP500 / CP502 bi-monthly instalments (Engaged clients only)
+    for (const client of clients) {
+      if (client.category !== 'Individual' || client.taxPaymentService !== 'Yes') continue;
+      const clientStatusLower = (client.clientStatus || '').toLowerCase();
+      if (clientStatusLower === 'inactive' || clientStatusLower === 'resigned') continue;
+
+      const normCid = normalizeClientIdKey(client.clientId);
+      const yaMap = new Map<
+        string,
+        { ya: string; yaYear: number; cp500Original: number; cp502Revised: number; pic: string }
+      >();
+
+      // Source A: Client Master YA Monitoring rows
+      for (const item of client.yaMonitoring || []) {
+        const yaYear = extractYaYear(item.ya);
+        if (!yaYear) continue;
+        const yaKey = String(yaYear);
+        const statusLower = (item.cp500Status || '').toLowerCase();
+        if (
+          item.cp204Exempt ||
+          statusLower.includes('no cp500') ||
+          statusLower.includes('n/a') ||
+          statusLower.includes('exempt')
+        ) {
+          continue;
+        }
+        const orig = parseOptionalMoney(item.cp500Original);
+        const rev = parseOptionalMoney(item.cp502Revised);
+        const fallbackEst = orig <= 0 && rev <= 0 ? parseOptionalMoney(item.cp204Estimate) : 0;
+        const resolvedOrig = orig > 0 ? orig : fallbackEst;
+        if (resolvedOrig <= 0 && rev <= 0) continue;
+
+        yaMap.set(yaKey, {
+          ya: yaKey,
+          yaYear,
+          cp500Original: resolvedOrig,
+          cp502Revised: rev,
+          pic: (client.taxPic || '').trim(),
+        });
+      }
+
+      // Source B: Individual CP500 / CP502 jobs in memory
+      for (const job of jobs) {
+        if (!isIndividualCp500Job(job)) continue;
+        if (normalizeClientIdKey(job.clientId) !== normCid) continue;
+        if ((job.status || '').toLowerCase() === 'cancelled') continue;
+        const yaYear = extractYaYear(job.ya);
+        if (!yaYear) continue;
+        const yaKey = String(yaYear);
+
+        const jobAmt =
+          [job.totalTax, job.finalTaxPayable, job.taxPayable, job.amountDue, job.cp204Estimate]
+            .map((v) => parseOptionalMoney(v))
+            .find((v) => v > 0) || 0;
+        if (jobAmt <= 0) continue;
+
+        const prev = yaMap.get(yaKey) || {
+          ya: yaKey,
+          yaYear,
+          cp500Original: 0,
+          cp502Revised: 0,
+          pic: (job.taxPic || client.taxPic || '').trim(),
+        };
+        if (job.jobType === 'CP500' && prev.cp500Original <= 0) {
+          prev.cp500Original = jobAmt;
+        } else if (job.jobType === 'CP502' && prev.cp502Revised <= 0) {
+          prev.cp502Revised = jobAmt;
+        }
+        if (!prev.pic && job.taxPic) prev.pic = job.taxPic.trim();
+        yaMap.set(yaKey, prev);
+      }
+
+      for (const entry of yaMap.values()) {
+        if (entry.cp500Original <= 0 && entry.cp502Revised <= 0) continue;
+        const dueDates = [
+          `${entry.yaYear}-03-01`,
+          `${entry.yaYear}-05-01`,
+          `${entry.yaYear}-07-01`,
+          `${entry.yaYear}-09-01`,
+          `${entry.yaYear}-11-01`,
+          `${entry.yaYear + 1}-01-01`,
+        ];
+
+        const existingPerSlot = dueDates.map((d, idx) =>
+          findExistingInstalment(client.clientId, 'CP500 Instalment', entry.ya, idx + 1, d)
+        );
+        const originalShares =
+          entry.cp500Original > 0 ? splitAmountEvenly(entry.cp500Original, 6) : [0, 0, 0, 0, 0, 0];
+
+        let slotAmounts = [...originalShares];
+        if (entry.cp502Revised > 0) {
+          // CP502 is filed by 30 Jun: Mar (#1) & May (#2) precede revision; Jul/Sep/Nov/Jan absorb revised balance
+          let fixedSum = 0;
+          const variableIndices: number[] = [];
+          for (let i = 0; i < 6; i++) {
+            const ex = existingPerSlot[i];
+            if (isProtectedPaid(ex)) {
+              fixedSum +=
+                safeNum(ex!.amountPaid) > 0 ? safeNum(ex!.amountPaid) : safeNum(ex!.amountDue);
+            } else if (entry.cp500Original > 0 && i < 2) {
+              fixedSum += originalShares[i];
+            } else {
+              variableIndices.push(i);
+            }
+          }
+          if (variableIndices.length > 0) {
+            const revisedShares = splitAmountEvenly(
+              Math.max(0, entry.cp502Revised - fixedSum),
+              variableIndices.length
+            );
+            variableIndices.forEach((slotIdx, pos) => {
+              slotAmounts[slotIdx] = revisedShares[pos];
+            });
+          }
+        }
+
+        for (let i = 0; i < 6; i++) {
+          const instNo = i + 1;
+          const dueDate = dueDates[i];
+          const dueAmount = Math.round(safeNum(slotAmounts[i]) * 100) / 100;
+          const existing = existingPerSlot[i];
+          if (dueAmount <= 0 && !existing) continue;
+
+          const refLabel = `CP500 Instalment #${String(instNo).padStart(2, '0')}/06`;
+          const key = `${normCid}|CP500 Instalment|${entry.ya}|#${instNo}`;
+          if (dedup.has(key)) continue;
+
+          let syncState: InstalmentSyncCandidate['syncState'] = 'new';
+          if (existing) {
+            if (isProtectedPaid(existing)) {
+              syncState = 'protected';
+            } else {
+              const nextDueDate = dueDate || existing.dueDate || '';
+              const nextPic = existing.pic || entry.pic;
+              const nextRef = existing.referenceCaseNo || refLabel;
+              const needsUpdate =
+                Math.abs(safeNum(existing.amountDue) - dueAmount) > 0.005 ||
+                nextDueDate !== (existing.dueDate || '') ||
+                nextPic !== (existing.pic || '') ||
+                nextRef !== (existing.referenceCaseNo || '');
+              syncState = needsUpdate ? 'update' : 'synced';
+            }
+          }
+
+          dedup.set(key, {
+            key,
+            paymentType: 'CP500 Instalment',
+            clientId: client.clientId,
+            clientName: client.clientName,
+            ya: entry.ya,
+            instalmentNo: instNo,
+            totalInstalments: 6,
+            referenceCaseNo: refLabel,
+            dueDate,
+            amountDue: dueAmount,
+            initialAmountPaid: 0,
+            initialPaymentDate: '',
+            initialPaymentRef: '',
+            pic: entry.pic,
+            sourceNote:
+              entry.cp502Revised > 0
+                ? `Synced from CP500 / CP502 Revised (YA ${entry.ya})`
+                : `Synced from CP500 Schedule (YA ${entry.ya})`,
+            syncState,
+            existing,
+          });
+        }
+      }
+    }
+
+    const order: Record<InstalmentSyncCandidate['syncState'], number> = {
+      new: 0,
+      update: 1,
+      protected: 2,
+      synced: 3,
+    };
+    return Array.from(dedup.values()).sort((a, b) => {
+      if (order[a.syncState] !== order[b.syncState]) {
+        return order[a.syncState] - order[b.syncState];
+      }
+      if (a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      return a.clientName.localeCompare(b.clientName);
+    });
+  }, [cp204Records, clients, jobs, taxPayments]);
+
+  const actionableInstalmentCandidates = useMemo(
+    () =>
+      instalmentSyncCandidates.filter(
+        (c) => c.syncState === 'new' || c.syncState === 'update'
+      ),
+    [instalmentSyncCandidates]
+  );
+
+  const instalmentModalYas = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of instalmentSyncCandidates) {
+      if (c.ya) set.add(c.ya);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [instalmentSyncCandidates]);
+
+  const filteredModalInstalmentCandidates = useMemo(() => {
+    return instalmentSyncCandidates.filter((c) => {
+      if (instalmentModalYaFilter && c.ya !== instalmentModalYaFilter) return false;
+      if (instalmentModalFilter === 'CP204 Instalment' && c.paymentType !== 'CP204 Instalment') {
+        return false;
+      }
+      if (instalmentModalFilter === 'CP500 Instalment' && c.paymentType !== 'CP500 Instalment') {
+        return false;
+      }
+      if (instalmentModalFilter === 'this_month' && !c.dueDate.startsWith(currentMonthStr)) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    instalmentSyncCandidates,
+    instalmentModalFilter,
+    instalmentModalYaFilter,
+    currentMonthStr,
+  ]);
+
+  const visibleActionableInstalments = useMemo(
+    () =>
+      filteredModalInstalmentCandidates.filter(
+        (c) => c.syncState === 'new' || c.syncState === 'update'
+      ),
+    [filteredModalInstalmentCandidates]
+  );
+
+  const selectedInstalmentCandidates = useMemo(
+    () =>
+      actionableInstalmentCandidates.filter((c) => Boolean(instalmentSyncSelection[c.key])),
+    [actionableInstalmentCandidates, instalmentSyncSelection]
+  );
+
+  const handleOpenInstalmentSyncModal = () => {
+    if (isReadOnly) return;
+    const initial: Record<string, boolean> = {};
+    for (const c of actionableInstalmentCandidates) {
+      initial[c.key] = true;
+    }
+    setInstalmentModalFilter('all');
+    setInstalmentModalYaFilter('');
+    setInstalmentSyncSelection(initial);
+    setInstalmentSyncModalOpen(true);
+  };
+
+  const handleConfirmSyncInstalments = async () => {
+    if (isReadOnly || syncingInstalments || selectedInstalmentCandidates.length === 0) return;
+
+    setSyncingInstalments(true);
+    try {
+      let maxSeq = 0;
+      for (const p of taxPayments) {
+        const m = /(\d+)$/.exec((p.paymentId || p.id || '').trim());
+        if (m) {
+          const n = Number(m[1]);
+          if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+        }
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+
+      for (const candidate of selectedInstalmentCandidates) {
+        if (candidate.existing) {
+          const existing = candidate.existing;
+          // Hard guard: never overwrite paid or verified instalments
+          if (
+            safeNum(existing.amountPaid) > 0 ||
+            existing.verificationStatus === 'Verified' ||
+            existing.followUpStatus === 'Verified Paid'
+          ) {
+            continue;
+          }
+          await saveTaxPayment(
+            {
+              paymentId: existing.paymentId,
+              clientId: existing.clientId,
+              clientName: existing.clientName,
+              paymentType: existing.paymentType,
+              ya: existing.ya || candidate.ya,
+              referenceCaseNo: existing.referenceCaseNo || candidate.referenceCaseNo,
+              dueDate: candidate.dueDate || existing.dueDate || '',
+              amountDue: candidate.amountDue,
+              amountPaid: safeNum(existing.amountPaid),
+              paymentDate: existing.paymentDate || '',
+              paymentReference: existing.paymentReference || '',
+              verificationStatus: existing.verificationStatus,
+              followUpStatus: existing.followUpStatus,
+              pic: existing.pic || candidate.pic,
+              remarks: existing.remarks || '',
+            },
+            existing.id
+          );
+          updatedCount += 1;
+        } else {
+          maxSeq += 1;
+          const nextPaymentId = `TAXPAY-${String(maxSeq).padStart(4, '0')}`;
+          const initPaid = candidate.initialAmountPaid;
+          const initialFollowUp: TaxPaymentFollowUpStatus =
+            initPaid >= candidate.amountDue && candidate.amountDue > 0
+              ? 'Paid - Pending Verification'
+              : initPaid > 0
+              ? 'Partially Paid'
+              : candidate.dueDate && candidate.dueDate < todayStr
+              ? 'Overdue'
+              : 'Pending';
+
+          await saveTaxPayment({
+            paymentId: nextPaymentId,
+            clientId: candidate.clientId,
+            clientName: candidate.clientName,
+            paymentType: candidate.paymentType,
+            ya: candidate.ya,
+            referenceCaseNo: candidate.referenceCaseNo,
+            dueDate: candidate.dueDate,
+            amountDue: candidate.amountDue,
+            amountPaid: initPaid,
+            paymentDate: candidate.initialPaymentDate,
+            paymentReference: candidate.initialPaymentRef,
+            verificationStatus: 'Not Verified',
+            followUpStatus: initialFollowUp,
+            pic: candidate.pic,
+            remarks: candidate.sourceNote,
+          });
+          createdCount += 1;
+        }
+      }
+
+      setInstalmentSyncModalOpen(false);
+      showToast(
+        `Instalment Sync complete: ${createdCount} created, ${updatedCount} updated.`,
+        'success',
+        4000
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to sync instalments.',
+        'error',
+        4000
+      );
+    } finally {
+      setSyncingInstalments(false);
+    }
+  };
+
+  // Inline follow-up quick status update
+  const handleInlineFollowUpChange = async (
+    record: TaxPaymentRecord,
+    nextStatus: TaxPaymentFollowUpStatus
+  ) => {
+    if (isReadOnly || updatingFollowUpId === record.id || nextStatus === record.followUpStatus) {
+      return;
+    }
+    if (nextStatus === 'Verified Paid' && safeNum(record.amountPaid) <= 0) {
+      showToast(
+        'Open Edit to enter Amount Paid, Payment Date, and Payment Reference before marking Verified Paid.',
+        'warning',
+        3800
+      );
+      return;
+    }
+    setUpdatingFollowUpId(record.id);
+    try {
+      await saveTaxPayment(
+        {
+          paymentId: record.paymentId,
+          jobId: record.jobId,
+          clientId: record.clientId,
+          clientName: record.clientName,
+          paymentType: record.paymentType,
+          ya: record.ya,
+          referenceCaseNo: record.referenceCaseNo,
+          dueDate: record.dueDate,
+          amountDue: safeNum(record.amountDue),
+          amountPaid: safeNum(record.amountPaid),
+          paymentDate: record.paymentDate || '',
+          paymentReference: record.paymentReference || '',
+          verificationStatus: record.verificationStatus,
+          followUpStatus: nextStatus,
+          pic: record.pic || '',
+          remarks: record.remarks || '',
+        },
+        record.id
+      );
+      showToast(`Follow-Up updated to "${nextStatus}".`, 'success', 2200);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to update Follow-Up status.',
+        'error',
+        3500
+      );
+    } finally {
+      setUpdatingFollowUpId(null);
+    }
+  };
+
+  // Copy WhatsApp / Email Payment Reminder & auto-advance Pending -> Reminder Sent
+  const handleCopyPaymentReminder = async (record: TaxPaymentRecord) => {
+    const matchedClient = findClientRecordForRow(clients, {
+      clientId: record.clientId,
+      clientName: record.clientName,
+    });
+    const tinRef =
+      (matchedClient?.tin || '').trim() ||
+      (matchedClient?.companyNo || '').trim() ||
+      record.clientId;
+    const outstanding = safeNum(record.outstandingAmount);
+    const totalDue = safeNum(record.amountDue);
+    const amountLine =
+      safeNum(record.amountPaid) > 0 && outstanding < totalDue
+        ? `• Outstanding Balance: ${formatCurrencyRM(outstanding)} (Total Due: ${formatCurrencyRM(totalDue)})`
+        : `• Amount Due: ${formatCurrencyRM(outstanding > 0 ? outstanding : totalDue)}`;
+
+    const messageLines = [
+      `Dear ${record.clientName},`,
+      '',
+      `Friendly reminder regarding your LHDN tax payment:`,
+      `• Payment Type: ${record.paymentType}`,
+      `• Year of Assessment: YA ${record.ya || '—'}`,
+      `• Instalment / Ref: ${record.referenceCaseNo || record.paymentId}`,
+      `• TIN / Tax Ref: ${tinRef}`,
+      amountLine,
+      `• Due Date: ${formatDateDDMMYYYY(record.dueDate)}`,
+      '',
+      `Kindly arrange payment via ByrHASiL / FPX on or before the due date and share the payment receipt with us for verification. Thank you.`,
+    ];
+
+    const copied = await copyTextToClipboard(messageLines.join('\n'));
+    if (!copied) {
+      showToast('Unable to copy reminder to clipboard.', 'error', 3000);
+      return;
+    }
+
+    setCopiedPaymentId(record.id);
+    window.setTimeout(() => {
+      setCopiedPaymentId((curr) => (curr === record.id ? null : curr));
+    }, 2200);
+
+    if (!isReadOnly && record.followUpStatus === 'Pending') {
+      setUpdatingFollowUpId(record.id);
+      try {
+        await saveTaxPayment(
+          {
+            paymentId: record.paymentId,
+            jobId: record.jobId,
+            clientId: record.clientId,
+            clientName: record.clientName,
+            paymentType: record.paymentType,
+            ya: record.ya,
+            referenceCaseNo: record.referenceCaseNo,
+            dueDate: record.dueDate,
+            amountDue: safeNum(record.amountDue),
+            amountPaid: safeNum(record.amountPaid),
+            paymentDate: record.paymentDate || '',
+            paymentReference: record.paymentReference || '',
+            verificationStatus: record.verificationStatus,
+            followUpStatus: 'Reminder Sent',
+            pic: record.pic || '',
+            remarks: record.remarks || '',
+          },
+          record.id
+        );
+        showToast(
+          'Reminder copied & Follow-Up updated to "Reminder Sent".',
+          'success',
+          3200
+        );
+      } catch {
+        showToast('Reminder copied (could not auto-update Follow-Up status).', 'warning', 3200);
+      } finally {
+        setUpdatingFollowUpId(null);
+      }
+    } else {
+      showToast('Payment reminder copied to clipboard.', 'success', 2500);
+    }
+  };
+
   const handleConfirmBulkDeleteSelected = async () => {
     if (!isManagerOrAdmin || bulkDeleting) return;
     const ids = selectedDisplayedRecords.map((p) => p.id);
@@ -1041,6 +1929,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
       verificationFilter ||
       followUpFilter ||
       yaFilter ||
+      monthFilter ||
       excel.hasActiveColumnFilters
   );
 
@@ -1050,6 +1939,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
     setVerificationFilter('');
     setFollowUpFilter('');
     setYaFilter('');
+    setMonthFilter('');
     excel.resetColumnFilters();
   };
 
@@ -1138,6 +2028,8 @@ export const TaxPaymentMonitorView: React.FC = () => {
         return '#047857';
       case 'Paid - Pending Verification':
         return '#0369a1';
+      case 'Reminder Sent':
+        return '#2563eb';
       case 'Partially Paid':
         return '#d97706';
       case 'Overdue':
@@ -1222,6 +2114,104 @@ export const TaxPaymentMonitorView: React.FC = () => {
         </div>
       </div>
 
+      {/* Compact Monthly KPI Strip (when filtering by Due Month or viewing CP204 / CP500 instalments) */}
+      {showMonthlySummaryStrip && (
+        <div className="bg-teal-50/40 border border-teal-200/80 rounded-lg px-3.5 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-teal-900">
+              <Calendar className="w-3.5 h-3.5 text-teal-700" />
+              <span>
+                Monthly Instalment Summary —{' '}
+                {activeSummaryMonth === currentMonthStr
+                  ? `This Month (${formatMonthLabel(activeSummaryMonth)})`
+                  : formatMonthLabel(activeSummaryMonth)}
+              </span>
+              {typeFilter && (
+                <span className="px-1.5 py-0.5 rounded bg-white border border-teal-200 text-[10px] font-medium text-teal-800">
+                  {typeFilter}
+                </span>
+              )}
+            </div>
+            {!monthFilter && (
+              <button
+                type="button"
+                onClick={() => setMonthFilter(currentMonthStr)}
+                className="text-[11px] font-medium text-teal-700 hover:text-teal-900 hover:underline no-print"
+              >
+                Filter table to {formatMonthLabel(currentMonthStr)} →
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                {activeSummaryMonth === currentMonthStr
+                  ? 'Due This Month'
+                  : `Due in ${formatMonthLabel(activeSummaryMonth)}`}
+              </div>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <span className="font-mono tabular-nums text-sm font-bold text-slate-900">
+                  {formatCurrencyRM(monthlyStats.dueAmount)}
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {monthlyStats.dueCount} item{monthlyStats.dueCount === 1 ? '' : 's'}
+                </span>
+              </div>
+            </div>
+            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                Collected / Verified
+              </div>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <span className="font-mono tabular-nums text-sm font-bold text-emerald-700">
+                  {formatCurrencyRM(monthlyStats.collectedAmount)}
+                </span>
+                <span className="text-[10px] font-mono text-emerald-600">
+                  Verified {formatCurrencyRM(monthlyStats.verifiedAmount)}
+                </span>
+              </div>
+            </div>
+            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                Pending Follow-Up
+              </div>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <span
+                  className={`font-mono tabular-nums text-sm font-bold ${
+                    monthlyStats.pendingAmount > 0 ? 'text-amber-700' : 'text-slate-700'
+                  }`}
+                >
+                  {formatCurrencyRM(monthlyStats.pendingAmount)}
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {monthlyStats.pendingCount} item{monthlyStats.pendingCount === 1 ? '' : 's'}
+                  {monthlyStats.reminderSentCount > 0
+                    ? ` (${monthlyStats.reminderSentCount} sent)`
+                    : ''}
+                </span>
+              </div>
+            </div>
+            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                Overdue
+              </div>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <span
+                  className={`font-mono tabular-nums text-sm font-bold ${
+                    monthlyStats.overdueAmount > 0 ? 'text-rose-700' : 'text-slate-700'
+                  }`}
+                >
+                  {formatCurrencyRM(monthlyStats.overdueAmount)}
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {monthlyStats.overdueCount} item{monthlyStats.overdueCount === 1 ? '' : 's'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Toolbar */}
       <RegisterToolbar
         searchValue={search}
@@ -1267,6 +2257,23 @@ export const TaxPaymentMonitorView: React.FC = () => {
                   Clean Auto-Synced ({autoSyncedFormCRecords.length})
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleOpenInstalmentSyncModal}
+                disabled={syncingInstalments}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                title="Preview and sync CP204 (12 monthly) & CP500 (6 bi-monthly) instalments for clients with Tax Payment Service = Yes"
+              >
+                <CalendarClock
+                  className={`w-3.5 h-3.5 ${syncingInstalments ? 'animate-spin' : ''}`}
+                />
+                Sync Instalments
+                {actionableInstalmentCandidates.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-mono font-semibold">
+                    {actionableInstalmentCandidates.length}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={handleOpenSyncModal}
@@ -1344,6 +2351,31 @@ export const TaxPaymentMonitorView: React.FC = () => {
                 </option>
               ))}
             </select>
+
+            <div className="inline-flex items-center gap-1">
+              <input
+                type="month"
+                value={monthFilter}
+                onChange={(e) => setMonthFilter(e.target.value)}
+                aria-label="Filter by Due Month"
+                title="Filter payments by Due Month"
+                className="px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setMonthFilter((prev) => (prev === currentMonthStr ? '' : currentMonthStr))
+                }
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors ${
+                  monthFilter === currentMonthStr
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+                title={`Toggle filter for ${formatMonthLabel(currentMonthStr)}`}
+              >
+                This Month
+              </button>
+            </div>
           </>
         }
       />
@@ -1393,7 +2425,7 @@ export const TaxPaymentMonitorView: React.FC = () => {
                   </th>
                 );
               })}
-              <th className="sticky top-0 right-0 z-30 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[115px] no-print">
+              <th className="sticky top-0 right-0 z-30 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[140px] no-print">
                 Action
               </th>
             </tr>
@@ -1580,11 +2612,35 @@ export const TaxPaymentMonitorView: React.FC = () => {
                           case 'followUpStatus':
                             return wrapTd(
                               'px-3 py-2 whitespace-nowrap',
-                              <StatusPill
-                                group="PAYMENT_STATUS"
-                                value={p.followUpStatus}
-                                customColor={getFollowUpColor(p.followUpStatus)}
-                              />
+                              !isReadOnly ? (
+                                <select
+                                  value={p.followUpStatus}
+                                  disabled={updatingFollowUpId === p.id}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    void handleInlineFollowUpChange(
+                                      p,
+                                      e.target.value as TaxPaymentFollowUpStatus
+                                    )
+                                  }
+                                  aria-label={`Follow-Up Status for ${p.clientName}`}
+                                  className={`px-2 py-1 text-[11px] font-semibold rounded-md border cursor-pointer focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-50 ${getFollowUpSelectClasses(
+                                    p.followUpStatus
+                                  )}`}
+                                >
+                                  {TAX_PAYMENT_FOLLOWUP_STATUSES.map((st) => (
+                                    <option key={st} value={st} className="bg-white text-slate-800">
+                                      {st}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <StatusPill
+                                  group="PAYMENT_STATUS"
+                                  value={p.followUpStatus}
+                                  customColor={getFollowUpColor(p.followUpStatus)}
+                                />
+                              )
                             );
                           case 'remarks':
                             return wrapTd(
@@ -1624,6 +2680,30 @@ export const TaxPaymentMonitorView: React.FC = () => {
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            {safeNum(p.outstandingAmount) > 0 &&
+                              p.followUpStatus !== 'Verified Paid' && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCopyPaymentReminder(p);
+                                  }}
+                                  disabled={updatingFollowUpId === p.id}
+                                  className={`p-1 rounded border transition-colors ${
+                                    copiedPaymentId === p.id
+                                      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                      : 'text-teal-700 bg-teal-50/70 border-teal-200 hover:bg-teal-100'
+                                  }`}
+                                  title="Copy WhatsApp / Email Payment Reminder (auto-marks Pending → Reminder Sent)"
+                                  aria-label={`Copy payment reminder for ${p.clientName}`}
+                                >
+                                  {copiedPaymentId === p.id ? (
+                                    <Check className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
                             <button
                               type="button"
                               onClick={() => {
@@ -2007,6 +3087,284 @@ export const TaxPaymentMonitorView: React.FC = () => {
                 className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sync CP204 / CP500 Instalments — Engaged Clients Preview Checklist Modal */}
+      {instalmentSyncModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+              <div>
+                <h3 className="font-display font-bold text-sm text-slate-900">
+                  Sync CP204 / CP500 Instalments — Engaged Clients
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Scans active Corporate <span className="font-semibold text-slate-700">CP204 / CP204A</span> (12 monthly) and Individual{' '}
+                  <span className="font-semibold text-slate-700">CP500 / CP502</span> (6 bi-monthly) schedules ONLY for clients with{' '}
+                  <span className="font-semibold text-slate-700">Tax Payment Service = Yes</span>. Already-paid or verified instalments are strictly protected.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={syncingInstalments}
+                onClick={() => setInstalmentSyncModalOpen(false)}
+                className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3">
+              {instalmentSyncCandidates.length === 0 ? (
+                <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-lg bg-slate-50/50 px-6">
+                  <p className="text-xs font-semibold text-slate-800">
+                    No eligible CP204 or CP500 instalments found for engaged clients
+                  </p>
+                  <p className="text-[11px] text-slate-500 max-w-lg mx-auto">
+                    Ensure clients have <span className="font-semibold text-slate-700">Tax Payment Service = Yes</span> in Client Master, with an active CP204 record (Estimate &gt; RM 0 and Basis Period / FYE) or Individual CP500 / CP502 estimate recorded.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'CP204 Instalment', label: 'CP204 Only' },
+                          { id: 'CP500 Instalment', label: 'CP500 Only' },
+                          { id: 'this_month', label: `Due ${formatMonthLabel(currentMonthStr)}` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setInstalmentModalFilter(tab.id)}
+                          className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                            instalmentModalFilter === tab.id
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                      {instalmentModalYas.length > 1 && (
+                        <select
+                          value={instalmentModalYaFilter}
+                          onChange={(e) => setInstalmentModalYaFilter(e.target.value)}
+                          className="px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
+                        >
+                          <option value="">All YA</option>
+                          {instalmentModalYas.map((y) => (
+                            <option key={y} value={y}>
+                              YA {y}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <span>
+                        <span className="font-semibold text-indigo-800">
+                          {actionableInstalmentCandidates.length}
+                        </span>{' '}
+                        ready ·{' '}
+                        <span className="text-slate-500">
+                          {instalmentSyncCandidates.length - actionableInstalmentCandidates.length}{' '}
+                          synced / protected
+                        </span>
+                      </span>
+                      {visibleActionableInstalments.length > 0 && (
+                        <>
+                          <span className="text-slate-300">|</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInstalmentSyncSelection((prev) => {
+                                const next = { ...prev };
+                                for (const c of visibleActionableInstalments) next[c.key] = true;
+                                return next;
+                              });
+                            }}
+                            className="font-medium text-teal-700 hover:underline"
+                          >
+                            Select Shown ({visibleActionableInstalments.length})
+                          </button>
+                          <span className="text-slate-300">·</span>
+                          <button
+                            type="button"
+                            onClick={() => setInstalmentSyncSelection({})}
+                            className="font-medium text-slate-600 hover:underline"
+                          >
+                            Clear All
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="w-9 px-2.5 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              disabled={visibleActionableInstalments.length === 0}
+                              checked={
+                                visibleActionableInstalments.length > 0 &&
+                                visibleActionableInstalments.every((c) =>
+                                  Boolean(instalmentSyncSelection[c.key])
+                                )
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setInstalmentSyncSelection((prev) => {
+                                    const next = { ...prev };
+                                    for (const c of visibleActionableInstalments)
+                                      next[c.key] = true;
+                                    return next;
+                                  });
+                                } else {
+                                  setInstalmentSyncSelection((prev) => {
+                                    const next = { ...prev };
+                                    for (const c of visibleActionableInstalments)
+                                      delete next[c.key];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-600/30"
+                            />
+                          </th>
+                          <th className="px-3 py-2 text-left font-semibold">Client</th>
+                          <th className="px-3 py-2 text-left font-semibold">Type</th>
+                          <th className="px-3 py-2 text-left font-semibold">YA</th>
+                          <th className="px-3 py-2 text-left font-semibold">Instalment Ref</th>
+                          <th className="px-3 py-2 text-left font-semibold">Due Date</th>
+                          <th className="px-3 py-2 text-right font-semibold">Amount Due (RM)</th>
+                          <th className="px-3 py-2 text-left font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredModalInstalmentCandidates.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                              No instalment candidates match this filter.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredModalInstalmentCandidates.map((c) => {
+                            const disabled =
+                              c.syncState === 'synced' || c.syncState === 'protected';
+                            const checked = !disabled && Boolean(instalmentSyncSelection[c.key]);
+                            return (
+                              <tr
+                                key={c.key}
+                                className={
+                                  disabled ? 'bg-slate-50/60 text-slate-400' : 'hover:bg-slate-50'
+                                }
+                              >
+                                <td className="px-2.5 py-2 text-center">
+                                  <input
+                                    type="checkbox"
+                                    disabled={disabled || syncingInstalments}
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setInstalmentSyncSelection((prev) => ({
+                                        ...prev,
+                                        [c.key]: e.target.checked,
+                                      }))
+                                    }
+                                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-600/30 disabled:opacity-40"
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  <div className="font-medium text-slate-900">{c.clientName}</div>
+                                  <div className="text-[11px] font-mono text-slate-400">
+                                    {c.clientId}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                      c.paymentType === 'CP204 Instalment'
+                                        ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                        : 'bg-violet-50 text-violet-800 border-violet-200'
+                                    }`}
+                                  >
+                                    {c.paymentType === 'CP204 Instalment' ? 'CP204' : 'CP500'}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 font-mono whitespace-nowrap">
+                                  {c.ya || '—'}
+                                </td>
+                                <td className="px-3 py-2 whitespace-nowrap text-slate-700">
+                                  {c.referenceCaseNo}
+                                </td>
+                                <td className="px-3 py-2 font-mono whitespace-nowrap">
+                                  {formatDateDDMMYYYY(c.dueDate)}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
+                                  {formatCurrencyRM(c.amountDue)}
+                                </td>
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  {c.syncState === 'new' ? (
+                                    <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200">
+                                      New
+                                    </span>
+                                  ) : c.syncState === 'update' ? (
+                                    <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                      Update
+                                    </span>
+                                  ) : c.syncState === 'protected' ? (
+                                    <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      Paid · Protected
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                                      Already Synced
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={syncingInstalments}
+                onClick={() => setInstalmentSyncModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={syncingInstalments || selectedInstalmentCandidates.length === 0}
+                onClick={() => void handleConfirmSyncInstalments()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md disabled:opacity-50"
+              >
+                <CalendarClock
+                  className={`w-3.5 h-3.5 ${syncingInstalments ? 'animate-spin' : ''}`}
+                />
+                {syncingInstalments
+                  ? 'Syncing...'
+                  : `Sync Selected (${selectedInstalmentCandidates.length})`}
               </button>
             </div>
           </div>

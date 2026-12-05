@@ -656,6 +656,7 @@ export type TaxPaymentVerificationStatus = (typeof TAX_PAYMENT_VERIFICATION_STAT
 
 export const TAX_PAYMENT_FOLLOWUP_STATUSES = [
   'Pending',
+  'Reminder Sent',
   'Partially Paid',
   'Paid - Pending Verification',
   'Verified Paid',
