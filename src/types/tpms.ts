@@ -47,6 +47,8 @@ export const JOB_TYPES = [
   'CP204',
   'CP204A',
   'CP204B',
+  'CP500',
+  'CP502',
   'MITRS',
   'ROS',
   'Tax Audit',
@@ -316,6 +318,11 @@ export interface YaMonitoringItem {
   underEstimatePenalty?: string;
   formEStatus?: string;
   formESubmissionDate?: string;
+  // Individual CP500 / CP502 instalment revision fields
+  cp500Original?: string;
+  cp502Revised?: string;
+  cp502SubmissionDate?: string;
+  cp500Status?: string;
 }
 
 export interface PicHistoryEntry {

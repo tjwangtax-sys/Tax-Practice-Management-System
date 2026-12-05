@@ -12,7 +12,7 @@ import {
   addCalendarDays,
   addMonthsToFyeEnd,
   analyzeJobDeadlines,
-  applyMalaysianJobRules,
+  applyMalaysianJobRules as applyMalaysianJobRulesBase,
   ApplyJobRulesOptions,
   computeDefaultStatutoryDeadline,
   createDefaultComplianceChecklist,
@@ -25,7 +25,7 @@ import {
   formatDisplayDate,
   getLatestSsmEot,
   getShortDeadlineRule,
-  inferModuleFromJobType,
+  inferModuleFromJobType as inferModuleFromJobTypeBase,
   isFormCJob,
   isFormCSubmittedStatus,
   isIsoDateString,
@@ -40,7 +40,6 @@ export {
   addCalendarDays,
   addMonthsToFyeEnd,
   analyzeJobDeadlines,
-  applyMalaysianJobRules,
   computeDefaultStatutoryDeadline,
   createDefaultComplianceChecklist,
   extractFyeMonth,
@@ -49,7 +48,6 @@ export {
   formatDisplayDate,
   getLatestSsmEot,
   getShortDeadlineRule,
-  inferModuleFromJobType,
   isFormCJob,
   isFormCSubmittedStatus,
   isIsoDateString,
@@ -58,6 +56,82 @@ export {
   latestIsoDate,
   normalizeComplianceChecklist,
 };
+
+/**
+ * Checks if a jobType string represents an Individual CP500 / CP502 instalment job.
+ */
+export function isIndividualCp500JobType(jobType?: string | null): boolean {
+  return jobType === 'CP500' || jobType === 'CP502';
+}
+
+export function isIndividualCp500Job(job: Pick<TaxJob, 'jobType' | 'formType'>): boolean {
+  return isIndividualCp500JobType(job.jobType) || isIndividualCp500JobType(job.formType);
+}
+
+/**
+ * Wraps deadlineUtils.inferModuleFromJobType so CP500 / CP502 map cleanly to the Individual module
+ * without modifying Corporate Form C rules in deadlineUtils.ts.
+ */
+export function inferModuleFromJobType(
+  jobType: JobType,
+  fallback: JobModule = 'Corporate'
+): JobModule {
+  if (jobType === 'CP500' || jobType === 'CP502') return 'Individual';
+  return inferModuleFromJobTypeBase(jobType, fallback);
+}
+
+/**
+ * Computes the statutory LHDN CP502 revision deadline: 30 June of the YA itself (YYYY-06-30).
+ */
+export function computeCp502StatutoryDeadline(ya?: string): string {
+  const yaYear = extractYaYear(ya);
+  if (!yaYear) return '';
+  return `${yaYear}-06-30`;
+}
+
+/**
+ * Wraps deadlineUtils.applyMalaysianJobRules so CP500 / CP502 jobs enforce Individual module
+ * and CP502's 30/06/{YA} statutory deadline without modifying Corporate Form C rules in deadlineUtils.ts.
+ */
+export function applyMalaysianJobRules(
+  input: JobRuleInput,
+  options: ApplyJobRulesOptions = {}
+): JobRuleInput {
+  if (input.jobType === 'CP502' || input.jobType === 'CP500') {
+    const normalizedInput: JobRuleInput = {
+      ...input,
+      module: 'Individual',
+    };
+    const desiredStatutory =
+      input.jobType === 'CP502' ? computeCp502StatutoryDeadline(normalizedInput.ya) : '';
+    const hasManualStatutory = isIsoDateString(normalizedInput.originalStatutoryDeadline);
+    const nextOrig =
+      options.forceRecomputeBaseDeadlines || !hasManualStatutory
+        ? desiredStatutory
+        : normalizedInput.originalStatutoryDeadline;
+
+    const baseResult = applyMalaysianJobRulesBase(
+      {
+        ...normalizedInput,
+        originalStatutoryDeadline: nextOrig,
+        formCDueDate: options.forceRecomputeBaseDeadlines ? '' : normalizedInput.formCDueDate,
+      },
+      { ...options, forceRecomputeBaseDeadlines: false }
+    );
+
+    const cleaned: JobRuleInput = {
+      ...baseResult,
+      module: 'Individual',
+      originalStatutoryDeadline: nextOrig,
+    };
+    const analysis = analyzeJobDeadlines(cleaned);
+    cleaned.finalApplicableDeadline = analysis.finalApplicableDeadline;
+    cleaned.dueDate = analysis.finalApplicableDeadline;
+    return cleaned;
+  }
+
+  return applyMalaysianJobRulesBase(input, options);
+}
 
 export type {
   ApplyJobRulesOptions,
@@ -173,6 +247,12 @@ export function computeOriginalStatutoryDeadline(
 ): string {
   const yaYear = extractYaYear(ya) ?? extractYaYear(fye);
   if (!yaYear) return '';
+  if (jobType === 'CP502') {
+    return `${yaYear}-06-30`;
+  }
+  if (jobType === 'CP500') {
+    return '';
+  }
   if (jobType === 'Form C' || (module === 'Corporate' && (!jobType || jobType === 'MITRS'))) {
     const fyeMonth = extractFyeMonth(fye);
     if (!fyeMonth) return '';
@@ -540,7 +620,17 @@ const DEFAULT_DOCS_ADHOC_ROS = [
   'Prior Year ROS Certificate / e-ROS Acknowledgement',
 ];
 
+const DEFAULT_DOCS_CP500_CP502 = [
+  'LHDN CP500 Instalment Notice',
+  'Current Year Management Accounts / Income Projection',
+  'CP502 Revision Form & Tax Estimate Computation',
+  'Client Approval & MyTax Submission Acknowledgement',
+];
+
 export function getDefaultDocumentLabels(module: JobModule, jobType?: JobType): string[] {
+  if (jobType === 'CP500' || jobType === 'CP502') {
+    return DEFAULT_DOCS_CP500_CP502;
+  }
   if (jobType === 'Form TP' || jobType === 'Form TF') {
     return DEFAULT_DOCS_TP_TF;
   }

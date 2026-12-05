@@ -49,6 +49,7 @@ import {
   getStagePillClasses,
   inferModuleFromJobType,
   isFormCJob,
+  isIndividualCp500JobType,
   isIsoDateString,
   normalizeClientIdKey,
   normalizeComplianceChecklist,
@@ -75,6 +76,7 @@ interface JobModalProps {
   open: boolean;
   job: TaxJob | null;
   defaultModule: JobModule;
+  defaultJobType?: JobType;
   lockModule?: boolean;
   initialTab?: JobModalTab;
   onClose: () => void;
@@ -120,6 +122,8 @@ const INDIVIDUAL_FORM_TYPES: JobType[] = [
   'Form TP',
   'Form TF',
   'Form P',
+  'CP500',
+  'CP502',
 ];
 const ADHOC_TASK_TYPES: JobType[] = [
   'ROS',
@@ -137,6 +141,10 @@ function formatJobTypeOptionLabel(jt: JobType): string {
       return 'Form TP (Trust Body)';
     case 'Form TF':
       return 'Form TF (Association / Pertubuhan)';
+    case 'CP500':
+      return 'CP500 (Bi-Monthly Instalment)';
+    case 'CP502':
+      return 'CP502 (Instalment Revision)';
     case 'ROS':
       return 'ROS (Registrar of Societies Annual Return)';
     default:
@@ -165,6 +173,12 @@ function computeNonCorporateDeadlines(
 ): { statutory: string; grace: string } {
   const yaYear = extractYaYear(ya);
   if (!yaYear) return { statutory: '', grace: '' };
+  if (jobType === 'CP502') {
+    return { statutory: `${yaYear}-06-30`, grace: '' };
+  }
+  if (jobType === 'CP500') {
+    return { statutory: '', grace: '' };
+  }
   if (module === 'Form E' || jobType === 'Form E') {
     return { statutory: `${yaYear + 1}-03-31`, grace: `${yaYear + 1}-04-30` };
   }
@@ -182,15 +196,6 @@ function computeNonCorporateDeadlines(
   return { statutory: '', grace: '' };
 }
 
-function computeNonCorporateGraceDate(
-  module: JobModule,
-  jobType: JobType | undefined,
-  ya?: string,
-  withBusinessIncome = false
-): string {
-  return computeNonCorporateDeadlines(module, jobType, ya, withBusinessIncome).grace;
-}
-
 function defaultJobTypeForModule(module: JobModule): JobType {
   switch (module) {
     case 'Corporate':
@@ -206,11 +211,20 @@ function defaultJobTypeForModule(module: JobModule): JobType {
   }
 }
 
-function createEmptyJob(module: JobModule): JobSavePayload {
-  const safeModule: JobModule = module === 'CP204' ? 'Corporate' : module;
+function createEmptyJob(module: JobModule, overrideJobType?: JobType): JobSavePayload {
+  const safeModule: JobModule =
+    overrideJobType === 'CP500' || overrideJobType === 'CP502'
+      ? 'Individual'
+      : module === 'CP204'
+      ? 'Corporate'
+      : module;
   const yr = String(new Date().getFullYear());
   const todayIso = new Date().toISOString().slice(0, 10);
-  const jobType = defaultJobTypeForModule(safeModule);
+  const jobType = overrideJobType ?? defaultJobTypeForModule(safeModule);
+  const initialDeadlines =
+    safeModule === 'Individual' || safeModule === 'Form E'
+      ? computeNonCorporateDeadlines(safeModule, jobType, yr)
+      : { statutory: '', grace: '' };
   return applyMalaysianJobRules({
     jobCode: `${jobType.replace(/[^A-Z0-9]/gi, '').slice(0, 4).toUpperCase()}-${yr}-${String(
       Math.floor(100 + Math.random() * 900)
@@ -237,14 +251,11 @@ function createEmptyJob(module: JobModule): JobSavePayload {
     dueDate: '',
     completedDate: '',
     internalDeadline: '',
-    originalStatutoryDeadline: '',
+    originalStatutoryDeadline: initialDeadlines.statutory,
     ssmEot1: '',
     ssmEot2: '',
     ssmEot3: '',
-    lhdnEot1:
-      safeModule === 'Individual' || safeModule === 'Form E'
-        ? computeNonCorporateGraceDate(safeModule, jobType, yr)
-        : '',
+    lhdnEot1: initialDeadlines.grace,
     lhdnEot2: '',
     lhdnEot3: '',
     finalApplicableDeadline: '',
@@ -307,6 +318,7 @@ export const JobModal: React.FC<JobModalProps> = ({
   open,
   job,
   defaultModule,
+  defaultJobType,
   lockModule = false,
   initialTab = 'basic',
   onClose,
@@ -315,7 +327,9 @@ export const JobModal: React.FC<JobModalProps> = ({
   const { clients, jobs, staff, cp204Records, saveJob, getSettingsByGroup, getHistoryForJob } = useData();
 
   const [tab, setTab] = useState<JobModalTab>(initialTab);
-  const [form, setForm] = useState<JobSavePayload>(() => createEmptyJob(defaultModule));
+  const [form, setForm] = useState<JobSavePayload>(() =>
+    createEmptyJob(defaultModule, defaultJobType)
+  );
   const [auditRemarks, setAuditRemarks] = useState('');
   const [customDocTitle, setCustomDocTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -437,9 +451,9 @@ export const JobModal: React.FC<JobModalProps> = ({
         })
       );
     } else {
-      setForm(createEmptyJob(defaultModule));
+      setForm(createEmptyJob(defaultModule, defaultJobType));
     }
-  }, [open, job, defaultModule, initialTab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, job, defaultModule, defaultJobType, initialTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Backfill Company FYE if clients finish loading after modal opens and FYE is still blank
   useEffect(() => {
@@ -584,7 +598,9 @@ export const JobModal: React.FC<JobModalProps> = ({
     liveForm.module === 'Individual' ||
     liveForm.jobType === 'Form TP' ||
     liveForm.jobType === 'Form TF' ||
-    liveForm.jobType === 'Form P'
+    liveForm.jobType === 'Form P' ||
+    liveForm.jobType === 'CP500' ||
+    liveForm.jobType === 'CP502'
       ? 'individual'
       : isFormE
       ? 'forme'
@@ -744,12 +760,15 @@ export const JobModal: React.FC<JobModalProps> = ({
         )}-${String(agmDt.getDate()).padStart(2, '0')}`;
       }
     }
+    const isExplicitCp500Job = isIndividualCp500JobType(form.jobType);
     const shouldAutoSelectPartnership =
       !job &&
+      !isExplicitCp500Job &&
       isPartnershipCategory(found.category) &&
       !(lockModule && (form.module === 'Form E' || form.module === 'Ad Hoc'));
     const shouldAutoSelectIndividual =
       !job &&
+      !isExplicitCp500Job &&
       found.category === 'Individual' &&
       (form.module === 'Individual' ||
         (!lockModule && form.module !== 'Form E' && form.module !== 'Ad Hoc'));
@@ -1307,13 +1326,16 @@ export const JobModal: React.FC<JobModalProps> = ({
                         const nextClientId = e.target.value;
                         const matched = findMatchedClient({ clientId: nextClientId }, clientLookup);
                         if (matched) {
+                          const isExplicitCp500 = isIndividualCp500JobType(form.jobType);
                           const shouldAutoPartnership =
                             !job &&
+                            !isExplicitCp500 &&
                             isPartnershipCategory(matched.category) &&
                             matched.id !== form.clientDocId &&
                             !(lockModule && (form.module === 'Form E' || form.module === 'Ad Hoc'));
                           const shouldAutoIndiv =
                             !job &&
+                            !isExplicitCp500 &&
                             matched.category === 'Individual' &&
                             matched.id !== form.clientDocId &&
                             (form.module === 'Individual' ||
@@ -1689,15 +1711,23 @@ export const JobModal: React.FC<JobModalProps> = ({
                     (liveForm.jobType === 'Form TP' || liveForm.jobType === 'Form TF');
                   const isTpTfBusiness =
                     isTpOrTf && (liveForm.originalStatutoryDeadline || '').endsWith('-06-30');
+                  const isCp502 = liveForm.jobType === 'CP502';
+                  const isCp500 = liveForm.jobType === 'CP500';
                   const statutoryHint =
                     modalVariant === 'forme'
                       ? '(31 Mar)'
+                      : isCp502
+                      ? '(30 Jun of YA)'
+                      : isCp500
+                      ? '(Bi-Monthly Instalments)'
                       : liveForm.jobType === 'Form BE' || (isTpOrTf && !isTpTfBusiness)
                       ? '(30 Apr)'
                       : '(30 Jun)';
                   const graceHint =
                     modalVariant === 'forme'
                       ? '(30 Apr)'
+                      : isCp502 || isCp500
+                      ? '(Optional EOT)'
                       : liveForm.jobType === 'Form BE' || (isTpOrTf && !isTpTfBusiness)
                       ? '(15 May)'
                       : '(15 Jul)';
@@ -2264,9 +2294,35 @@ export const JobModal: React.FC<JobModalProps> = ({
                       value={liveForm.jobType || 'Form C'}
                       onChange={(e) => {
                         const nextJobType = e.target.value as JobType;
-                        const nextModule = lockModule
-                          ? liveForm.module
-                          : inferModuleFromJobType(nextJobType, liveForm.module);
+                        const nextModule =
+                          nextJobType === 'CP500' || nextJobType === 'CP502'
+                            ? ('Individual' as JobModule)
+                            : lockModule
+                            ? liveForm.module
+                            : inferModuleFromJobType(nextJobType, liveForm.module);
+                        if (nextJobType === 'CP500' || nextJobType === 'CP502') {
+                          const dl = computeNonCorporateDeadlines(
+                            'Individual',
+                            nextJobType,
+                            liveForm.ya
+                          );
+                          const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
+                            ? createDefaultDocumentsProvided('Individual', nextJobType)
+                            : form.documentsProvided;
+                          patchForm(
+                            {
+                              jobType: nextJobType,
+                              formType: nextJobType,
+                              module: 'Individual',
+                              originalStatutoryDeadline: dl.statutory,
+                              lhdnEot1: dl.grace,
+                              formCDueDate: '',
+                              documentsProvided: nextDocs,
+                            },
+                            false
+                          );
+                          return;
+                        }
                         patchForm(
                           {
                             jobType: nextJobType,

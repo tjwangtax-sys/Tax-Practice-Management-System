@@ -260,7 +260,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 }) => {
   const { isReadOnly: authIsReadOnly, hasFullOperationalAccess, role } = useAuth();
   const isReadOnly = authIsReadOnly || readOnly;
-  const { jobs, cp204Records, saveClient, reactivateClient, getSettingsByGroup } = useData();
+  const { jobs, cp204Records, taxPayments, saveClient, reactivateClient, getSettingsByGroup } =
+    useData();
 
   const [tab, setTab] = useState<ModalTab>('details');
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>('basic');
@@ -390,6 +391,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         manualItems: form.yaMonitoring,
         jobs,
         cp204Records,
+        taxPayments,
       }),
     [
       client?.id,
@@ -404,6 +406,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       form.yaMonitoring,
       jobs,
       cp204Records,
+      taxPayments,
     ]
   );
 
@@ -414,12 +417,12 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const isCorp = form.category === 'Corporate';
+    const isIndiv = form.category === 'Individual';
     const isPart = isPartnershipCategory(form.category);
-    const canShowBizHistory =
-      form.category === 'Individual' || isPart || form.businessHistory.length > 0;
+    const canShowBizHistory = isIndiv || isPart || form.businessHistory.length > 0;
 
     if (
-      (tab === 'ya-monitoring' && !isCorp) ||
+      (tab === 'ya-monitoring' && !(isCorp || isIndiv)) ||
       (tab === 'partnership-partners' && !isPart) ||
       (tab === 'business-history' && !canShowBizHistory)
     ) {
@@ -790,6 +793,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       underEstimatePenalty: '',
       formEStatus: '',
       formESubmissionDate: '',
+      cp500Original: '',
+      cp502Revised: '',
+      cp502SubmissionDate: '',
+      cp500Status: '',
     };
     setField('yaMonitoring', [...form.yaMonitoring, row]);
     setEditingManualYaId(newId);
@@ -817,6 +824,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       {
         clientId: form.clientId || client?.clientId || '',
         clientName: form.clientName || client?.clientName || '',
+        category: form.category,
         tin: form.tin,
         companyNo: form.companyNo,
         fye: form.fye,
@@ -842,7 +850,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     hasBusinessOrPartnershipSelected ||
     form.businessHistory.length > 0 ||
     Boolean((form.businessName || '').trim());
-  const showYaMonitoringTab = isCorporate;
+  const showYaMonitoringTab = isCorporate || isIndividual;
   const showPartnershipPartnersTab = isPartnership;
   const showBusinessHistoryTab =
     isIndividual || isPartnership || form.businessHistory.length > 0;
@@ -2873,11 +2881,14 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">
-                      Multi-Year Compliance Schedule (Form C · CP204 · Form E)
+                      {isIndividual
+                        ? 'Multi-Year Compliance Schedule (Form B / BE / M · CP500 / CP502 · Form E)'
+                        : 'Multi-Year Compliance Schedule (Form C · CP204 · Form E)'}
                     </h3>
                     <p className="text-[11px] text-slate-500">
-                      Auto-linked by Client ID across Corporate Jobs, CP204 Monitoring, and Form E,
-                      with manual historical rows for prior tax agent transfer years.
+                      {isIndividual
+                        ? 'Auto-linked by Client ID across Individual Returns, CP500 / CP502 Revisions, CP500 Instalment Payments, and Form E, with manual historical rows.'
+                        : 'Auto-linked by Client ID across Corporate Jobs, CP204 Monitoring, and Form E, with manual historical rows for prior tax agent transfer years.'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -2959,12 +2970,35 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                               onChange={(e) =>
                                 updateManualYaItem(editingItem.id, { ya: e.target.value })
                               }
-                              placeholder="e.g. 2023"
+                              placeholder="e.g. 2024"
                               className={`${inputCls} font-mono`}
                             />
                           </div>
+
+                          {isIndividual && (
+                            <div>
+                              <label className={labelCls}>Personal Return Form</label>
+                              <select
+                                value={editingItem.formType || 'Form B'}
+                                onChange={(e) =>
+                                  updateManualYaItem(editingItem.id, { formType: e.target.value })
+                                }
+                                className={inputCls}
+                              >
+                                <option value="Form B">Form B (Business)</option>
+                                <option value="Form BE">Form BE (Non-Business)</option>
+                                <option value="Form M">Form M (Non-Resident)</option>
+                                <option value="Form MT">Form MT</option>
+                                <option value="Form TP">Form TP</option>
+                                <option value="Form TF">Form TF</option>
+                              </select>
+                            </div>
+                          )}
+
                           <div>
-                            <label className={labelCls}>Form C Due Date</label>
+                            <label className={labelCls}>
+                              {isIndividual ? 'Return Due Date' : 'Form C Due Date'}
+                            </label>
                             <input
                               type="date"
                               value={editingItem.filingDueDate}
@@ -2977,7 +3011,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             />
                           </div>
                           <div>
-                            <label className={labelCls}>Form C Submitted Date</label>
+                            <label className={labelCls}>
+                              {isIndividual ? 'Return Submitted Date' : 'Form C Submitted Date'}
+                            </label>
                             <input
                               type="date"
                               value={editingItem.submissionDate}
@@ -2990,7 +3026,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             />
                           </div>
                           <div>
-                            <label className={labelCls}>Form C Status</label>
+                            <label className={labelCls}>
+                              {isIndividual ? 'Return Status' : 'Form C Status'}
+                            </label>
                             <select
                               value={editingItem.yaStatus}
                               onChange={(e) =>
@@ -3010,39 +3048,103 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             </select>
                           </div>
 
-                          <div>
-                            <div className="flex items-center justify-between mb-1">
-                              <label className="text-[11px] font-medium text-slate-600">
-                                CP204 Estimate (RM)
-                              </label>
-                              <label className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700 cursor-pointer">
+                          {isIndividual ? (
+                            <>
+                              <div>
+                                <label className={labelCls}>Original CP500 Total (RM)</label>
                                 <input
-                                  type="checkbox"
-                                  checked={Boolean(editingItem.cp204Exempt)}
+                                  type="text"
+                                  value={editingItem.cp500Original ?? ''}
                                   onChange={(e) =>
                                     updateManualYaItem(editingItem.id, {
-                                      cp204Exempt: e.target.checked,
-                                      cp204Estimate: e.target.checked ? '' : editingItem.cp204Estimate,
+                                      cp500Original: e.target.value,
                                     })
                                   }
-                                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                                  placeholder="0.00"
+                                  className={`${inputCls} font-mono text-right`}
                                 />
-                                SME Exempt
-                              </label>
+                              </div>
+                              <div>
+                                <label className={labelCls}>CP502 Revised Estimate (RM)</label>
+                                <input
+                                  type="text"
+                                  value={editingItem.cp502Revised ?? ''}
+                                  onChange={(e) =>
+                                    updateManualYaItem(editingItem.id, {
+                                      cp502Revised: e.target.value,
+                                    })
+                                  }
+                                  placeholder="0.00"
+                                  className={`${inputCls} font-mono text-right`}
+                                />
+                              </div>
+                              <div>
+                                <label className={labelCls}>CP502 Submission Date</label>
+                                <input
+                                  type="date"
+                                  value={editingItem.cp502SubmissionDate ?? ''}
+                                  onChange={(e) =>
+                                    updateManualYaItem(editingItem.id, {
+                                      cp502SubmissionDate: e.target.value,
+                                    })
+                                  }
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </div>
+                              <div>
+                                <label className={labelCls}>CP500 / CP502 Status</label>
+                                <select
+                                  value={editingItem.cp500Status ?? ''}
+                                  onChange={(e) =>
+                                    updateManualYaItem(editingItem.id, {
+                                      cp500Status: e.target.value,
+                                    })
+                                  }
+                                  className={inputCls}
+                                >
+                                  <option value="">— None / N/A —</option>
+                                  <option value="Original CP500">Original CP500</option>
+                                  <option value="CP502 Pending">CP502 Pending</option>
+                                  <option value="CP502 Submitted">CP502 Submitted</option>
+                                  <option value="No Revision Required">No Revision Required</option>
+                                </select>
+                              </div>
+                            </>
+                          ) : (
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="text-[11px] font-medium text-slate-600">
+                                  CP204 Estimate (RM)
+                                </label>
+                                <label className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(editingItem.cp204Exempt)}
+                                    onChange={(e) =>
+                                      updateManualYaItem(editingItem.id, {
+                                        cp204Exempt: e.target.checked,
+                                        cp204Estimate: e.target.checked ? '' : editingItem.cp204Estimate,
+                                      })
+                                    }
+                                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                                  />
+                                  SME Exempt
+                                </label>
+                              </div>
+                              <input
+                                type="text"
+                                disabled={Boolean(editingItem.cp204Exempt)}
+                                value={editingItem.cp204Exempt ? 'SME Exempt' : editingItem.cp204Estimate ?? ''}
+                                onChange={(e) =>
+                                  updateManualYaItem(editingItem.id, {
+                                    cp204Estimate: e.target.value,
+                                  })
+                                }
+                                placeholder="0.00"
+                                className={`${inputCls} font-mono text-right`}
+                              />
                             </div>
-                            <input
-                              type="text"
-                              disabled={Boolean(editingItem.cp204Exempt)}
-                              value={editingItem.cp204Exempt ? 'SME Exempt' : editingItem.cp204Estimate ?? ''}
-                              onChange={(e) =>
-                                updateManualYaItem(editingItem.id, {
-                                  cp204Estimate: e.target.value,
-                                })
-                              }
-                              placeholder="0.00"
-                              className={`${inputCls} font-mono text-right`}
-                            />
-                          </div>
+                          )}
 
                           <div>
                             <label className={labelCls}>Total Tax (RM)</label>
@@ -3065,7 +3167,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           </div>
 
                           <div>
-                            <label className={labelCls}>Less: CP204 Payment (RM)</label>
+                            <label className={labelCls}>
+                              {isIndividual ? 'Less: CP500 Paid (RM)' : 'Less: CP204 Payment (RM)'}
+                            </label>
                             <input
                               type="text"
                               value={editingItem.cp204Payment ?? ''}
@@ -3085,7 +3189,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           </div>
 
                           <div>
-                            <label className={labelCls}>Add: Under Estimate Penalty (RM)</label>
+                            <label className={labelCls}>
+                              {isIndividual
+                                ? 'Add: s.107B Penalty (RM)'
+                                : 'Add: Under Estimate Penalty (RM)'}
+                            </label>
                             <input
                               type="text"
                               value={editingItem.underEstimatePenalty ?? ''}
@@ -3133,22 +3241,24 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             </select>
                           </div>
 
-                          <div>
-                            <label className={labelCls}>MITRS Status (Optional)</label>
-                            <select
-                              value={editingItem.mitrsStatus ?? ''}
-                              onChange={(e) =>
-                                updateManualYaItem(editingItem.id, { mitrsStatus: e.target.value })
-                              }
-                              className={inputCls}
-                            >
-                              <option value="">— None —</option>
-                              <option value="Submitted">Submitted</option>
-                              <option value="Self-Submit">Self-Submit</option>
-                              <option value="Pending">Pending</option>
-                              <option value="Not Applicable">Not Applicable</option>
-                            </select>
-                          </div>
+                          {!isIndividual && (
+                            <div>
+                              <label className={labelCls}>MITRS Status (Optional)</label>
+                              <select
+                                value={editingItem.mitrsStatus ?? ''}
+                                onChange={(e) =>
+                                  updateManualYaItem(editingItem.id, { mitrsStatus: e.target.value })
+                                }
+                                className={inputCls}
+                              >
+                                <option value="">— None —</option>
+                                <option value="Submitted">Submitted</option>
+                                <option value="Self-Submit">Self-Submit</option>
+                                <option value="Pending">Pending</option>
+                                <option value="Not Applicable">Not Applicable</option>
+                              </select>
+                            </div>
+                          )}
 
                           <div className="sm:col-span-2 lg:col-span-4">
                             <label className={labelCls}>
@@ -3161,7 +3271,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                               onChange={(e) =>
                                 updateManualYaItem(editingItem.id, { remarks: e.target.value })
                               }
-                              placeholder="e.g. Filed by previous tax agent ABC Tax Services; CP204 revised in 9th month"
+                              placeholder={
+                                isIndividual
+                                  ? 'e.g. CP502 revised before 30 Jun due to lower sole prop profit'
+                                  : 'e.g. Filed by previous tax agent ABC Tax Services; CP204 revised in 9th month'
+                              }
                               className={inputCls}
                             />
                           </div>
@@ -3172,8 +3286,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
                 {consolidatedYaRows.length === 0 ? (
                   <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
-                    No linked Form C, CP204, Form E, or manual historical YA records found for this
-                    client yet.
+                    {isIndividual
+                      ? 'No linked Individual returns, CP500 / CP502 revisions, CP500 instalments, Form E, or manual historical YA records found for this client yet.'
+                      : 'No linked Form C, CP204, Form E, or manual historical YA records found for this client yet.'}
                   </div>
                 ) : (
                   <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -3181,16 +3296,16 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                         <tr>
                           <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
-                            YA &amp; Sequence
+                            {isIndividual ? 'YA & Source' : 'YA & Sequence'}
                           </th>
                           <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
-                            Form C &amp; MITRS
+                            {isIndividual ? 'Personal Return (B / BE / M)' : 'Form C & MITRS'}
                           </th>
                           <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                            CP204 / CP204A Est.
+                            {isIndividual ? 'CP500 / CP502 Est.' : 'CP204 / CP204A Est.'}
                           </th>
                           <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                            Balance Tax &amp; s.107C
+                            {isIndividual ? 'Balance Tax & s.107B' : 'Balance Tax & s.107C'}
                           </th>
                           <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
                             Form E (Employer)
@@ -3218,7 +3333,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                   <span className="font-mono font-bold text-slate-900">
                                     {row.ya ? `YA ${row.ya}` : 'New YA'}
                                   </span>
-                                  {row.yaSequence && (
+                                  {!isIndividual && row.yaSequence && (
                                     <span
                                       className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${getYaSequencePillClasses(
                                         row.yaSequence
@@ -3241,9 +3356,16 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 </div>
                               </td>
 
-                              {/* 2. Form C & MITRS */}
+                              {/* 2. Form C & MITRS OR Personal Return (B / BE / M) */}
                               <td className="px-3 py-2.5 whitespace-nowrap">
                                 <div className="space-y-1">
+                                  {isIndividual && row.formType && (
+                                    <div>
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 leading-none">
+                                        {row.formType}
+                                      </span>
+                                    </div>
+                                  )}
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="text-[11px] text-slate-500">Due:</span>
                                     <span
@@ -3270,7 +3392,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                   </div>
 
                                   <div className="flex items-center gap-1.5">
-                                    <span className="text-[11px] text-slate-500">Form C Sub:</span>
+                                    <span className="text-[11px] text-slate-500">
+                                      {isIndividual ? 'Submitted:' : 'Form C Sub:'}
+                                    </span>
                                     <span className="font-mono tabular-nums text-[11px] text-slate-700">
                                       {row.formCSubmittedDate
                                         ? formatDateDDMMYYYY(row.formCSubmittedDate)
@@ -3282,7 +3406,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                     {row.jobStatus && (
                                       <StatusPill group="JOB_STATUS" value={row.jobStatus} />
                                     )}
-                                    {row.mitrsStatus && (
+                                    {!isIndividual && row.mitrsStatus && (
                                       <span
                                         className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none ${getSubmissionStatusPillClasses(
                                           row.mitrsStatus
@@ -3295,7 +3419,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 </div>
                               </td>
 
-                              {/* 3. CP204 / CP204A Estimate */}
+                              {/* 3. CP204 / CP204A Estimate OR CP500 / CP502 Estimate */}
                               <td className="px-3 py-2.5 text-right whitespace-nowrap">
                                 {row.cp204Mode === 'amount' && row.cp204Estimate !== null ? (
                                   <div className="flex flex-col items-end gap-0.5">
@@ -3303,8 +3427,32 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                       {formatCurrencyRM(row.cp204Estimate)}
                                     </span>
                                     {row.cp204Label && (
-                                      <span className="text-[10px] text-slate-500">
+                                      <span
+                                        className={`text-[10px] ${
+                                          row.cp204Label.startsWith('CP502')
+                                            ? 'font-semibold text-sky-700'
+                                            : 'text-slate-500'
+                                        }`}
+                                      >
                                         {row.cp204Label}
+                                      </span>
+                                    )}
+                                    {isIndividual &&
+                                      row.cp502Revised &&
+                                      row.cp500Original &&
+                                      row.cp500Original !== row.cp502Revised && (
+                                        <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                                          Orig CP500: {formatCurrencyRM(row.cp500Original)}
+                                        </span>
+                                      )}
+                                    {isIndividual && row.cp502SubmissionDate && (
+                                      <span className="font-mono tabular-nums text-[10px] text-teal-700">
+                                        Sub: {formatDateDDMMYYYY(row.cp502SubmissionDate)}
+                                      </span>
+                                    )}
+                                    {isIndividual && row.cp204Status && (
+                                      <span className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200 leading-none">
+                                        {row.cp204Status}
                                       </span>
                                     )}
                                   </div>
@@ -3312,6 +3460,23 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 leading-none">
                                     {row.cp204Label || 'SME Exempt'}
                                   </span>
+                                ) : isIndividual && (row.cp204Label || row.cp204Status) ? (
+                                  <div className="flex flex-col items-end gap-1">
+                                    {row.cp204Label && (
+                                      <span
+                                        className={`text-[10px] font-semibold ${
+                                          row.cp204Label.startsWith('CP502')
+                                            ? 'text-sky-700'
+                                            : 'text-slate-600'
+                                        }`}
+                                      >
+                                        {row.cp204Label}
+                                      </span>
+                                    )}
+                                    {row.cp204Status && (
+                                      <StatusPill group="JOB_STATUS" value={row.cp204Status} />
+                                    )}
+                                  </div>
                                 ) : (
                                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200 leading-none">
                                     N/A
@@ -3319,7 +3484,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 )}
                               </td>
 
-                              {/* 4. Balance Tax & Section 107C Variance Check */}
+                              {/* 4. Balance Tax & Section 107C / 107B Variance Check */}
                               <td className="px-3 py-2.5 text-right whitespace-nowrap">
                                 {row.finalTaxPayable !== null ||
                                 (row.totalTax !== null && row.totalTax > 0) ||
@@ -3339,7 +3504,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                     )}
                                     {row.cp204Payment !== null && row.cp204Payment > 0 && (
                                       <span className="font-mono tabular-nums text-[10px] text-teal-700">
-                                        Less CP204: {formatCurrencyRM(row.cp204Payment)}
+                                        {isIndividual ? 'Less CP500:' : 'Less CP204:'}{' '}
+                                        {formatCurrencyRM(row.cp204Payment)}
                                       </span>
                                     )}
                                     {row.underEstimatePenalty !== null &&
@@ -3350,11 +3516,20 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                       )}
                                     {row.hasSection107CVariance && (
                                       <span
-                                        title={`Section 107C(10) Underestimation Risk: CP204 Estimate ${formatCurrencyRM(
-                                          row.cp204Estimate ?? 0
-                                        )} vs Total Tax ${formatCurrencyRM(
-                                          row.totalTax ?? 0
-                                        )} (${row.variancePct ?? '>30'}% variance)`}
+                                        title={
+                                          isIndividual
+                                            ? `Section 107B(4) Underestimation Risk: CP500 / CP502 Estimate ${formatCurrencyRM(
+                                                row.cp204Estimate ?? 0
+                                              )} vs Actual Tax ${formatCurrencyRM(
+                                                row.totalTax ??
+                                                  (row.finalTaxPayable ?? 0) + (row.cp204Payment ?? 0)
+                                              )} (${row.variancePct ?? '>30'}% variance)`
+                                            : `Section 107C(10) Underestimation Risk: CP204 Estimate ${formatCurrencyRM(
+                                                row.cp204Estimate ?? 0
+                                              )} vs Total Tax ${formatCurrencyRM(
+                                                row.totalTax ?? 0
+                                              )} (${row.variancePct ?? '>30'}% variance)`
+                                        }
                                         className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 leading-none"
                                       >
                                         <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
@@ -3426,7 +3601,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                   ) : (
                                     <span
                                       className="text-[10px] text-slate-400"
-                                      title="Synced automatically from Jobs & CP204 modules"
+                                      title={
+                                        isIndividual
+                                          ? 'Synced automatically from Individual Jobs & Tax Payment Monitor'
+                                          : 'Synced automatically from Jobs & CP204 modules'
+                                      }
                                     >
                                       Auto
                                     </span>
@@ -3443,8 +3622,19 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-0.5">
                   <span>
-                    Section 107C(10) check flags amber <strong className="text-amber-700">&gt;30% Var</strong>{' '}
-                    when (Total Tax − CP204 Estimate) / Total Tax exceeds 30%.
+                    {isIndividual ? (
+                      <>
+                        Section 107B(4) check flags amber{' '}
+                        <strong className="text-amber-700">&gt;30% Var</strong> when (Total Tax −
+                        CP500 / CP502 Estimate) / Total Tax exceeds 30%.
+                      </>
+                    ) : (
+                      <>
+                        Section 107C(10) check flags amber{' '}
+                        <strong className="text-amber-700">&gt;30% Var</strong> when (Total Tax −
+                        CP204 Estimate) / Total Tax exceeds 30%.
+                      </>
+                    )}
                   </span>
                   <span className="font-mono">
                     {consolidatedYaRows.filter((r) => r.source === 'Linked').length} linked ·{' '}

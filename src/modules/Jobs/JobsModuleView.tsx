@@ -57,6 +57,7 @@ import {
   getStagePillClasses,
   getSubmissionStatusPillClasses,
   getYaSequencePillClasses,
+  isIndividualCp500Job,
   isIsoDateString,
   isJobAssignedToLoggedInStaff,
   isJobDueThisWeek,
@@ -566,7 +567,8 @@ const MODULE_DESCRIPTIONS: Record<'ALL' | JobModule, string> = {
   ALL: 'Unified Malaysian tax compliance register with automated statutory deadlines and audit trail',
   CP204: 'Corporate tax estimate filings (CP204) and 6th / 9th / 11th month revisions (CP204A)',
   Corporate: 'Form C (FYE+7m statutory, +8m e-Filing) & MITRS (+30d) corporate compliance register',
-  Individual: 'Form BE / Form B / Form M / Form TP / Form TF income tax filings & LHDN EOTs',
+  Individual:
+    'Form BE / Form B / Form M / Form TP / Form TF / Form P annual returns & CP500 / CP502 revisions',
   'Ad Hoc': 'ROS Annual Return, Tax Audit, RPGT / CKHT, Tax Appeal, Tax Refund, Tax Residency & special engagements',
   'Form E': 'Employer remuneration return register (Form E, C.P.8D, Form EA sub-statuses)',
   'Tax Payment Monitor': 'CP204 / CP500 installments, balance tax, and ByrHASiL payment tracking',
@@ -579,7 +581,9 @@ function matchesJobView(job: TaxJob, mode: 'ALL' | JobModule): boolean {
   if (mode === 'Corporate' && (job.jobType === 'Form C' || job.jobType === 'MITRS')) return true;
   if (
     mode === 'Individual' &&
-    ['Form B', 'Form BE', 'Form M', 'Form TP', 'Form TF', 'Form P'].includes(job.jobType || '')
+    ['Form B', 'Form BE', 'Form M', 'Form MT', 'Form TP', 'Form TF', 'Form P', 'CP500', 'CP502'].includes(
+      job.jobType || ''
+    )
   ) {
     return true;
   }
@@ -771,6 +775,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
   const monthPopoverRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<'table' | 'board'>('table');
+  const [individualSubTab, setIndividualSubTab] = useState<'annual' | 'cp500' | 'all'>('annual');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalInitialTab, setModalInitialTab] = useState<JobModalTab>('basic');
@@ -814,11 +819,17 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
     setDueTodayOnly(Boolean(initialFilter.dueTodayOnly));
   }, [initialFilter?.nonce]);
 
+  // Reset Individual sub-tab when switching module views
+  useEffect(() => {
+    setIndividualSubTab('annual');
+  }, [mode]);
+
   // Reset pagination when filters or mode change
   useEffect(() => {
     setPage(1);
   }, [
     mode,
+    individualSubTab,
     search,
     moduleFilter,
     jobTypeFilter,
@@ -836,6 +847,27 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
   ]);
 
   const scopedJobs = useMemo(() => jobs.filter((j) => matchesJobView(j, mode)), [jobs, mode]);
+
+  const individualSubTabCounts = useMemo(() => {
+    if (mode !== 'Individual') {
+      return { annual: 0, cp500: 0, all: 0 };
+    }
+    let annual = 0;
+    let cp500 = 0;
+    for (const j of scopedJobs) {
+      if (isIndividualCp500Job(j)) cp500 += 1;
+      else annual += 1;
+    }
+    return { annual, cp500, all: scopedJobs.length };
+  }, [scopedJobs, mode]);
+
+  const tabScopedJobs = useMemo(() => {
+    if (mode !== 'Individual' || individualSubTab === 'all') return scopedJobs;
+    if (individualSubTab === 'cp500') {
+      return scopedJobs.filter((j) => isIndividualCp500Job(j));
+    }
+    return scopedJobs.filter((j) => !isIndividualCp500Job(j));
+  }, [scopedJobs, mode, individualSubTab]);
 
   // Normalized client lookup by doc ID or normalized Client ID ("C 233" === "C233")
   const clientLookup = useMemo(() => buildClientLookupMap(clients), [clients]);
@@ -960,7 +992,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
 
   const filteredJobs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return scopedJobs.filter((j) => {
+    return tabScopedJobs.filter((j) => {
       if (mode === 'ALL' && moduleFilter && j.module !== moduleFilter) return false;
       if (jobTypeFilter && (j.jobType || j.formType) !== jobTypeFilter) return false;
       if (yaFilter && (j.ya || '').trim() !== yaFilter.trim()) return false;
@@ -1060,7 +1092,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       return true;
     });
   }, [
-    scopedJobs,
+    tabScopedJobs,
     mode,
     moduleFilter,
     jobTypeFilter,
@@ -1555,6 +1587,43 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
           <h2 className="font-display font-bold text-lg text-slate-900">{title}</h2>
           <p className="text-xs text-slate-500">{MODULE_DESCRIPTIONS[mode]}</p>
         </div>
+
+        {mode === 'Individual' && (
+          <div className="inline-flex flex-wrap p-1 bg-slate-200/70 rounded-lg no-print">
+            {(
+              [
+                { id: 'annual', label: 'Annual Returns', count: individualSubTabCounts.annual },
+                { id: 'cp500', label: 'CP500 / CP502', count: individualSubTabCounts.cp500 },
+                { id: 'all', label: 'All', count: individualSubTabCounts.all },
+              ] as const
+            ).map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => {
+                  setIndividualSubTab(sub.id);
+                  setJobTypeFilter('');
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 ${
+                  individualSubTab === sub.id
+                    ? 'bg-white text-teal-800 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>{sub.label}</span>
+                <span
+                  className={`font-mono text-[10px] px-1.5 py-0.5 rounded-full leading-none ${
+                    individualSubTab === sub.id
+                      ? 'bg-teal-50 text-teal-700'
+                      : 'bg-slate-300/60 text-slate-600'
+                  }`}
+                >
+                  {sub.count}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <RegisterToolbar
@@ -1592,7 +1661,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         onMoveColumn={moveColumn}
         onReorderColumn={reorderColumn}
         recordCount={displayedJobs.length}
-        totalCount={scopedJobs.length}
+        totalCount={tabScopedJobs.length}
         summaryText={summaryText}
         onExportExcel={() =>
           exportToExcel(
@@ -1654,7 +1723,21 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                   {mode === 'Individual' ? 'All Form Types' : 'All Job Types'}
                 </option>
                 {(mode === 'Individual'
-                  ? (['Form BE', 'Form B', 'Form M', 'Form TP', 'Form TF', 'Form P'] as const)
+                  ? individualSubTab === 'cp500'
+                    ? (['CP500', 'CP502'] as const)
+                    : individualSubTab === 'annual'
+                    ? (['Form BE', 'Form B', 'Form M', 'Form MT', 'Form TP', 'Form TF', 'Form P'] as const)
+                    : ([
+                        'Form BE',
+                        'Form B',
+                        'Form M',
+                        'Form MT',
+                        'Form TP',
+                        'Form TF',
+                        'Form P',
+                        'CP500',
+                        'CP502',
+                      ] as const)
                   : mode === 'Ad Hoc'
                   ? ([
                       'ROS',
@@ -1672,6 +1755,10 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                       ? 'Form TP (Trust Body)'
                       : jt === 'Form TF'
                       ? 'Form TF (Association / Pertubuhan)'
+                      : jt === 'CP500'
+                      ? 'CP500 (Bi-Monthly Instalment)'
+                      : jt === 'CP502'
+                      ? 'CP502 (Instalment Revision)'
                       : jt === 'ROS'
                       ? 'ROS (Annual Return)'
                       : jt}
@@ -2884,6 +2971,9 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         open={modalOpen}
         job={editingJob}
         defaultModule={mode === 'ALL' ? 'Corporate' : mode}
+        defaultJobType={
+          mode === 'Individual' && individualSubTab === 'cp500' ? 'CP502' : undefined
+        }
         lockModule={mode !== 'ALL'}
         initialTab={modalInitialTab}
         onClose={() => setModalOpen(false)}

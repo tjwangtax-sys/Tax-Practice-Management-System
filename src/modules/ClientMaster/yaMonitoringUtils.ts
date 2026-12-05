@@ -2,6 +2,7 @@ import {
   ClientRecord,
   Cp204Record,
   TaxJob,
+  TaxPaymentRecord,
   YaMonitoringItem,
   formatCurrencyRM,
   safeNum,
@@ -14,6 +15,7 @@ import {
   formatOverdueLabel,
   getDeadlineStageBadge,
   getOverdueDays,
+  isIndividualCp500Job,
   isIsoDateString,
   normalizeClientIdKey,
 } from '../../lib/jobUtils';
@@ -41,12 +43,15 @@ export interface ConsolidatedYaRow {
   formCStatus: string;
   mitrsStatus: string;
   jobStatus: string;
-  // CP204 / CP204A pillar
+  // CP204 / CP204A (Corporate) or CP500 / CP502 (Individual) pillar
   cp204Mode: 'amount' | 'sme-exempt' | 'na';
   cp204Estimate: number | null;
-  cp204Label: string; // e.g., "Original CP204", "CP204A (9th Mth)", "Manual"
+  cp204Label: string; // e.g., "Original CP204", "CP204A (9th Mth)", "Original CP500", "CP502 Revised (30 Jun)"
   cp204Status: string;
-  // Balance Tax & Section 107C variance check
+  cp500Original?: number | null;
+  cp502Revised?: number | null;
+  cp502SubmissionDate?: string;
+  // Balance Tax & Section 107C / 107B variance check
   totalTax: number | null;
   cp204Payment: number | null;
   underEstimatePenalty: number | null;
@@ -64,6 +69,7 @@ export interface ConsolidatedYaRow {
 export interface ClientPrintSummary {
   clientId: string;
   clientName: string;
+  category?: ClientRecord['category'];
   tin: string;
   companyNo: string;
   fye: string;
@@ -119,17 +125,59 @@ function isFormEJob(j: TaxJob): boolean {
 }
 
 function isPrimaryReturnJob(j: TaxJob, category: ClientRecord['category']): boolean {
+  if (isIndividualCp500Job(j)) {
+    return false;
+  }
   if (j.module === 'Corporate' || j.jobType === 'Form C' || j.jobType === 'MITRS') {
     return true;
   }
   if (
     category === 'Individual' &&
     (j.module === 'Individual' ||
-      ['Form B', 'Form BE', 'Form M', 'Form P'].includes(j.jobType || ''))
+      ['Form B', 'Form BE', 'Form M', 'Form MT', 'Form TP', 'Form TF', 'Form P'].includes(
+        j.jobType || ''
+      ))
   ) {
     return true;
   }
   return false;
+}
+
+function pickLatestJobByUpdated(candidates: TaxJob[]): TaxJob | undefined {
+  if (candidates.length === 0) return undefined;
+  return [...candidates].sort((a, b) => {
+    const aSub =
+      (a.submissionStatus || a.status || '').toLowerCase().includes('submit') ||
+      (a.status || '').toLowerCase() === 'completed'
+        ? 1
+        : 0;
+    const bSub =
+      (b.submissionStatus || b.status || '').toLowerCase().includes('submit') ||
+      (b.status || '').toLowerCase() === 'completed'
+        ? 1
+        : 0;
+    if (aSub !== bSub) return bSub - aSub;
+    const aSec = a.updatedAt?.seconds ?? a.createdAt?.seconds ?? 0;
+    const bSec = b.updatedAt?.seconds ?? b.createdAt?.seconds ?? 0;
+    return bSec - aSec;
+  })[0];
+}
+
+function extractCp500JobAmount(job?: TaxJob): number | null {
+  if (!job) return null;
+  const candidates = [
+    job.totalTax,
+    job.finalTaxPayable,
+    job.taxPayable,
+    job.amountDue,
+    job.cp204Estimate,
+  ];
+  for (const raw of candidates) {
+    if (raw !== undefined && raw !== null && Number.isFinite(Number(raw)) && Number(raw) > 0) {
+      return Number(raw);
+    }
+  }
+  return null;
 }
 
 function pickBestPrimaryJob(candidates: TaxJob[]): TaxJob | undefined {
@@ -179,6 +227,7 @@ export function buildConsolidatedYaSchedule(params: {
   manualItems: YaMonitoringItem[];
   jobs: TaxJob[];
   cp204Records: Cp204Record[];
+  taxPayments?: TaxPaymentRecord[];
 }): ConsolidatedYaRow[] {
   const {
     clientDocId,
@@ -191,8 +240,10 @@ export function buildConsolidatedYaSchedule(params: {
     manualItems,
     jobs,
     cp204Records,
+    taxPayments = [],
   } = params;
 
+  const isIndividual = category === 'Individual';
   const normClientId = normalizeClientIdKey(clientId);
   const firstYaKey = normalizeYaKey(firstYa);
   const secondYaKey = normalizeYaKey(secondYa);
@@ -210,11 +261,18 @@ export function buildConsolidatedYaSchedule(params: {
     return normalizeClientIdKey(r.clientId) === normClientId;
   };
 
+  const taxPaymentMatchesClient = (p: TaxPaymentRecord): boolean => {
+    if (!normClientId) return false;
+    return normalizeClientIdKey(p.clientId) === normClientId;
+  };
+
   // Group live records by normalized YA
   const primaryJobsByYa = new Map<string, TaxJob[]>();
   const formEJobsByYa = new Map<string, TaxJob[]>();
   const cp204JobsByYa = new Map<string, TaxJob>();
   const cp204RecordsByYa = new Map<string, Cp204Record>();
+  const cp500JobsByYa = new Map<string, TaxJob[]>();
+  const cp500PaymentsByYa = new Map<string, TaxPaymentRecord[]>();
   const manualByYa = new Map<string, YaMonitoringItem>();
   const blankYaManuals: YaMonitoringItem[] = [];
 
@@ -227,6 +285,10 @@ export function buildConsolidatedYaSchedule(params: {
       const list = formEJobsByYa.get(yaKey) ?? [];
       list.push(j);
       formEJobsByYa.set(yaKey, list);
+    } else if (isIndividualCp500Job(j)) {
+      const list = cp500JobsByYa.get(yaKey) ?? [];
+      list.push(j);
+      cp500JobsByYa.set(yaKey, list);
     } else if (j.module === 'CP204' || j.jobType === 'CP204' || j.jobType === 'CP204A') {
       if (!cp204JobsByYa.has(yaKey)) cp204JobsByYa.set(yaKey, j);
     } else if (isPrimaryReturnJob(j, category)) {
@@ -250,6 +312,18 @@ export function buildConsolidatedYaSchedule(params: {
     }
   }
 
+  if (isIndividual) {
+    for (const p of taxPayments) {
+      if (p.paymentType !== 'CP500 Instalment') continue;
+      if (!taxPaymentMatchesClient(p)) continue;
+      const yaKey = normalizeYaKey(p.ya);
+      if (!yaKey) continue;
+      const list = cp500PaymentsByYa.get(yaKey) ?? [];
+      list.push(p);
+      cp500PaymentsByYa.set(yaKey, list);
+    }
+  }
+
   for (const m of manualItems) {
     const yaKey = normalizeYaKey(m.ya);
     if (!yaKey) {
@@ -264,6 +338,7 @@ export function buildConsolidatedYaSchedule(params: {
     ...formEJobsByYa.keys(),
     ...cp204JobsByYa.keys(),
     ...cp204RecordsByYa.keys(),
+    ...(isIndividual ? [...cp500JobsByYa.keys(), ...cp500PaymentsByYa.keys()] : []),
     ...manualByYa.keys(),
   ]);
 
@@ -274,16 +349,24 @@ export function buildConsolidatedYaSchedule(params: {
     const formEJob = pickBestFormEJob(formEJobsByYa.get(yaKey) ?? []);
     const cp204Rec = cp204RecordsByYa.get(yaKey);
     const cp204Job = cp204JobsByYa.get(yaKey);
+    const cp500Jobs = isIndividual ? cp500JobsByYa.get(yaKey) ?? [] : [];
+    const cp500Payments = isIndividual ? cp500PaymentsByYa.get(yaKey) ?? [] : [];
     const manual = manualByYa.get(yaKey);
 
-    const hasLinkedRecords = Boolean(primaryJob || formEJob || cp204Rec || cp204Job);
+    const hasLinkedRecords = Boolean(
+      primaryJob ||
+        formEJob ||
+        cp204Rec ||
+        cp204Job ||
+        (isIndividual && (cp500Jobs.length > 0 || cp500Payments.length > 0))
+    );
     const source: 'Linked' | 'Manual / Prior Agent' = hasLinkedRecords
       ? 'Linked'
       : 'Manual / Prior Agent';
 
     // YA Sequence
     let yaSequence = (primaryJob?.yaSequence || manual?.yaSequence || '').trim();
-    if (!yaSequence) {
+    if (!yaSequence && !isIndividual) {
       if (firstYaKey && yaKey === firstYaKey) yaSequence = '1st';
       else if (secondYaKey && yaKey === secondYaKey) yaSequence = '2nd';
     }
@@ -334,82 +417,158 @@ export function buildConsolidatedYaSchedule(params: {
       }
     }
 
-    // CP204 / CP204A Estimate
+    // CP204 / CP204A Estimate (Corporate) OR CP500 / CP502 Estimate (Individual)
     let cp204Mode: 'amount' | 'sme-exempt' | 'na' = 'na';
     let cp204Estimate: number | null = null;
     let cp204Label = '';
     let cp204Status = '';
+    let cp500Original: number | null = null;
+    let cp502Revised: number | null = null;
+    let cp502SubmissionDate = '';
+    let cp500PaymentsTotalPaid = 0;
 
-    const isFirstOrSecondYa =
-      yaSequence.toLowerCase().startsWith('1') ||
-      yaSequence.toLowerCase().startsWith('2') ||
-      (Boolean(firstYaKey) && yaKey === firstYaKey) ||
-      (Boolean(secondYaKey) && yaKey === secondYaKey);
+    const cp502Job = isIndividual
+      ? pickLatestJobByUpdated(cp500Jobs.filter((j) => j.jobType === 'CP502' || j.formType === 'CP502'))
+      : undefined;
+    const cp500Job = isIndividual
+      ? pickLatestJobByUpdated(cp500Jobs.filter((j) => j.jobType === 'CP500' || j.formType === 'CP500'))
+      : undefined;
 
-    if (cp204Rec) {
-      cp204Status = (cp204Rec.status || '').trim();
-      const computedLatest = computeCp204CurrentEstimatedTax(
-        cp204Rec.originalEstimatedTax,
-        cp204Rec.revisions
-      );
-      const effectiveEst =
-        safeNum(cp204Rec.currentEstimatedTax) > 0
-          ? safeNum(cp204Rec.currentEstimatedTax)
-          : computedLatest;
+    if (isIndividual) {
+      const cp500PaymentsTotalDue =
+        Math.round(
+          cp500Payments.reduce((sum, p) => sum + Math.max(0, safeNum(p.amountDue)), 0) * 100
+        ) / 100;
+      cp500PaymentsTotalPaid =
+        Math.round(
+          cp500Payments.reduce((sum, p) => sum + Math.max(0, safeNum(p.amountPaid)), 0) * 100
+        ) / 100;
 
-      if (
-        effectiveEst <= 0 &&
-        isSmeExemptText(`${cp204Rec.status || ''} ${cp204Rec.remarks || ''}`)
-      ) {
-        cp204Mode = 'sme-exempt';
-        cp204Label = 'SME Exempt';
-      } else {
+      const jobOrigAmt = extractCp500JobAmount(cp500Job);
+      const jobRevAmt = extractCp500JobAmount(cp502Job);
+      const manualOrigAmt = parseOptionalMoney(manual?.cp500Original);
+      const manualRevAmt = parseOptionalMoney(manual?.cp502Revised);
+      const manualFallbackAmt = parseOptionalMoney(manual?.cp204Estimate);
+
+      cp500Original =
+        jobOrigAmt !== null
+          ? jobOrigAmt
+          : cp500PaymentsTotalDue > 0
+          ? cp500PaymentsTotalDue
+          : manualOrigAmt !== null && manualOrigAmt > 0
+          ? manualOrigAmt
+          : null;
+
+      cp502Revised =
+        jobRevAmt !== null
+          ? jobRevAmt
+          : manualRevAmt !== null && manualRevAmt > 0
+          ? manualRevAmt
+          : null;
+
+      cp502SubmissionDate =
+        (cp502Job?.submissionDate || cp502Job?.completedDate || '').trim() ||
+        (manual?.cp502SubmissionDate || '').trim();
+
+      const resolvedCp500Status = (
+        cp502Job?.submissionStatus ||
+        cp502Job?.status ||
+        cp500Job?.submissionStatus ||
+        cp500Job?.status ||
+        manual?.cp500Status ||
+        ''
+      ).trim();
+      cp204Status = resolvedCp500Status;
+
+      if (cp502Revised !== null && cp502Revised > 0) {
         cp204Mode = 'amount';
-        cp204Estimate = effectiveEst;
-        cp204Label = getLatestApprovedRevisionLabel(cp204Rec);
-      }
-    } else if (cp204Job) {
-      cp204Status = (cp204Job.status || '').trim();
-      const jobEst =
-        safeNum(cp204Job.cp204Revised11th) ||
-        safeNum(cp204Job.cp204Revised9th) ||
-        safeNum(cp204Job.cp204Revised6th) ||
-        safeNum(cp204Job.cp204Estimate);
-      if (jobEst <= 0 && isSmeExemptText(`${cp204Job.status || ''} ${cp204Job.remarks || ''}`)) {
-        cp204Mode = 'sme-exempt';
-        cp204Label = 'SME Exempt';
-      } else if (jobEst > 0) {
+        cp204Estimate = cp502Revised;
+        cp204Label = 'CP502 Revised (30 Jun)';
+      } else if (cp500Original !== null && cp500Original > 0) {
         cp204Mode = 'amount';
-        cp204Estimate = jobEst;
-        cp204Label = cp204Job.cp204Revised11th
-          ? 'CP204A (11th Mth)'
-          : cp204Job.cp204Revised9th
-          ? 'CP204A (9th Mth)'
-          : cp204Job.cp204Revised6th
-          ? 'CP204A (6th Mth)'
-          : 'Original CP204';
+        cp204Estimate = cp500Original;
+        cp204Label = 'Original CP500';
+      } else if (manualFallbackAmt !== null && manualFallbackAmt > 0) {
+        cp204Mode = 'amount';
+        cp204Estimate = manualFallbackAmt;
+        cp204Label = 'Original CP500';
+      } else if (cp502Job) {
+        cp204Label = 'CP502 Revised (30 Jun)';
+      } else if (cp500Job || cp500Payments.length > 0) {
+        cp204Label = 'Original CP500';
       }
-    } else if (manual) {
-      if (manual.cp204Exempt) {
-        cp204Mode = 'sme-exempt';
-        cp204Label = 'SME Exempt';
-      } else {
-        const parsedManualCp = parseOptionalMoney(manual.cp204Estimate);
-        if (parsedManualCp !== null) {
-          cp204Mode = 'amount';
-          cp204Estimate = parsedManualCp;
-          cp204Label = 'Prior Agent';
-        } else if (isSmeClient && isFirstOrSecondYa) {
+    } else {
+      const isFirstOrSecondYa =
+        yaSequence.toLowerCase().startsWith('1') ||
+        yaSequence.toLowerCase().startsWith('2') ||
+        (Boolean(firstYaKey) && yaKey === firstYaKey) ||
+        (Boolean(secondYaKey) && yaKey === secondYaKey);
+
+      if (cp204Rec) {
+        cp204Status = (cp204Rec.status || '').trim();
+        const computedLatest = computeCp204CurrentEstimatedTax(
+          cp204Rec.originalEstimatedTax,
+          cp204Rec.revisions
+        );
+        const effectiveEst =
+          safeNum(cp204Rec.currentEstimatedTax) > 0
+            ? safeNum(cp204Rec.currentEstimatedTax)
+            : computedLatest;
+
+        if (
+          effectiveEst <= 0 &&
+          isSmeExemptText(`${cp204Rec.status || ''} ${cp204Rec.remarks || ''}`)
+        ) {
           cp204Mode = 'sme-exempt';
-          cp204Label = 'SME 2-Yr Exempt';
+          cp204Label = 'SME Exempt';
+        } else {
+          cp204Mode = 'amount';
+          cp204Estimate = effectiveEst;
+          cp204Label = getLatestApprovedRevisionLabel(cp204Rec);
         }
+      } else if (cp204Job) {
+        cp204Status = (cp204Job.status || '').trim();
+        const jobEst =
+          safeNum(cp204Job.cp204Revised11th) ||
+          safeNum(cp204Job.cp204Revised9th) ||
+          safeNum(cp204Job.cp204Revised6th) ||
+          safeNum(cp204Job.cp204Estimate);
+        if (jobEst <= 0 && isSmeExemptText(`${cp204Job.status || ''} ${cp204Job.remarks || ''}`)) {
+          cp204Mode = 'sme-exempt';
+          cp204Label = 'SME Exempt';
+        } else if (jobEst > 0) {
+          cp204Mode = 'amount';
+          cp204Estimate = jobEst;
+          cp204Label = cp204Job.cp204Revised11th
+            ? 'CP204A (11th Mth)'
+            : cp204Job.cp204Revised9th
+            ? 'CP204A (9th Mth)'
+            : cp204Job.cp204Revised6th
+            ? 'CP204A (6th Mth)'
+            : 'Original CP204';
+        }
+      } else if (manual) {
+        if (manual.cp204Exempt) {
+          cp204Mode = 'sme-exempt';
+          cp204Label = 'SME Exempt';
+        } else {
+          const parsedManualCp = parseOptionalMoney(manual.cp204Estimate);
+          if (parsedManualCp !== null) {
+            cp204Mode = 'amount';
+            cp204Estimate = parsedManualCp;
+            cp204Label = 'Prior Agent';
+          } else if (isSmeClient && isFirstOrSecondYa) {
+            cp204Mode = 'sme-exempt';
+            cp204Label = 'SME 2-Yr Exempt';
+          }
+        }
+      } else if (isSmeClient && isFirstOrSecondYa) {
+        cp204Mode = 'sme-exempt';
+        cp204Label = 'SME 2-Yr Exempt';
       }
-    } else if (isSmeClient && isFirstOrSecondYa) {
-      cp204Mode = 'sme-exempt';
-      cp204Label = 'SME 2-Yr Exempt';
     }
 
-    // Total Tax, Less CP204 Payment, Under Estimate Penalty, Balance Tax Payable & Section 107C(10) >30% Variance Check
+    // Total Tax, Less CP204/CP500 Payment, Under Estimate Penalty, Balance Tax Payable & Section 107C(10)/107B(4) >30% Variance Check
     let totalTax: number | null = null;
     let cp204Payment: number | null = null;
     let underEstimatePenalty: number | null = null;
@@ -454,19 +613,42 @@ export function buildConsolidatedYaSchedule(params: {
       finalTaxPayable = parseOptionalMoney(manual.taxPayable);
     }
 
-    // Section 107C(10) variance check compares Total Tax (RM) against CP204 / CP204A Estimate
+    // For Individual clients, fall back to linked CP500 Instalment paid total if CP500 Paid isn't explicitly set
+    if (isIndividual && cp204Payment === null && cp500PaymentsTotalPaid > 0) {
+      cp204Payment = cp500PaymentsTotalPaid;
+    }
+    if (
+      isIndividual &&
+      finalTaxPayable === null &&
+      totalTax !== null &&
+      cp204Payment !== null
+    ) {
+      finalTaxPayable = Number((totalTax - cp204Payment + (underEstimatePenalty ?? 0)).toFixed(2));
+    }
+
+    // Section 107C(10) (Corporate) / Section 107B(4) (Individual) >30% variance check
+    const effectiveActualTax =
+      totalTax !== null && totalTax > 0
+        ? totalTax
+        : isIndividual && finalTaxPayable !== null && finalTaxPayable > 0
+        ? finalTaxPayable + (cp204Payment ?? 0)
+        : null;
+
     const hasSection107CVariance = Boolean(
       cp204Mode === 'amount' &&
         cp204Estimate !== null &&
         cp204Estimate > 0 &&
-        totalTax !== null &&
-        totalTax > 0 &&
-        (totalTax - cp204Estimate) / totalTax > 0.3
+        effectiveActualTax !== null &&
+        effectiveActualTax > 0 &&
+        (effectiveActualTax - cp204Estimate) / effectiveActualTax > 0.3
     );
 
     const variancePct =
-      hasSection107CVariance && cp204Estimate !== null && totalTax !== null && totalTax > 0
-        ? Math.round(((totalTax - cp204Estimate) / totalTax) * 1000) / 10
+      hasSection107CVariance &&
+      cp204Estimate !== null &&
+      effectiveActualTax !== null &&
+      effectiveActualTax > 0
+        ? Math.round(((effectiveActualTax - cp204Estimate) / effectiveActualTax) * 1000) / 10
         : null;
 
     // Form E (Employer Return)
@@ -507,6 +689,8 @@ export function buildConsolidatedYaSchedule(params: {
 
     if (primaryJob?.remarks) pushUnique('', primaryJob.remarks);
     if (cp204Rec?.remarks) pushUnique('CP204', cp204Rec.remarks);
+    if (cp502Job?.remarks) pushUnique('CP502', cp502Job.remarks);
+    if (cp500Job?.remarks) pushUnique('CP500', cp500Job.remarks);
     if (formEJob?.remarks) pushUnique('Form E', formEJob.remarks);
     if (manual?.remarks) pushUnique(hasLinkedRecords ? 'Prior Note' : '', manual.remarks);
 
@@ -532,6 +716,9 @@ export function buildConsolidatedYaSchedule(params: {
       cp204Estimate,
       cp204Label,
       cp204Status,
+      cp500Original,
+      cp502Revised,
+      cp502SubmissionDate,
       totalTax,
       cp204Payment,
       underEstimatePenalty,
@@ -553,6 +740,26 @@ export function buildConsolidatedYaSchedule(params: {
 
   // Include any brand-new manual rows with blank YA at top so user can fill them in
   for (const m of blankYaManuals) {
+    const manualOrig = parseOptionalMoney(m.cp500Original);
+    const manualRev = parseOptionalMoney(m.cp502Revised);
+    const manualCp = parseOptionalMoney(m.cp204Estimate);
+    const blankEst = isIndividual
+      ? manualRev !== null && manualRev > 0
+        ? manualRev
+        : manualOrig !== null && manualOrig > 0
+        ? manualOrig
+        : manualCp
+      : manualCp;
+    const blankLabel = isIndividual
+      ? manualRev !== null && manualRev > 0
+        ? 'CP502 Revised (30 Jun)'
+        : manualOrig !== null && manualOrig > 0
+        ? 'Original CP500'
+        : ''
+      : m.cp204Exempt
+      ? 'SME Exempt'
+      : 'Prior Agent';
+
     rows.unshift({
       rowKey: `manual_${m.id}`,
       ya: '',
@@ -561,7 +768,7 @@ export function buildConsolidatedYaSchedule(params: {
       source: 'Manual / Prior Agent',
       hasLinkedRecords: false,
       manualItem: m,
-      formType: m.formType || 'Form C',
+      formType: m.formType || (isIndividual ? 'Form B' : 'Form C'),
       finalDeadline: m.filingDueDate || '',
       deadlineStage: null,
       overdueDays: 0,
@@ -569,10 +776,18 @@ export function buildConsolidatedYaSchedule(params: {
       formCStatus: m.yaStatus || '',
       mitrsStatus: m.mitrsStatus || '',
       jobStatus: m.yaStatus || '',
-      cp204Mode: m.cp204Exempt ? 'sme-exempt' : parseOptionalMoney(m.cp204Estimate) !== null ? 'amount' : 'na',
-      cp204Estimate: parseOptionalMoney(m.cp204Estimate),
-      cp204Label: m.cp204Exempt ? 'SME Exempt' : 'Prior Agent',
-      cp204Status: '',
+      cp204Mode:
+        !isIndividual && m.cp204Exempt
+          ? 'sme-exempt'
+          : blankEst !== null && blankEst > 0
+          ? 'amount'
+          : 'na',
+      cp204Estimate: blankEst,
+      cp204Label: blankLabel,
+      cp204Status: isIndividual ? m.cp500Status || '' : '',
+      cp500Original: manualOrig,
+      cp502Revised: manualRev,
+      cp502SubmissionDate: m.cp502SubmissionDate || '',
       totalTax: parseOptionalMoney(m.totalTax),
       cp204Payment: parseOptionalMoney(m.cp204Payment),
       underEstimatePenalty: parseOptionalMoney(m.underEstimatePenalty),
@@ -643,6 +858,7 @@ export function printClientComplianceHistory(
   clientInfo: ClientPrintSummary,
   rows: ConsolidatedYaRow[]
 ): void {
+  const isIndividual = clientInfo.category === 'Individual';
   const generatedAt = new Date().toLocaleString('en-MY', {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -658,7 +874,7 @@ export function printClientComplianceHistory(
               <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;font-size:10.5px;color:#0f172a;">
                 YA ${escapeHtml(row.ya || '—')}
                 ${
-                  row.yaSequence
+                  !isIndividual && row.yaSequence
                     ? ` ${pillHtml(row.yaSequence, '#e0f2fe', '#bae6fd', '#0369a1')}`
                     : ''
                 }
@@ -672,12 +888,22 @@ export function printClientComplianceHistory(
               </div>
             `;
 
-            // Col 2: Form C & MITRS
+            // Col 2: Form C & MITRS OR Personal Return (B / BE / M)
             const dueStr = row.finalDeadline ? formatDateDDMMYYYY(row.finalDeadline) : '—';
             const subStr = row.formCSubmittedDate
               ? formatDateDDMMYYYY(row.formCSubmittedDate)
               : '—';
             const formCCol = `
+              ${
+                isIndividual && row.formType
+                  ? `<div style="margin-bottom:2px;">${pillHtml(
+                      row.formType,
+                      '#f1f5f9',
+                      '#cbd5e1',
+                      '#334155'
+                    )}</div>`
+                  : ''
+              }
               <div><strong>Due:</strong> <span class="mono">${escapeHtml(dueStr)}</span>${
                 row.deadlineStage
                   ? ` ${pillHtml(row.deadlineStage, '#f0fdfa', '#99f6e4', '#115e59')}`
@@ -693,7 +919,7 @@ export function printClientComplianceHistory(
               <div style="margin-top:3px;display:flex;flex-wrap:wrap;gap:3px;align-items:center;">
                 ${row.jobStatus ? statusPillHtml(row.jobStatus) : ''}
                 ${
-                  row.mitrsStatus
+                  !isIndividual && row.mitrsStatus
                     ? pillHtml(
                         `MITRS: ${row.mitrsStatus}`,
                         row.mitrsStatus.toLowerCase().includes('submit') ? '#d1fae5' : '#f1f5f9',
@@ -705,7 +931,7 @@ export function printClientComplianceHistory(
               </div>
             `;
 
-            // Col 3: CP204 / CP204A Estimate
+            // Col 3: CP204 / CP204A Estimate OR CP500 / CP502 Estimate
             let cp204Col = '<span style="color:#94a3b8;">—</span>';
             if (row.cp204Mode === 'amount' && row.cp204Estimate !== null) {
               cp204Col = `
@@ -719,14 +945,42 @@ export function printClientComplianceHistory(
                       )}</div>`
                     : ''
                 }
+                ${
+                  isIndividual &&
+                  row.cp502Revised &&
+                  row.cp500Original &&
+                  row.cp500Original !== row.cp502Revised
+                    ? `<div class="mono" style="font-size:7.5px;color:#64748b;margin-top:1px;">Orig CP500: ${escapeHtml(
+                        formatCurrencyRM(row.cp500Original)
+                      )}</div>`
+                    : ''
+                }
+                ${
+                  isIndividual && row.cp502SubmissionDate
+                    ? `<div class="mono" style="font-size:7.5px;color:#0369a1;margin-top:1px;">CP502 Sub: ${escapeHtml(
+                        formatDateDDMMYYYY(row.cp502SubmissionDate)
+                      )}</div>`
+                    : ''
+                }
               `;
             } else if (row.cp204Mode === 'sme-exempt') {
               cp204Col = pillHtml(row.cp204Label || 'SME Exempt', '#ecfdf5', '#a7f3d0', '#065f46');
+            } else if (isIndividual && (row.cp204Label || row.cp204Status)) {
+              cp204Col = `
+                ${
+                  row.cp204Label
+                    ? `<div style="font-size:8px;font-weight:600;color:#334155;">${escapeHtml(
+                        row.cp204Label
+                      )}</div>`
+                    : ''
+                }
+                ${row.cp204Status ? `<div style="margin-top:2px;">${statusPillHtml(row.cp204Status)}</div>` : ''}
+              `;
             } else {
               cp204Col = pillHtml('N/A', '#f1f5f9', '#cbd5e1', '#64748b');
             }
 
-            // Col 4: Balance Tax & s.107C Check
+            // Col 4: Balance Tax & s.107C / s.107B Check
             const hasAnyTax =
               row.finalTaxPayable !== null ||
               (row.totalTax !== null && row.totalTax > 0) ||
@@ -746,9 +1000,9 @@ export function printClientComplianceHistory(
                 }
                 ${
                   row.cp204Payment !== null && row.cp204Payment > 0
-                    ? `<div class="mono" style="font-size:8px;color:#0f766e;margin-top:1px;">Less CP204: ${escapeHtml(
-                        formatCurrencyRM(row.cp204Payment)
-                      )}</div>`
+                    ? `<div class="mono" style="font-size:8px;color:#0f766e;margin-top:1px;">${
+                        isIndividual ? 'Less CP500' : 'Less CP204'
+                      }: ${escapeHtml(formatCurrencyRM(row.cp204Payment))}</div>`
                     : ''
                 }
                 ${
@@ -910,7 +1164,11 @@ export function printClientComplianceHistory(
   <div class="header">
     <div>
       <h1 class="title">Client Multi-Year Tax Compliance History</h1>
-      <div class="subtitle">Consolidated Form C / MITRS, CP204 / CP204A Estimate &amp; Section 107C Variance, and Form E Schedule</div>
+      <div class="subtitle">${
+        isIndividual
+          ? 'Consolidated Personal Return (Form B / BE / M), CP500 / CP502 Estimate &amp; Section 107B Variance, and Form E Schedule'
+          : 'Consolidated Form C / MITRS, CP204 / CP204A Estimate &amp; Section 107C Variance, and Form E Schedule'
+      }</div>
     </div>
     <div class="meta">
       <div><strong>TJW Group · TPMS</strong></div>
@@ -928,12 +1186,16 @@ export function printClientComplianceHistory(
       <div class="profile-item-val mono">${escapeHtml(clientInfo.tin || '—')}</div>
     </div>
     <div>
-      <div class="profile-item-label">SSM / Company No.</div>
+      <div class="profile-item-label">${isIndividual ? 'IC / Passport No.' : 'SSM / Company No.'}</div>
       <div class="profile-item-val mono">${escapeHtml(clientInfo.companyNo || '—')}</div>
     </div>
     <div>
-      <div class="profile-item-label">FYE</div>
-      <div class="profile-item-val mono">${escapeHtml(clientInfo.fye ? `Month ${clientInfo.fye}` : '—')}</div>
+      <div class="profile-item-label">${isIndividual ? 'Category' : 'FYE'}</div>
+      <div class="profile-item-val mono">${
+        isIndividual
+          ? 'Individual'
+          : escapeHtml(clientInfo.fye ? `Month ${clientInfo.fye}` : '—')
+      }</div>
     </div>
     <div>
       <div class="profile-item-label">Status / PIC</div>
@@ -945,9 +1207,9 @@ export function printClientComplianceHistory(
     <thead>
       <tr>
         <th style="width:12%;">YA &amp; Source</th>
-        <th style="width:27%;">Form C &amp; MITRS</th>
-        <th style="width:15%;text-align:right;">CP204 / CP204A Est.</th>
-        <th style="width:15%;text-align:right;">Balance Tax &amp; s.107C</th>
+        <th style="width:27%;">${isIndividual ? 'Personal Return (B / BE / M)' : 'Form C &amp; MITRS'}</th>
+        <th style="width:15%;text-align:right;">${isIndividual ? 'CP500 / CP502 Est.' : 'CP204 / CP204A Est.'}</th>
+        <th style="width:15%;text-align:right;">${isIndividual ? 'Balance Tax &amp; s.107B' : 'Balance Tax &amp; s.107C'}</th>
         <th style="width:13%;">Form E</th>
         <th style="width:18%;">Remarks</th>
       </tr>
@@ -958,7 +1220,11 @@ export function printClientComplianceHistory(
   </table>
 
   <div class="footer-note">
-    <span>Section 107C(10) Variance Check flags YAs where (Total Tax − CP204 Estimate) / Total Tax &gt; 30%.</span>
+    <span>${
+      isIndividual
+        ? 'Section 107B(4) Variance Check flags YAs where (Total Tax − CP500 / CP502 Estimate) / Total Tax &gt; 30%.'
+        : 'Section 107C(10) Variance Check flags YAs where (Total Tax − CP204 Estimate) / Total Tax &gt; 30%.'
+    }</span>
     <span>Confidential — For Partner Review &amp; Client Compliance Meetings</span>
   </div>
 </body>
