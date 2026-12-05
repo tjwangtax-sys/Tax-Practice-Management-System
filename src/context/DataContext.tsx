@@ -1514,9 +1514,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : existingDocId || `STF_${sanitizeDocId(staffIdClean || 'STAFF')}`;
       const ref = doc(db, 'staff', targetDocId);
       const isMigratingPlaceholder = Boolean(isEdit && existingDocId && existingDocId !== targetDocId);
+      const existingStaffRec = existingDocId
+        ? staff.find((s) => s.id === existingDocId)
+        : undefined;
 
       try {
         if (isEdit && !isMigratingPlaceholder) {
+          // updateDoc preserves existing lastLoginAt, uid, noLogin, and createdAt untouched
           await updateDoc(ref, {
             staffId: staffIdClean,
             staffName: clampStr(member.staffName, 120),
@@ -1531,7 +1535,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           });
         } else {
-          await setDoc(ref, {
+          const resolvedLastLoginAt = member.lastLoginAt ?? existingStaffRec?.lastLoginAt;
+          const resolvedNoLogin = member.noLogin ?? existingStaffRec?.noLogin;
+          const createPayload: Record<string, unknown> = {
             staffId: staffIdClean,
             staffName: clampStr(member.staffName, 120),
             email: normalizedEmail,
@@ -1542,10 +1548,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             phone: clampStr(member.phone, 40),
             joinDate: clampStr(member.joinDate, 20),
             leaveDate: clampStr(member.leaveDate, 20),
-            uid: clampStr(member.uid, 128),
-            createdAt: serverTimestamp(),
+            uid: clampStr(member.uid || existingStaffRec?.uid, 128),
+            createdAt: existingStaffRec?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (resolvedLastLoginAt) {
+            createPayload.lastLoginAt = resolvedLastLoginAt;
+          }
+          if (typeof resolvedNoLogin === 'boolean') {
+            createPayload.noLogin = resolvedNoLogin;
+          }
+          await setDoc(ref, createPayload);
           if (isMigratingPlaceholder && existingDocId) {
             await deleteDoc(doc(db, 'staff', existingDocId));
           }
@@ -1569,7 +1582,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     },
-    [writeAuditLog]
+    [staff, writeAuditLog]
   );
 
   const deleteStaffMember = useCallback(

@@ -111,7 +111,7 @@ service cloud.firestore {
       return k.hasAll(['staffId', 'staffName', 'email', 'role', 'active'])
         && k.hasOnly([
           'staffId', 'staffName', 'email', 'role', 'active', 'noLogin',
-          'department', 'designation', 'phone', 'joinDate', 'leaveDate', 'uid', 'createdAt', 'updatedAt'
+          'department', 'designation', 'phone', 'joinDate', 'leaveDate', 'uid', 'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && !k.hasAny(['password', 'passwordHash', 'passwordSalt'])
         && d.staffId is string && d.staffId.size() >= 1 && d.staffId.size() <= 32
@@ -126,6 +126,7 @@ service cloud.firestore {
         && (!('joinDate' in d) || (d.joinDate is string && d.joinDate.size() <= 20))
         && (!('leaveDate' in d) || (d.leaveDate is string && d.leaveDate.size() <= 20))
         && (!('uid' in d) || (d.uid is string && d.uid.size() <= 128))
+        && (!('lastLoginAt' in d) || d.lastLoginAt is timestamp)
         && (!('createdAt' in d) || d.createdAt is timestamp)
         && (!('updatedAt' in d) || d.updatedAt is timestamp);
     }
@@ -247,8 +248,9 @@ service cloud.firestore {
             && existing().active == true
             && existing().email is string
             && existing().email.lower() == userEmailLower()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt'])
-            && incoming().uid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'lastLoginAt', 'updatedAt'])
+            && (!('uid' in incoming().diff(existing()).affectedKeys()) || incoming().uid == request.auth.uid)
+            && (!('lastLoginAt' in incoming().diff(existing()).affectedKeys()) || incoming().lastLoginAt == request.time))
         );
       allow delete: if isVerifiedUser() && isValidId(sKey) && isManagerOrAdmin();
     }
@@ -476,7 +478,11 @@ service cloud.firestore {
         && isValidAuditLog(incoming())
         && incoming().userEmail.lower() == userEmailLower()
         && incoming().timestamp == request.time
-        && (isOperationalAdmin() || isWorkingStaff());
+        && (
+          isOperationalAdmin()
+          || isWorkingStaff()
+          || (isActiveStaff() && incoming().action == 'SIGN_IN')
+        );
       allow update, delete: if false;
     }
   }

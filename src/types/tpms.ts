@@ -246,6 +246,7 @@ export interface StaffMember {
   joinDate?: string;
   leaveDate?: string;
   uid?: string;
+  lastLoginAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

@@ -7,7 +7,7 @@ import {
   sendEmailVerification,
   signOut,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -17,7 +17,39 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
-import { clampStr, StaffMember, StaffRole } from '../types/tpms';
+import { clampStr, sanitizeDocId, StaffMember, StaffRole } from '../types/tpms';
+
+const LAST_LOGIN_THROTTLE_MS = 10 * 60 * 1000;
+
+async function recordSignInAuditLog(
+  signedInUser: User | null | undefined,
+  method: 'Google' | 'Email/Password'
+): Promise<void> {
+  if (!signedInUser?.email || !signedInUser.emailVerified) return;
+  const actorEmail = clampStr(signedInUser.email.trim(), 160);
+  if (actorEmail.length < 3) return;
+  const actorName = clampStr(
+    signedInUser.displayName || actorEmail.split('@')[0] || 'Staff',
+    120
+  );
+  const staffKey = emailToStaffKey(actorEmail.toLowerCase());
+  const logId = sanitizeDocId(
+    `AUD_LOGIN_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  try {
+    await setDoc(doc(db, 'auditLogs', logId), {
+      timestamp: serverTimestamp(),
+      userEmail: actorEmail,
+      userName: actorName,
+      module: 'Authentication',
+      action: 'SIGN_IN',
+      recordId: clampStr(staffKey, 128) || 'STAFF',
+      details: clampStr(`Signed in via ${method} (${actorName}, ${actorEmail})`, 1500),
+    });
+  } catch {
+    // Non-blocking best-effort audit entry; never interrupt sign-in
+  }
+}
 
 export type AuthAccessStatus =
   | 'loading'
@@ -87,16 +119,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
-        // Bind UID once if missing
-        if (!member.uid) {
+        // Bind UID if missing and refresh lastLoginAt if missing or > 10 minutes old
+        const lastLoginMs =
+          member.lastLoginAt && typeof member.lastLoginAt.toMillis === 'function'
+            ? member.lastLoginAt.toMillis()
+            : 0;
+        const shouldUpdateLastLogin =
+          !lastLoginMs || Date.now() - lastLoginMs > LAST_LOGIN_THROTTLE_MS;
+        const needsUidBind = !member.uid;
+
+        if (needsUidBind || shouldUpdateLastLogin) {
+          const patch: Record<string, unknown> = {
+            updatedAt: serverTimestamp(),
+          };
+          if (needsUidBind) {
+            patch.uid = clampStr(firebaseUser.uid, 128);
+          }
+          if (shouldUpdateLastLogin) {
+            patch.lastLoginAt = serverTimestamp();
+          }
           try {
-            await updateDoc(staffRef, {
-              uid: clampStr(firebaseUser.uid, 128),
-              updatedAt: serverTimestamp(),
-            });
-            member.uid = firebaseUser.uid;
+            await updateDoc(staffRef, patch);
+            if (needsUidBind) member.uid = firebaseUser.uid;
+            if (shouldUpdateLastLogin) member.lastLoginAt = Timestamp.now();
           } catch {
-            // Non-fatal if update fails for Report Viewer or concurrent write
+            // Non-fatal if offline, restricted, or concurrent write
           }
         }
 
@@ -117,6 +164,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           designation: 'Managing Partner / Admin',
           phone: '',
           uid: clampStr(firebaseUser.uid, 128),
+          lastLoginAt: serverTimestamp(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -132,6 +180,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           designation: bootstrapPayload.designation,
           phone: '',
           uid: firebaseUser.uid,
+          lastLoginAt: Timestamp.now(),
         });
         setAccessStatus('authorized');
         return;
@@ -159,7 +208,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      void recordSignInAuditLog(cred.user, 'Google');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (!msg.includes('popup-closed-by-user')) {
@@ -172,7 +222,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithEmail = useCallback(async (email: string, password: string) => {
     setAuthError(null);
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      void recordSignInAuditLog(cred.user, 'Email/Password');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code ?? '';
       if (code === 'auth/operation-not-allowed') {

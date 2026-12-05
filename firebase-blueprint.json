@@ -17,6 +17,7 @@
         "joinDate": { "type": "string", "maxLength": 20, "description": "Employment join date (YYYY-MM-DD)" },
         "leaveDate": { "type": "string", "maxLength": 20, "description": "Employment leave / resign date (YYYY-MM-DD)" },
         "uid": { "type": "string", "maxLength": 128, "description": "Linked Firebase Auth UID" },
+        "lastLoginAt": { "type": "string", "format": "date-time", "description": "Timestamp of last authorized sign-in" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

@@ -49,8 +49,27 @@ const STAFF_COLUMNS: ColumnDef[] = [
   { key: 'phone', label: 'Phone', defaultVisible: false },
   { key: 'joinDate', label: 'Join Date', defaultVisible: true },
   { key: 'leaveDate', label: 'Leave Date', defaultVisible: true },
+  { key: 'lastLoginAt', label: 'Last Login', defaultVisible: true },
   { key: 'active', label: 'Status', defaultVisible: true },
 ];
+
+function formatStaffLastLogin(s: StaffMember): string {
+  if (s.noLogin) return 'No Login';
+  const ts = s.lastLoginAt;
+  if (!ts || typeof ts.toDate !== 'function') return 'Never logged in';
+  const dt = ts.toDate();
+  if (Number.isNaN(dt.getTime())) return 'Never logged in';
+  return dt
+    .toLocaleString('en-GB', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+    .replace(',', '');
+}
 
 const SETTINGS_COLUMNS: ColumnDef[] = [
   { key: 'group', label: 'Group', defaultVisible: true },
@@ -189,6 +208,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       phone: (s: StaffMember) => s.phone ?? '',
       joinDate: (s: StaffMember) => (s.joinDate ? formatDateDDMMYYYY(s.joinDate) : ''),
       leaveDate: (s: StaffMember) => (s.leaveDate ? formatDateDDMMYYYY(s.leaveDate) : ''),
+      lastLoginAt: (s: StaffMember) => formatStaffLastLogin(s),
       active: (s: StaffMember) => (s.active ? 'Active' : 'Inactive'),
     }),
     []
@@ -285,6 +305,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
         {
           ...staffForm,
           uid: editingStaff?.uid ?? '',
+          lastLoginAt: editingStaff?.lastLoginAt,
+          noLogin: editingStaff?.noLogin,
         },
         Boolean(editingStaff),
         editingStaff?.id
@@ -729,6 +751,9 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                 visibleStaffCols,
                 displayedStaff.map((s) => ({
                   ...s,
+                  joinDate: s.joinDate ? formatDateDDMMYYYY(s.joinDate) : '',
+                  leaveDate: s.leaveDate ? formatDateDDMMYYYY(s.leaveDate) : '',
+                  lastLoginAt: formatStaffLastLogin(s),
                   active: s.active ? 'Active' : 'Inactive',
                 }))
               )
@@ -742,6 +767,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   ...s,
                   joinDate: s.joinDate ? formatDateDDMMYYYY(s.joinDate) : '—',
                   leaveDate: s.leaveDate ? formatDateDDMMYYYY(s.leaveDate) : '—',
+                  lastLoginAt: formatStaffLastLogin(s),
                   active: s.active ? 'Active' : 'Inactive',
                 })),
                 false
@@ -756,6 +782,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   ...s,
                   joinDate: s.joinDate ? formatDateDDMMYYYY(s.joinDate) : '—',
                   leaveDate: s.leaveDate ? formatDateDDMMYYYY(s.leaveDate) : '—',
+                  lastLoginAt: formatStaffLastLogin(s),
                   active: s.active ? 'Active' : 'Inactive',
                 })),
                 true
@@ -928,6 +955,21 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                               </span>
                             ) : (
                               '—'
+                            )}
+                          </td>
+                        )}
+                        {staffColVis.visibleColumns.lastLoginAt && (
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {s.noLogin ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[11px] font-medium">
+                                No Login
+                              </span>
+                            ) : s.lastLoginAt && typeof s.lastLoginAt.toDate === 'function' ? (
+                              <span className="font-mono tabular-nums text-slate-700">
+                                {formatStaffLastLogin(s)}
+                              </span>
+                            ) : (
+                              <span className="italic text-slate-400">Never logged in</span>
                             )}
                           </td>
                         )}
