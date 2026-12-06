@@ -228,6 +228,7 @@ export const INDIVIDUAL_INCOME_TYPES = [
   'Partnership',
   'Rental / Investment',
   'Non-Resident (Form M)',
+  'Deceased Person (Form TP)',
 ] as const;
 
 export type IndividualIncomeType = (typeof INDIVIDUAL_INCOME_TYPES)[number];
@@ -278,6 +279,8 @@ export interface BusinessHistoryItem {
 
 export interface RelatedPersonItem {
   id: string;
+  linkedClientDocId?: string;
+  linkedClientId?: string;
   personName: string;
   personNo: string;
   tin: string;

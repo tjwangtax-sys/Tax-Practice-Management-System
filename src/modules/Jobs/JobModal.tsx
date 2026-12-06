@@ -47,6 +47,7 @@ import {
   getOverdueDays,
   getPrimaryOperatingBusiness,
   getStagePillClasses,
+  hasIndividualBusinessIncomeSource,
   inferModuleFromJobType,
   isFormCJob,
   isIndividualCp500JobType,
@@ -138,7 +139,7 @@ const ADHOC_TASK_TYPES: JobType[] = [
 function formatJobTypeOptionLabel(jt: JobType): string {
   switch (jt) {
     case 'Form TP':
-      return 'Form TP (Trust Body)';
+      return 'Form TP (Deceased Person / Trust Body)';
     case 'Form TF':
       return 'Form TF (Association / Pertubuhan)';
     case 'CP500':
@@ -448,6 +449,8 @@ export const JobModal: React.FC<JobModalProps> = ({
           letterDate: job.letterDate ?? '',
           responseDueDate: job.responseDueDate ?? '',
           responseSentDate: job.responseSentDate ?? '',
+        }, {
+          hasBusinessSource: hasIndividualBusinessIncomeSource(linkedClient),
         })
       );
     } else {
@@ -471,12 +474,27 @@ export const JobModal: React.FC<JobModalProps> = ({
       );
       const normalized = formatFyeTwoDigit(resolvedFye) || resolvedFye;
       if (!normalized) return prev;
-      return applyMalaysianJobRules({ ...prev, fye: normalized });
+      const matched = findMatchedClient(prev, clientLookup);
+      return applyMalaysianJobRules(
+        { ...prev, fye: normalized },
+        { hasBusinessSource: hasIndividualBusinessIncomeSource(matched) }
+      );
     });
   }, [open, job, clientLookup]);
 
   // Live recalculated view of statutory deadlines & Form C/MITRS auto-status
-  const liveForm = useMemo(() => applyMalaysianJobRules(form), [form]);
+  const matchedFormClient = useMemo(
+    () => findMatchedClient(form, clientLookup),
+    [form, clientLookup]
+  );
+  const formHasBusinessSource = useMemo(
+    () => hasIndividualBusinessIncomeSource(matchedFormClient),
+    [matchedFormClient]
+  );
+  const liveForm = useMemo(
+    () => applyMalaysianJobRules(form, { hasBusinessSource: formHasBusinessSource }),
+    [form, formHasBusinessSource]
+  );
   const deadlineAnalysis = useMemo(() => analyzeJobDeadlines(liveForm), [liveForm]);
   const stageBadge = useMemo(
     () => getDeadlineStageBadge(deadlineAnalysis.winningRule),
@@ -682,15 +700,15 @@ export const JobModal: React.FC<JobModalProps> = ({
     recomputeBaseDeadlines = false,
     triggerSubmissionAutoStatus = false
   ) => {
-    setForm((prev) =>
-      applyMalaysianJobRules(
-        { ...prev, ...partial },
-        {
-          forceRecomputeBaseDeadlines: recomputeBaseDeadlines,
-          applySubmissionAutoStatus: triggerSubmissionAutoStatus,
-        }
-      )
-    );
+    setForm((prev) => {
+      const merged = { ...prev, ...partial };
+      const matched = findMatchedClient(merged, clientLookup);
+      return applyMalaysianJobRules(merged, {
+        forceRecomputeBaseDeadlines: recomputeBaseDeadlines,
+        applySubmissionAutoStatus: triggerSubmissionAutoStatus,
+        hasBusinessSource: hasIndividualBusinessIncomeSource(matched),
+      });
+    });
   };
 
   const patchTaxReconciliation = (
@@ -708,28 +726,35 @@ export const JobModal: React.FC<JobModalProps> = ({
           ? safeNum(partial.underEstimatePenalty)
           : safeNum(prev.underEstimatePenalty);
       const nextBalance = Number((nextTotal - nextCp204 + nextPenalty).toFixed(2));
-      return applyMalaysianJobRules({
-        ...prev,
-        ...partial,
-        finalTaxPayable: nextBalance,
-        taxPayable: nextBalance,
-      });
+      const matched = findMatchedClient(prev, clientLookup);
+      return applyMalaysianJobRules(
+        {
+          ...prev,
+          ...partial,
+          finalTaxPayable: nextBalance,
+          taxPayable: nextBalance,
+        },
+        { hasBusinessSource: hasIndividualBusinessIncomeSource(matched) }
+      );
     });
   };
 
   const handleRecomputeDeadlines = () => {
     if (effectiveReadOnly) return;
     setForm((prev) => {
+      const matchedClient = findMatchedClient(prev, clientLookup);
       let nextFye = prev.fye || '';
       if (extractFyeMonth(nextFye) === null) {
-        const matchedClient = findMatchedClient(prev, clientLookup);
         if (matchedClient?.fye) {
           nextFye = formatFyeTwoDigit(matchedClient.fye) || matchedClient.fye.trim();
         }
       }
       return applyMalaysianJobRules(
         { ...prev, fye: nextFye },
-        { forceRecomputeBaseDeadlines: true }
+        {
+          forceRecomputeBaseDeadlines: true,
+          hasBusinessSource: hasIndividualBusinessIncomeSource(matchedClient),
+        }
       );
     });
   };
@@ -791,7 +816,8 @@ export const JobModal: React.FC<JobModalProps> = ({
       : shouldAutoSelectIndividual
       ? (() => {
           const autoType = getDefaultIndividualJobType(found);
-          const dl = computeNonCorporateDeadlines('Individual', autoType, form.ya, false);
+          const hasBiz = hasIndividualBusinessIncomeSource(found);
+          const dl = computeNonCorporateDeadlines('Individual', autoType, form.ya, hasBiz);
           const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
             ? createDefaultDocumentsProvided('Individual', autoType)
             : form.documentsProvided;
@@ -802,6 +828,19 @@ export const JobModal: React.FC<JobModalProps> = ({
             originalStatutoryDeadline: dl.statutory,
             lhdnEot1: dl.grace,
             documentsProvided: nextDocs,
+          };
+        })()
+      : !job && form.jobType === 'Form TP'
+      ? (() => {
+          const dl = computeNonCorporateDeadlines(
+            'Individual',
+            'Form TP',
+            form.ya,
+            hasIndividualBusinessIncomeSource(found)
+          );
+          return {
+            originalStatutoryDeadline: dl.statutory,
+            lhdnEot1: dl.grace,
           };
         })()
       : {};
@@ -1368,7 +1407,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                   'Individual',
                                   autoType,
                                   form.ya,
-                                  false
+                                  hasIndividualBusinessIncomeSource(matched)
                                 );
                                 const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
                                   ? createDefaultDocumentsProvided('Individual', autoType)
@@ -1380,6 +1419,19 @@ export const JobModal: React.FC<JobModalProps> = ({
                                   originalStatutoryDeadline: dl.statutory,
                                   lhdnEot1: dl.grace,
                                   documentsProvided: nextDocs,
+                                };
+                              })()
+                            : !job && form.jobType === 'Form TP'
+                            ? (() => {
+                                const dl = computeNonCorporateDeadlines(
+                                  'Individual',
+                                  'Form TP',
+                                  form.ya,
+                                  hasIndividualBusinessIncomeSource(matched)
+                                );
+                                return {
+                                  originalStatutoryDeadline: dl.statutory,
+                                  lhdnEot1: dl.grace,
                                 };
                               })()
                             : {};
@@ -1480,11 +1532,15 @@ export const JobModal: React.FC<JobModalProps> = ({
                           value={liveForm.jobType || 'Form BE'}
                           onChange={(e) => {
                             const nextType = e.target.value as JobType;
+                            const hasBiz =
+                              nextType === 'Form TP'
+                                ? hasIndividualBusinessIncomeSource(matchedClientRecord)
+                                : false;
                             const dl = computeNonCorporateDeadlines(
                               'Individual',
                               nextType,
                               liveForm.ya,
-                              false
+                              hasBiz
                             );
                             const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
                               ? createDefaultDocumentsProvided('Individual', nextType)
@@ -2300,11 +2356,18 @@ export const JobModal: React.FC<JobModalProps> = ({
                             : lockModule
                             ? liveForm.module
                             : inferModuleFromJobType(nextJobType, liveForm.module);
-                        if (nextJobType === 'CP500' || nextJobType === 'CP502') {
+                        if (
+                          nextJobType === 'CP500' ||
+                          nextJobType === 'CP502' ||
+                          nextJobType === 'Form TP'
+                        ) {
                           const dl = computeNonCorporateDeadlines(
                             'Individual',
                             nextJobType,
-                            liveForm.ya
+                            liveForm.ya,
+                            nextJobType === 'Form TP'
+                              ? hasIndividualBusinessIncomeSource(matchedClientRecord)
+                              : false
                           );
                           const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
                             ? createDefaultDocumentsProvided('Individual', nextJobType)

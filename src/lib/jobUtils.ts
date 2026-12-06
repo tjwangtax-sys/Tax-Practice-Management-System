@@ -90,12 +90,35 @@ export function computeCp502StatutoryDeadline(ya?: string): string {
 }
 
 /**
+ * Computes Malaysian Form TP (Deceased Person's Estate) statutory filing deadline:
+ * - With Business / Sole Prop / Partnership income source: 30/06/{YA+1}
+ * - Without Business income source: 30/04/{YA+1}
+ */
+export function computeFormTpStatutoryDeadline(
+  ya?: string,
+  hasBusinessSource = false
+): string {
+  const yaYear = extractYaYear(ya);
+  if (!yaYear) return '';
+  return hasBusinessSource ? `${yaYear + 1}-06-30` : `${yaYear + 1}-04-30`;
+}
+
+export interface ApplyMalaysianJobRulesOptions extends ApplyJobRulesOptions {
+  /**
+   * Optional flag for Form TP (Deceased Person): when true (business/partnership income source),
+   * statutory deadline is 30/06/{YA+1}; when false/omitted, statutory deadline is 30/04/{YA+1}.
+   */
+  hasBusinessSource?: boolean;
+}
+
+/**
  * Wraps deadlineUtils.applyMalaysianJobRules so CP500 / CP502 jobs enforce Individual module
- * and CP502's 30/06/{YA} statutory deadline without modifying Corporate Form C rules in deadlineUtils.ts.
+ * and CP502's 30/06/{YA} statutory deadline, and Form TP supports 30/04 vs. 30/06 statutory
+ * deadlines based on business income source — without modifying Corporate Form C rules in deadlineUtils.ts.
  */
 export function applyMalaysianJobRules(
   input: JobRuleInput,
-  options: ApplyJobRulesOptions = {}
+  options: ApplyMalaysianJobRulesOptions = {}
 ): JobRuleInput {
   if (input.jobType === 'CP502' || input.jobType === 'CP500') {
     const normalizedInput: JobRuleInput = {
@@ -122,6 +145,36 @@ export function applyMalaysianJobRules(
     const cleaned: JobRuleInput = {
       ...baseResult,
       module: 'Individual',
+      originalStatutoryDeadline: nextOrig,
+    };
+    const analysis = analyzeJobDeadlines(cleaned);
+    cleaned.finalApplicableDeadline = analysis.finalApplicableDeadline;
+    cleaned.dueDate = analysis.finalApplicableDeadline;
+    return cleaned;
+  }
+
+  if (input.jobType === 'Form TP') {
+    const desiredStatutory = computeFormTpStatutoryDeadline(
+      input.ya,
+      Boolean(options.hasBusinessSource)
+    );
+    const hasManualStatutory = isIsoDateString(input.originalStatutoryDeadline);
+    const nextOrig =
+      options.forceRecomputeBaseDeadlines || !hasManualStatutory
+        ? desiredStatutory
+        : input.originalStatutoryDeadline;
+
+    const baseResult = applyMalaysianJobRulesBase(
+      {
+        ...input,
+        originalStatutoryDeadline: nextOrig,
+        formCDueDate: options.forceRecomputeBaseDeadlines ? '' : input.formCDueDate,
+      },
+      { ...options, forceRecomputeBaseDeadlines: false }
+    );
+
+    const cleaned: JobRuleInput = {
+      ...baseResult,
       originalStatutoryDeadline: nextOrig,
     };
     const analysis = analyzeJobDeadlines(cleaned);
@@ -732,6 +785,7 @@ export function recomputeJobDeadlinesAndStatus(
   const computed = applyMalaysianJobRules(baseInput, {
     forceRecomputeBaseDeadlines: true,
     applySubmissionAutoStatus: true,
+    hasBusinessSource: hasIndividualBusinessIncomeSource(matchedClient),
   });
 
   // Ensure statusDate is stamped when transitioning to Completed or Pending MITRS
@@ -1032,30 +1086,20 @@ export function hasActiveIndividualBusiness(
 }
 
 /**
- * Determines the default Malaysian LHDN Individual return form type using statutory filing precedence:
- * 1. If `incomeTypes` includes "Non-Resident (Form M)" -> "Form M"
- * 2. Else if `incomeTypes` includes "Business / Sole Prop (Form B)" or "Partnership",
- *    OR the client has any Operating/active Business History row (or non-empty businessName without End Date) -> "Form B"
- * 3. Else -> "Form BE"
+ * Returns true if an Individual client has a Business / Sole Prop or Partnership income source
+ * (either selected in `incomeTypes` or via an active operating business record).
+ * Used to determine whether Form TP (Deceased Person) uses the 30 Jun vs. 30 Apr statutory deadline.
  */
-export function getDefaultIndividualJobType(
+export function hasIndividualBusinessIncomeSource(
   client?: Partial<
     Pick<ClientRecord, 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'>
   > | null
-): 'Form BE' | 'Form B' | 'Form M' {
-  if (!client) return 'Form BE';
+): boolean {
+  if (!client) return false;
   const selected = Array.isArray(client.incomeTypes)
     ? client.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
     : [];
   const lowerSet = new Set(selected.map((s) => s.toLowerCase()));
-
-  if (
-    lowerSet.has('non-resident (form m)') ||
-    selected.some((s) => s.toLowerCase().includes('non-resident') || s.toLowerCase().includes('form m'))
-  ) {
-    return 'Form M';
-  }
-
   if (
     lowerSet.has('business / sole prop (form b)') ||
     lowerSet.has('partnership') ||
@@ -1064,9 +1108,47 @@ export function getDefaultIndividualJobType(
         s.toLowerCase().includes('form b)') ||
         s.toLowerCase().includes('sole prop') ||
         s.toLowerCase().includes('partnership')
-    ) ||
-    hasActiveIndividualBusiness(client)
+    )
   ) {
+    return true;
+  }
+  return hasActiveIndividualBusiness(client);
+}
+
+/**
+ * Determines the default Malaysian LHDN Individual return form type using statutory filing precedence:
+ * 1. If `incomeTypes` includes "Deceased Person (Form TP)" -> "Form TP" (30 Jun with business source, else 30 Apr)
+ * 2. Else if `incomeTypes` includes "Non-Resident (Form M)" -> "Form M"
+ * 3. Else if `incomeTypes` includes "Business / Sole Prop (Form B)" or "Partnership",
+ *    OR the client has any Operating/active Business History row (or non-empty businessName without End Date) -> "Form B"
+ * 4. Else -> "Form BE"
+ */
+export function getDefaultIndividualJobType(
+  client?: Partial<
+    Pick<ClientRecord, 'incomeTypes' | 'businessHistory' | 'businessName' | 'businessStatus'>
+  > | null
+): 'Form BE' | 'Form B' | 'Form M' | 'Form TP' {
+  if (!client) return 'Form BE';
+  const selected = Array.isArray(client.incomeTypes)
+    ? client.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const lowerSet = new Set(selected.map((s) => s.toLowerCase()));
+
+  if (
+    lowerSet.has('deceased person (form tp)') ||
+    selected.some((s) => s.toLowerCase().includes('form tp') || s.toLowerCase().includes('deceased'))
+  ) {
+    return 'Form TP';
+  }
+
+  if (
+    lowerSet.has('non-resident (form m)') ||
+    selected.some((s) => s.toLowerCase().includes('non-resident') || s.toLowerCase().includes('form m'))
+  ) {
+    return 'Form M';
+  }
+
+  if (hasIndividualBusinessIncomeSource(client)) {
     return 'Form B';
   }
 
@@ -1076,7 +1158,7 @@ export function getDefaultIndividualJobType(
 /**
  * Resolves the default LHDN return JobType for any client category:
  * - Partnership -> "Form P" (statutory deadline 30/06/{YA+1}, e-Filing grace 15/07/{YA+1})
- * - Individual -> "Form M" / "Form B" / "Form BE" via getDefaultIndividualJobType
+ * - Individual -> "Form TP" / "Form M" / "Form B" / "Form BE" via getDefaultIndividualJobType
  * - Society -> "Form TF"
  * - Corporate / Other -> "Form C"
  */
@@ -1098,6 +1180,14 @@ export function getDefaultClientJobType(
 function mapIncomeTypeToBadge(raw: string): IncomeTypeBadge {
   const clean = raw.trim();
   const norm = clean.toLowerCase();
+  if (norm.includes('form tp') || norm.includes('deceased')) {
+    return {
+      key: clean,
+      label: 'Form TP',
+      fullLabel: clean,
+      pillClasses: 'bg-slate-100 text-slate-800 border border-slate-300',
+    };
+  }
   if (norm.includes('form m') || norm.includes('non-resident')) {
     return {
       key: clean,

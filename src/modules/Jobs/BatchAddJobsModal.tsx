@@ -12,15 +12,15 @@ import {
   isSocietyCategory,
 } from '../../types/tpms';
 import {
-  applyMalaysianJobRules,
   computeDefaultStatutoryDeadline,
   createDefaultComplianceChecklist,
   extractYaYear,
-  inferModuleFromJobType,
 } from '../../lib/deadlineUtils';
 import {
   FYE_MONTH_LABELS,
+  applyMalaysianJobRules,
   clientHasEmployerENumber,
+  computeFormTpStatutoryDeadline,
   createDefaultDocumentsProvided,
   extractNormalizedFyeMonth,
   formatFyeTwoDigit,
@@ -28,6 +28,8 @@ import {
   getClientPrimaryTradeName,
   getDefaultIndividualJobType,
   getIndividualIncomeTypeBadges,
+  hasIndividualBusinessIncomeSource,
+  inferModuleFromJobType,
 } from '../../lib/jobUtils';
 import { JobSavePayload, useData } from '../../context/DataContext';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
@@ -99,7 +101,7 @@ function formatJobTypeOptionLabel(jt: JobType): string {
     case 'Form MT':
       return 'Form MT (Non-Resident with Business)';
     case 'Form TP':
-      return 'Form TP (Trust Body)';
+      return 'Form TP (Deceased Person / Trust Body)';
     case 'Form TF':
       return 'Form TF (Association / Pertubuhan)';
     case 'ROS':
@@ -112,7 +114,8 @@ function formatJobTypeOptionLabel(jt: JobType): string {
 function computeNonCorporateGraceDeadline(
   module: JobModule,
   jobType: JobType,
-  ya: string
+  ya: string,
+  hasBusinessSource = false
 ): string {
   const yaYear = extractYaYear(ya);
   if (!yaYear) return '';
@@ -120,7 +123,10 @@ function computeNonCorporateGraceDeadline(
     return `${yaYear + 1}-04-30`;
   }
   if (module === 'Individual' || jobType === 'Form TP' || jobType === 'Form TF') {
-    if (jobType === 'Form BE' || jobType === 'Form TP' || jobType === 'Form TF') {
+    if (jobType === 'Form TP') {
+      return hasBusinessSource ? `${yaYear + 1}-07-15` : `${yaYear + 1}-05-15`;
+    }
+    if (jobType === 'Form BE' || jobType === 'Form TF') {
       return `${yaYear + 1}-05-15`;
     }
     if (
@@ -174,7 +180,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
   );
   const [fyeFilter, setFyeFilter] = useState('');
   const [incomeTypeFilter, setIncomeTypeFilter] = useState<
-    '' | 'FORM_BE' | 'FORM_B' | 'FORM_M'
+    '' | 'FORM_BE' | 'FORM_B' | 'FORM_M' | 'FORM_TP'
   >('');
   const [picFilter, setPicFilter] = useState('');
   const [onlyActiveClients, setOnlyActiveClients] = useState(true);
@@ -346,6 +352,10 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
           if (c.category !== 'Individual' || getDefaultIndividualJobType(c) !== 'Form M') {
             return false;
           }
+        } else if (incomeTypeFilter === 'FORM_TP') {
+          if (c.category !== 'Individual' || getDefaultIndividualJobType(c) !== 'Form TP') {
+            return false;
+          }
         }
       }
 
@@ -440,12 +450,15 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
         : targetModule;
     const prefix = resolvedJobType.replace(/[^A-Z0-9]/gi, '').slice(0, 5).toUpperCase() || 'JOB';
     const normalizedFye = formatFyeTwoDigit(c.fye);
+    const hasBizSource = hasIndividualBusinessIncomeSource(c);
     const baseStatutory =
       statutoryOverride ||
-      computeDefaultStatutoryDeadline(resolvedModule, resolvedJobType, ya, normalizedFye);
+      (resolvedJobType === 'Form TP'
+        ? computeFormTpStatutoryDeadline(ya, hasBizSource)
+        : computeDefaultStatutoryDeadline(resolvedModule, resolvedJobType, ya, normalizedFye));
     const nonCorpGrace =
       resolvedModule === 'Individual' || resolvedModule === 'Form E'
-        ? computeNonCorporateGraceDeadline(resolvedModule, resolvedJobType, ya)
+        ? computeNonCorporateGraceDeadline(resolvedModule, resolvedJobType, ya, hasBizSource)
         : '';
 
     const raw: JobSavePayload = {
@@ -534,7 +547,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
       responseDueDate: '',
       responseSentDate: '',
     };
-    return applyMalaysianJobRules(raw);
+    return applyMalaysianJobRules(raw, { hasBusinessSource: hasBizSource });
   };
 
   const previewRows = useMemo(
@@ -684,7 +697,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
               >
                 {isIndividualMode && (
                   <option value="AUTO_INDIVIDUAL">
-                    Auto — Match Client Category / Income Type (Form BE / B / M / P)
+                    Auto — Match Client Category / Income Type (Form BE / B / M / P / TP)
                   </option>
                 )}
                 {availableJobTypes.map((jt) => (
@@ -835,7 +848,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       value={incomeTypeFilter}
                       onChange={(e) =>
                         setIncomeTypeFilter(
-                          e.target.value as '' | 'FORM_BE' | 'FORM_B' | 'FORM_M'
+                          e.target.value as '' | 'FORM_BE' | 'FORM_B' | 'FORM_M' | 'FORM_TP'
                         )
                       }
                       className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
@@ -844,6 +857,7 @@ export const BatchAddJobsModal: React.FC<BatchAddJobsModalProps> = ({
                       <option value="FORM_BE">Form BE (Employment)</option>
                       <option value="FORM_B">Form B (Business / Partnership)</option>
                       <option value="FORM_M">Form M (Non-Resident)</option>
+                      <option value="FORM_TP">Form TP (Deceased Person)</option>
                     </select>
                   )}
                   {(defaultModule === 'Form E' || defaultModule === 'Ad Hoc') && (

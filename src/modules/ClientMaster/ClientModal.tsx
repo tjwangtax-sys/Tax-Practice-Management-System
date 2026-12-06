@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   X,
   Plus,
@@ -12,6 +12,9 @@ import {
   Pencil,
   Check,
   Link2,
+  Unlink,
+  Search,
+  Building2,
   History,
   Users,
 } from 'lucide-react';
@@ -45,7 +48,9 @@ import {
   getStagePillClasses,
   getSubmissionStatusPillClasses,
   getYaSequencePillClasses,
+  hasIndividualBusinessIncomeSource,
   isIsoDateString,
+  normalizeClientIdKey,
 } from '../../lib/jobUtils';
 import {
   buildConsolidatedYaSchedule,
@@ -248,6 +253,224 @@ function applyRowToSection5Fields(row: BusinessHistoryItem) {
   };
 }
 
+function normalizeIdToken(val?: string): string {
+  return (val || '').trim().replace(/[\s-]+/g, '').toUpperCase();
+}
+
+interface IndividualClientLinkPickerProps {
+  individualClients: ClientRecord[];
+  linkedClientId?: string;
+  linkedClientDocId?: string;
+  disabled?: boolean;
+  onSelect: (chosen: ClientRecord | null) => void;
+}
+
+const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
+  individualClients,
+  linkedClientId,
+  linkedClientDocId,
+  disabled = false,
+  onSelect,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 288,
+  });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const isLinked = Boolean((linkedClientId || '').trim() || (linkedClientDocId || '').trim());
+
+  const openPopover = () => {
+    if (disabled) return;
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const panelHeight = 290;
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const top =
+        spaceBelow < panelHeight && rect.top > panelHeight
+          ? Math.max(8, rect.top - panelHeight - 4)
+          : Math.min(window.innerHeight - panelHeight - 8, rect.bottom + 4);
+      const width = Math.max(288, Math.min(340, window.innerWidth - 24));
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+      setCoords({ top, left, width });
+    }
+    setQuery('');
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        popoverRef.current &&
+        !popoverRef.current.contains(target) &&
+        triggerRef.current &&
+        !triggerRef.current.contains(target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const handleScroll = () => setOpen(false);
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleScroll);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleScroll);
+    };
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const qToken = normalizeIdToken(query);
+    if (!q) return individualClients.slice(0, 40);
+    return individualClients
+      .filter((c) => {
+        if (
+          (c.clientId || '').toLowerCase().includes(q) ||
+          (c.clientName || '').toLowerCase().includes(q) ||
+          (c.personNo || '').toLowerCase().includes(q) ||
+          (c.tin || '').toLowerCase().includes(q)
+        ) {
+          return true;
+        }
+        if (qToken) {
+          if (normalizeIdToken(c.personNo).includes(qToken)) return true;
+          if (normalizeIdToken(c.tin).includes(qToken)) return true;
+        }
+        return false;
+      })
+      .slice(0, 40);
+  }, [individualClients, query]);
+
+  if (isLinked) {
+    return (
+      <div className="flex items-center gap-1 min-w-[175px]">
+        <span
+          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-mono font-semibold truncate max-w-[130px]"
+          title={`Linked Individual Client: ${linkedClientId || linkedClientDocId}`}
+        >
+          <Link2 className="w-3 h-3 shrink-0 text-teal-600" />
+          Linked: {linkedClientId || 'Client'}
+        </span>
+        {!disabled && (
+          <button
+            type="button"
+            onClick={() => onSelect(null)}
+            className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded text-[10px] font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 transition-colors shrink-0"
+            title="Unlink Individual client (preserves typed details)"
+          >
+            <Unlink className="w-2.5 h-2.5" />
+            Unlink
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (disabled) {
+    return <span className="text-[11px] text-slate-400">Manual Entry</span>;
+  }
+
+  return (
+    <div className="min-w-[175px]">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={openPopover}
+        className="w-full inline-flex items-center justify-between gap-1.5 px-2 py-1.5 text-[11px] text-slate-600 bg-white border border-slate-200 hover:border-teal-600 hover:text-teal-800 rounded-md transition-colors text-left"
+      >
+        <span className="inline-flex items-center gap-1 truncate">
+          <Search className="w-3 h-3 text-slate-400 shrink-0" />
+          <span className="truncate">Link Individual...</span>
+        </span>
+      </button>
+
+      {open && (
+        <div
+          ref={popoverRef}
+          style={{
+            position: 'fixed',
+            top: coords.top,
+            left: coords.left,
+            width: coords.width,
+            zIndex: 80,
+          }}
+          className="bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden"
+        >
+          <div className="p-2 border-b border-slate-100 bg-slate-50/70">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search ID, Name, IC, or TIN..."
+                className="w-full pl-7 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+              />
+            </div>
+          </div>
+          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                onSelect(null);
+                setOpen(false);
+              }}
+              className="w-full px-3 py-2 text-left text-[11px] text-slate-600 hover:bg-slate-50 flex items-center justify-between"
+            >
+              <span className="font-medium">Manual Entry / Not in Client Master</span>
+              <span className="text-[10px] text-slate-400">Free text</span>
+            </button>
+            {filtered.length === 0 ? (
+              <div className="px-3 py-4 text-center text-[11px] text-slate-400">
+                No Individual clients match &ldquo;{query}&rdquo;.
+              </div>
+            ) : (
+              filtered.map((ind) => (
+                <button
+                  key={ind.id}
+                  type="button"
+                  onClick={() => {
+                    onSelect(ind);
+                    setOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-teal-50/70 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-teal-800 shrink-0">
+                      {ind.clientId}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-900 truncate flex-1">
+                      {ind.clientName}
+                    </span>
+                  </div>
+                  {(ind.personNo || ind.tin) && (
+                    <div className="mt-0.5 flex items-center gap-2 text-[10px] font-mono text-slate-500 truncate">
+                      {ind.personNo && <span>IC: {ind.personNo}</span>}
+                      {ind.tin && <span>TIN: {ind.tin}</span>}
+                    </div>
+                  )}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ClientModal: React.FC<ClientModalProps> = ({
   open,
   client,
@@ -260,8 +483,15 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 }) => {
   const { isReadOnly: authIsReadOnly, hasFullOperationalAccess, role } = useAuth();
   const isReadOnly = authIsReadOnly || readOnly;
-  const { jobs, cp204Records, taxPayments, saveClient, reactivateClient, getSettingsByGroup } =
-    useData();
+  const {
+    clients,
+    jobs,
+    cp204Records,
+    taxPayments,
+    saveClient,
+    reactivateClient,
+    getSettingsByGroup,
+  } = useData();
 
   const [tab, setTab] = useState<ModalTab>('details');
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>('basic');
@@ -731,6 +961,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const addRelatedPerson = () => {
     const row: RelatedPersonItem = {
       id: makeRowId('rp'),
+      linkedClientDocId: '',
+      linkedClientId: '',
       personName: '',
       personNo: '',
       tin: '',
@@ -863,6 +1095,76 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const highlightPartnershipPartnersTab = isPartnership;
   const isMarried = (form.maritalStatus || '').toLowerCase().includes('married');
   const defaultIndividualFormType = isIndividual ? getDefaultIndividualJobType(form) : null;
+  const defaultIndividualHasBusiness = isIndividual ? hasIndividualBusinessIncomeSource(form) : false;
+
+  // In-memory list of Individual clients for linking directors/related persons (zero extra Firestore reads)
+  const individualClients = useMemo(() => {
+    return clients
+      .filter((c) => {
+        if (normalizeClientCategory(c.category) !== 'Individual') return false;
+        if (client?.id && c.id === client.id) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        (a.clientName || a.clientId || '').localeCompare(b.clientName || b.clientId || '')
+      );
+  }, [clients, client?.id]);
+
+  // Reverse lookup on Individual profiles: Corporate/entity clients referencing this Individual in relatedPersons
+  const linkedCompanyDirectorships = useMemo(() => {
+    if (!isIndividual) return [];
+    const selfDocId = client?.id || '';
+    const selfClientIdKey = normalizeClientIdKey(form.clientId || client?.clientId || '');
+    const selfPersonNo = normalizeIdToken(form.personNo);
+    const selfTin = normalizeIdToken(form.tin);
+    if (!selfDocId && !selfClientIdKey && !selfPersonNo && !selfTin) return [];
+
+    const results: Array<{
+      key: string;
+      company: ClientRecord;
+      relationship: string;
+      role: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const other of clients) {
+      if (selfDocId && other.id === selfDocId) continue;
+      if (selfClientIdKey && normalizeClientIdKey(other.clientId) === selfClientIdKey) continue;
+      const relList = Array.isArray(other.relatedPersons) ? other.relatedPersons : [];
+      if (relList.length === 0) continue;
+
+      for (const rp of relList) {
+        const matched =
+          (Boolean(selfDocId) && rp.linkedClientDocId === selfDocId) ||
+          (Boolean(selfClientIdKey) &&
+            Boolean(rp.linkedClientId) &&
+            normalizeClientIdKey(rp.linkedClientId) === selfClientIdKey) ||
+          (Boolean(selfPersonNo) && normalizeIdToken(rp.personNo) === selfPersonNo) ||
+          (Boolean(selfTin) && normalizeIdToken(rp.tin) === selfTin);
+        if (!matched) continue;
+        const dedupeKey = `${other.id}|${(rp.relationship || '').trim().toLowerCase()}|${(
+          rp.role || ''
+        )
+          .trim()
+          .toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        results.push({
+          key: dedupeKey,
+          company: other,
+          relationship: (rp.relationship || '').trim(),
+          role: (rp.role || '').trim(),
+        });
+      }
+    }
+
+    return results.sort((a, b) =>
+      (a.company.clientName || a.company.clientId || '').localeCompare(
+        b.company.clientName || b.company.clientId || ''
+      )
+    );
+  }, [isIndividual, clients, client?.id, client?.clientId, form.clientId, form.personNo, form.tin]);
+
   const primaryBusinessRowIdx = findPrimaryBusinessRowIndex(form.businessHistory);
   const showCancellationInBasic =
     isClientInactive(form.clientStatus) ||
@@ -1050,7 +1352,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
               },
               {
                 id: 'related-persons',
-                label: `Related Persons (${form.relatedPersons.length})`,
+                label:
+                  isIndividual && linkedCompanyDirectorships.length > 0
+                    ? `Related Persons (${form.relatedPersons.length}) · ${linkedCompanyDirectorships.length} Co.`
+                    : `Related Persons (${form.relatedPersons.length})`,
                 visible: true,
               },
               {
@@ -1956,20 +2261,25 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                               Income Type (Multi-Select)
                             </label>
                             <p className="text-[11px] text-slate-500">
-                              Controls visible profile sections and auto-preselects Form BE, Form B, or Form M during job creation.
+                              Controls visible profile sections and auto-preselects Form BE, Form B, Form M, or Form TP during job creation.
                             </p>
                           </div>
                           {defaultIndividualFormType && (
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                                defaultIndividualFormType === 'Form M'
+                                defaultIndividualFormType === 'Form TP'
+                                  ? 'bg-slate-100 text-slate-800 border-slate-300'
+                                  : defaultIndividualFormType === 'Form M'
                                   ? 'bg-rose-50 text-rose-700 border-rose-200'
                                   : defaultIndividualFormType === 'Form B'
                                   ? 'bg-amber-50 text-amber-800 border-amber-200'
                                   : 'bg-sky-50 text-sky-700 border-sky-200'
                               }`}
                             >
-                              Default Return: {defaultIndividualFormType}
+                              Default Return:{' '}
+                              {defaultIndividualFormType === 'Form TP'
+                                ? `Form TP (${defaultIndividualHasBusiness ? '30 Jun' : '30 Apr'})`
+                                : defaultIndividualFormType}
                             </span>
                           )}
                         </div>
@@ -1977,7 +2287,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           {INDIVIDUAL_INCOME_TYPES.map((opt) => {
                             const active = selectedIncomeTypes.includes(opt);
                             const activeStyle =
-                              opt === 'Non-Resident (Form M)'
+                              opt === 'Deceased Person (Form TP)'
+                                ? 'bg-slate-800 text-white border-slate-800 shadow-xs'
+                                : opt === 'Non-Resident (Form M)'
                                 ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
                                 : opt === 'Business / Sole Prop (Form B)'
                                 ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
@@ -2568,153 +2880,268 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
             {/* TAB 3: Related Persons */}
             {tab === 'related-persons' && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-xs font-semibold text-slate-900">Related Persons</h3>
-                    <p className="text-[11px] text-slate-500">
-                      Directors, major shareholders, spouses, or key finance contacts.
-                    </p>
-                  </div>
-                  {!isReadOnly && (
-                    <button
-                      type="button"
-                      onClick={addRelatedPerson}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Add Related Person
-                    </button>
-                  )}
-                </div>
-
-                {form.relatedPersons.length === 0 ? (
-                  <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
-                    No related persons linked yet.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                    <table className="w-full text-xs border-collapse">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                        <tr>
-                          <th className="px-2.5 py-2 text-left font-semibold">Full Name</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Person No. (IC)</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">TIN</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Relationship</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Role</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Phone</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Email</th>
-                          {!isReadOnly && <th className="px-2 py-2 w-10" />}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {form.relatedPersons.map((item, idx) => (
-                          <tr key={item.id}>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.personName}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, personName: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.personNo}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, personNo: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.tin}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, tin: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.relationship}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, relationship: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.role}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, role: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.phone}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, phone: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={`${inputCls} font-mono`}
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input
-                                disabled={isReadOnly}
-                                value={item.email}
-                                onChange={(e) => {
-                                  const next = [...form.relatedPersons];
-                                  next[idx] = { ...item, email: e.target.value };
-                                  setField('relatedPersons', next);
-                                }}
-                                className={inputCls}
-                              />
-                            </td>
-                            {!isReadOnly && (
-                              <td className="p-1.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setField(
-                                      'relatedPersons',
-                                      form.relatedPersons.filter((_, i) => i !== idx)
-                                    )
-                                  }
-                                  className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+              <div className="space-y-4">
+                {isIndividual && (
+                  <div className="rounded-lg border border-teal-200/80 bg-teal-50/30 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                          <Building2 className="w-3.5 h-3.5 text-teal-700" />
+                          Linked Companies &amp; Directorships ({linkedCompanyDirectorships.length})
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Automatically matched from Corporate &amp; entity Related Persons via Client Link, IC No., or TIN.
+                        </p>
+                      </div>
+                    </div>
+                    {linkedCompanyDirectorships.length === 0 ? (
+                      <div className="py-4 px-3 text-center border border-dashed border-teal-200 rounded-md bg-white/70 text-[11px] text-slate-500">
+                        No linked companies found yet. Link this Individual from a Corporate client&apos;s Related Persons tab (or match via IC / TIN).
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
+                        <table className="w-full text-xs border-collapse">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                            <tr>
+                              <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                                Company Client ID
+                              </th>
+                              <th className="px-3 py-2 text-left font-semibold">Company Name</th>
+                              <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                                Relationship / Role
+                              </th>
+                              <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                                FYE
+                              </th>
+                              <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                                Client Status
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {linkedCompanyDirectorships.map((entry) => {
+                              const roleText = [entry.relationship, entry.role]
+                                .filter(Boolean)
+                                .join(' / ');
+                              const fyeNorm = formatFyeTwoDigit(entry.company.fye);
+                              const fyeLabel = fyeNorm
+                                ? FYE_MONTH_LABELS[fyeNorm] || fyeNorm
+                                : '—';
+                              return (
+                                <tr key={entry.key} className="hover:bg-slate-50/70">
+                                  <td className="px-3 py-2 font-mono font-semibold text-teal-800 whitespace-nowrap">
+                                    {entry.company.clientId}
+                                  </td>
+                                  <td className="px-3 py-2 font-medium text-slate-900">
+                                    {entry.company.clientName}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
+                                    {roleText || '—'}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">
+                                    {fyeLabel}
+                                  </td>
+                                  <td className="px-3 py-2 whitespace-nowrap">
+                                    <StatusPill
+                                      group="CLIENT_STATUS"
+                                      value={entry.company.clientStatus || 'Active'}
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
+
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-semibold text-slate-900">Related Persons</h3>
+                      <p className="text-[11px] text-slate-500">
+                        Directors, major shareholders, spouses, or key finance contacts. Link an existing Individual client to auto-fill IC, TIN, phone, and email, or type manually.
+                      </p>
+                    </div>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={addRelatedPerson}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add Related Person
+                      </button>
+                    )}
+                  </div>
+
+                  {form.relatedPersons.length === 0 ? (
+                    <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
+                      No related persons linked yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-xs border-collapse">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <tr>
+                            <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                              Link Individual Client
+                            </th>
+                            <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                              Full Name
+                            </th>
+                            <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                              Person No. (IC)
+                            </th>
+                            <th className="px-2.5 py-2 text-left font-semibold">TIN</th>
+                            <th className="px-2.5 py-2 text-left font-semibold">Relationship</th>
+                            <th className="px-2.5 py-2 text-left font-semibold">Role</th>
+                            <th className="px-2.5 py-2 text-left font-semibold">Phone</th>
+                            <th className="px-2.5 py-2 text-left font-semibold">Email</th>
+                            {!isReadOnly && <th className="px-2 py-2 w-10" />}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {form.relatedPersons.map((item, idx) => (
+                            <tr key={item.id}>
+                              <td className="p-1.5 align-middle">
+                                <IndividualClientLinkPicker
+                                  individualClients={individualClients}
+                                  linkedClientId={item.linkedClientId}
+                                  linkedClientDocId={item.linkedClientDocId}
+                                  disabled={isReadOnly}
+                                  onSelect={(chosen) => {
+                                    const next = [...form.relatedPersons];
+                                    if (chosen) {
+                                      next[idx] = {
+                                        ...item,
+                                        linkedClientDocId: chosen.id,
+                                        linkedClientId: chosen.clientId,
+                                        personName: chosen.clientName || item.personName,
+                                        personNo: chosen.personNo || item.personNo,
+                                        tin: chosen.tin || item.tin,
+                                        phone: chosen.phone || item.phone,
+                                        email: chosen.email || item.email,
+                                      };
+                                    } else {
+                                      next[idx] = {
+                                        ...item,
+                                        linkedClientDocId: '',
+                                        linkedClientId: '',
+                                      };
+                                    }
+                                    setField('relatedPersons', next);
+                                  }}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[150px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.personName}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, personName: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={inputCls}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[125px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.personNo}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, personNo: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[125px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.tin}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, tin: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[110px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.relationship}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, relationship: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={inputCls}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[110px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.role}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, role: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={inputCls}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[115px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.phone}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, phone: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </td>
+                              <td className="p-1.5 min-w-[145px]">
+                                <input
+                                  disabled={isReadOnly}
+                                  value={item.email}
+                                  onChange={(e) => {
+                                    const next = [...form.relatedPersons];
+                                    next[idx] = { ...item, email: e.target.value };
+                                    setField('relatedPersons', next);
+                                  }}
+                                  className={inputCls}
+                                />
+                              </td>
+                              {!isReadOnly && (
+                                <td className="p-1.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setField(
+                                        'relatedPersons',
+                                        form.relatedPersons.filter((_, i) => i !== idx)
+                                      )
+                                    }
+                                    className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
