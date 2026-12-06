@@ -57,6 +57,7 @@ import {
   normalizeYaKey,
   printClientComplianceHistory,
 } from './yaMonitoringUtils';
+import { printHtml } from '../../lib/exportUtils';
 
 interface ClientModalProps {
   open: boolean;
@@ -664,6 +665,76 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     }
   }, [open, form.category, form.businessHistory.length, tab, detailsSubTab]);
 
+  const isIndividual = form.category === 'Individual';
+
+  // In-memory list of Individual clients for linking directors/related persons (zero extra Firestore reads)
+  const individualClients = useMemo(() => {
+    return clients
+      .filter((c) => {
+        if (normalizeClientCategory(c.category) !== 'Individual') return false;
+        if (client?.id && c.id === client.id) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        (a.clientName || a.clientId || '').localeCompare(b.clientName || b.clientId || '')
+      );
+  }, [clients, client?.id]);
+
+  // Reverse lookup on Individual profiles: Corporate/entity clients referencing this Individual in relatedPersons
+  const linkedCompanyDirectorships = useMemo(() => {
+    if (!isIndividual) return [];
+    const selfDocId = client?.id || '';
+    const selfClientIdKey = normalizeClientIdKey(form.clientId || client?.clientId || '');
+    const selfPersonNo = normalizeIdToken(form.personNo);
+    const selfTin = normalizeIdToken(form.tin);
+    if (!selfDocId && !selfClientIdKey && !selfPersonNo && !selfTin) return [];
+
+    const results: Array<{
+      key: string;
+      company: ClientRecord;
+      relationship: string;
+      role: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const other of clients) {
+      if (selfDocId && other.id === selfDocId) continue;
+      if (selfClientIdKey && normalizeClientIdKey(other.clientId) === selfClientIdKey) continue;
+      const relList = Array.isArray(other.relatedPersons) ? other.relatedPersons : [];
+      if (relList.length === 0) continue;
+
+      for (const rp of relList) {
+        const matched =
+          (Boolean(selfDocId) && rp.linkedClientDocId === selfDocId) ||
+          (Boolean(selfClientIdKey) &&
+            Boolean(rp.linkedClientId) &&
+            normalizeClientIdKey(rp.linkedClientId) === selfClientIdKey) ||
+          (Boolean(selfPersonNo) && normalizeIdToken(rp.personNo) === selfPersonNo) ||
+          (Boolean(selfTin) && normalizeIdToken(rp.tin) === selfTin);
+        if (!matched) continue;
+        const dedupeKey = `${other.id}|${(rp.relationship || '').trim().toLowerCase()}|${(
+          rp.role || ''
+        )
+          .trim()
+          .toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        results.push({
+          key: dedupeKey,
+          company: other,
+          relationship: (rp.relationship || '').trim(),
+          role: (rp.role || '').trim(),
+        });
+      }
+    }
+
+    return results.sort((a, b) =>
+      (a.company.clientName || a.company.clientId || '').localeCompare(
+        b.company.clientName || b.company.clientId || ''
+      )
+    );
+  }, [isIndividual, clients, client?.id, client?.clientId, form.clientId, form.personNo, form.tin]);
+
   if (!open) return null;
 
   const isEdit = Boolean(client);
@@ -1071,7 +1142,6 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const isInactive = isClientInactive(client?.clientStatus);
   const isSociety = isSocietyCategory(form.category);
   const isPartnership = isPartnershipCategory(form.category);
-  const isIndividual = form.category === 'Individual';
   const isCorporate = form.category === 'Corporate';
   const selectedIncomeTypes = form.incomeTypes ?? [];
   const hasEmploymentSelected = selectedIncomeTypes.includes('Employment (Form BE)');
@@ -1097,73 +1167,853 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const defaultIndividualFormType = isIndividual ? getDefaultIndividualJobType(form) : null;
   const defaultIndividualHasBusiness = isIndividual ? hasIndividualBusinessIncomeSource(form) : false;
 
-  // In-memory list of Individual clients for linking directors/related persons (zero extra Firestore reads)
-  const individualClients = useMemo(() => {
-    return clients
-      .filter((c) => {
-        if (normalizeClientCategory(c.category) !== 'Individual') return false;
-        if (client?.id && c.id === client.id) return false;
-        return true;
-      })
-      .sort((a, b) =>
-        (a.clientName || a.clientId || '').localeCompare(b.clientName || b.clientId || '')
-      );
-  }, [clients, client?.id]);
+  const handlePrintCompleteProfile = () => {
+    const esc = (val: unknown): string => {
+      const s = val === null || val === undefined ? '' : String(val);
+      return s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    };
 
-  // Reverse lookup on Individual profiles: Corporate/entity clients referencing this Individual in relatedPersons
-  const linkedCompanyDirectorships = useMemo(() => {
-    if (!isIndividual) return [];
-    const selfDocId = client?.id || '';
-    const selfClientIdKey = normalizeClientIdKey(form.clientId || client?.clientId || '');
-    const selfPersonNo = normalizeIdToken(form.personNo);
-    const selfTin = normalizeIdToken(form.tin);
-    if (!selfDocId && !selfClientIdKey && !selfPersonNo && !selfTin) return [];
+    const fmtDate = (raw?: string | null): string => {
+      const trimmed = (raw ?? '').trim();
+      if (!trimmed) return '';
+      if (isIsoDateString(trimmed)) return formatDateDDMMYYYY(trimmed);
+      return trimmed;
+    };
 
-    const results: Array<{
-      key: string;
-      company: ClientRecord;
-      relationship: string;
-      role: string;
-    }> = [];
-    const seen = new Set<string>();
+    const cellText = (raw?: string | null, mono = false): string => {
+      const trimmed = (raw ?? '').trim();
+      if (!trimmed) return '<span class="muted">—</span>';
+      return mono ? `<span class="mono">${esc(trimmed)}</span>` : esc(trimmed);
+    };
 
-    for (const other of clients) {
-      if (selfDocId && other.id === selfDocId) continue;
-      if (selfClientIdKey && normalizeClientIdKey(other.clientId) === selfClientIdKey) continue;
-      const relList = Array.isArray(other.relatedPersons) ? other.relatedPersons : [];
-      if (relList.length === 0) continue;
+    const renderKvGrid = (
+      items: Array<{ label: string; value?: string | null; mono?: boolean; fullWidth?: boolean }>
+    ): string => {
+      const cells = items
+        .map((it) => {
+          const val = (it.value ?? '').trim();
+          const spanCls = it.fullWidth ? ' kv-item kv-full' : ' kv-item';
+          const valCls = it.mono ? 'kv-value mono' : 'kv-value';
+          return `
+            <div class="${spanCls.trim()}">
+              <div class="kv-label">${esc(it.label)}</div>
+              <div class="${valCls}">${val ? esc(val) : '<span class="muted">—</span>'}</div>
+            </div>
+          `;
+        })
+        .join('');
+      return `<div class="kv-grid">${cells}</div>`;
+    };
 
-      for (const rp of relList) {
-        const matched =
-          (Boolean(selfDocId) && rp.linkedClientDocId === selfDocId) ||
-          (Boolean(selfClientIdKey) &&
-            Boolean(rp.linkedClientId) &&
-            normalizeClientIdKey(rp.linkedClientId) === selfClientIdKey) ||
-          (Boolean(selfPersonNo) && normalizeIdToken(rp.personNo) === selfPersonNo) ||
-          (Boolean(selfTin) && normalizeIdToken(rp.tin) === selfTin);
-        if (!matched) continue;
-        const dedupeKey = `${other.id}|${(rp.relationship || '').trim().toLowerCase()}|${(
-          rp.role || ''
-        )
-          .trim()
-          .toLowerCase()}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        results.push({
-          key: dedupeKey,
-          company: other,
-          relationship: (rp.relationship || '').trim(),
-          role: (rp.role || '').trim(),
-        });
-      }
+    const now = new Date();
+    const printedAt = `${String(now.getDate()).padStart(2, '0')}/${String(
+      now.getMonth() + 1
+    ).padStart(2, '0')}/${now.getFullYear()} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+
+    const displayClientId = (form.clientId || client?.clientId || '').trim() || 'UNASSIGNED';
+    const displayClientName = (form.clientName || client?.clientName || '').trim() || 'Unnamed Client';
+    const displayStatus = (form.clientStatus || 'Active').trim();
+    const displayFyeNorm = isCorporate ? formatFyeTwoDigit(form.fye) : '';
+    const displayFye = displayFyeNorm ? FYE_MONTH_LABELS[displayFyeNorm] || displayFyeNorm : '';
+
+    const regNoParts = [
+      (form.companyNo || '').trim(),
+      (form.oldRegNo || '').trim() ? `(Old: ${(form.oldRegNo || '').trim()})` : '',
+    ].filter(Boolean);
+
+    const effectiveENo = (form.eNumber || form.businessENumber || '').trim();
+    const firstYaStr = isCorporate
+      ? [
+          (form.firstYA || form.firstYa || '').trim(),
+          (form.firstYaStatus || '').trim() ? `(${(form.firstYaStatus || '').trim()})` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const secondYaStr = isCorporate
+      ? [
+          (form.secondYa || '').trim(),
+          (form.secondYaStatus || '').trim() ? `(${(form.secondYaStatus || '').trim()})` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const firstSecondYaDisplay = [
+      firstYaStr ? `1st YA: ${firstYaStr}` : '',
+      secondYaStr ? `2nd YA: ${secondYaStr}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const incorpCommenceDisplay = [
+      fmtDate(form.dateOfIncorporation) ? `Inc: ${fmtDate(form.dateOfIncorporation)}` : '',
+      fmtDate(form.dateOfCommencementBusiness)
+        ? `Comm: ${fmtDate(form.dateOfCommencementBusiness)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const eInvoiceDisplay = [
+      (form.eInvoiceStatus || '').trim(),
+      fmtDate(form.eInvoiceImplDate) ? `(${fmtDate(form.eInvoiceImplDate)})` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const section1Items: Array<{
+      label: string;
+      value?: string | null;
+      mono?: boolean;
+      fullWidth?: boolean;
+    }> = [
+      { label: 'TIN (Tax Identification No.)', value: form.tin, mono: true },
+      { label: 'Registration / SSM No.', value: regNoParts.join(' '), mono: true },
+      { label: 'Employer E No.', value: effectiveENo, mono: true },
+      { label: 'Category', value: form.category },
+      { label: 'Client Status', value: displayStatus },
+      { label: 'Tax PIC', value: form.taxPic },
+      { label: 'Account PIC', value: form.account },
+      { label: 'FYE', value: displayFye, mono: true },
+      { label: 'SME Status', value: isCorporate ? form.smeStatus : '' },
+      { label: 'First YA / Second YA', value: firstSecondYaDisplay, mono: true },
+      { label: 'Incorporation / Commencement Date', value: incorpCommenceDisplay, mono: true },
+      { label: 'Tax Payment Service', value: form.taxPaymentService },
+      { label: 'MyTax Appointment', value: form.myTaxAppointment },
+      { label: 'e-Invoice Status', value: eInvoiceDisplay },
+    ];
+
+    if ((form.dateOfResigned || '').trim()) {
+      section1Items.push({
+        label: 'Date of Resigned / Inactive',
+        value: fmtDate(form.dateOfResigned),
+        mono: true,
+      });
+    }
+    if ((form.cNumberCancellationDate || '').trim()) {
+      section1Items.push({
+        label: 'C Number / TIN Cancellation Date',
+        value: fmtDate(form.cNumberCancellationDate),
+        mono: true,
+      });
+    }
+    if ((form.eNumberCancellationDate || '').trim()) {
+      section1Items.push({
+        label: 'E Number Cancellation Date',
+        value: fmtDate(form.eNumberCancellationDate),
+        mono: true,
+      });
+    }
+    if ((form.taxCancellationRemarks || '').trim()) {
+      section1Items.push({
+        label: 'Tax File Cancellation Remarks',
+        value: form.taxCancellationRemarks,
+        fullWidth: true,
+      });
     }
 
-    return results.sort((a, b) =>
-      (a.company.clientName || a.company.clientId || '').localeCompare(
-        b.company.clientName || b.company.clientId || ''
-      )
-    );
-  }, [isIndividual, clients, client?.id, client?.clientId, form.clientId, form.personNo, form.tin]);
+    const defaultReturnDisplay =
+      isIndividual && defaultIndividualFormType
+        ? defaultIndividualFormType === 'Form TP'
+          ? `Form TP (${defaultIndividualHasBusiness ? '30 Jun' : '30 Apr'})`
+          : defaultIndividualFormType
+        : isPartnership
+        ? 'Form P (30 Jun)'
+        : isSociety
+        ? 'Form TF'
+        : isCorporate
+        ? 'Form C'
+        : '';
+
+    const spouseDisplay = [
+      (form.spouseName || '').trim(),
+      (form.spouseTin || '').trim() ? `TIN: ${(form.spouseTin || '').trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const section2Items: Array<{
+      label: string;
+      value?: string | null;
+      mono?: boolean;
+      fullWidth?: boolean;
+    }> = [
+      { label: 'Person No. (IC / Passport)', value: form.personNo, mono: true },
+      { label: 'Income Types', value: (form.incomeTypes || []).join(', ') },
+      { label: 'Default Return', value: defaultReturnDisplay },
+      { label: 'Marital Status', value: form.maritalStatus },
+      { label: 'Spouse Name / TIN', value: spouseDisplay },
+      { label: 'Employer Details', value: form.employerDetails },
+      { label: 'Business Name', value: form.businessName },
+      { label: 'Business Type', value: form.businessType },
+      { label: 'Business SSM No.', value: form.businessSsmNo, mono: true },
+      { label: 'Business Status', value: form.businessStatus },
+    ];
+
+    const section3Items: Array<{
+      label: string;
+      value?: string | null;
+      mono?: boolean;
+      fullWidth?: boolean;
+    }> = [
+      { label: 'Primary Phone', value: form.phone, mono: true },
+      { label: 'Secondary / Office Contact No.', value: form.secondaryPhone, mono: true },
+      { label: 'Contact Person', value: form.contactPerson },
+      { label: 'Email', value: form.email },
+      { label: 'CC Email', value: form.ccEmail },
+      {
+        label: 'Registered Address',
+        value: form.registeredAddress,
+        fullWidth: true,
+      },
+      {
+        label: 'Correspondence Address',
+        value: form.correspondenceAddress,
+        fullWidth: true,
+      },
+    ];
+
+    // Section 4: Related Persons & Linked Directorships
+    const relatedPersonsTableHtml =
+      form.relatedPersons.length === 0
+        ? '<p class="empty-note">No related persons recorded.</p>'
+        : `
+          <table>
+            <thead>
+              <tr>
+                <th>Full Name</th>
+                <th>Linked Client ID</th>
+                <th>IC / Person No.</th>
+                <th>TIN</th>
+                <th>Relationship</th>
+                <th>Role</th>
+                <th>Phone</th>
+                <th>Email</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${form.relatedPersons
+                .map(
+                  (item) => `
+                  <tr>
+                    <td><strong>${cellText(item.personName)}</strong></td>
+                    <td>${
+                      (item.linkedClientId || '').trim()
+                        ? `<span class="badge badge-teal mono">${esc(item.linkedClientId)}</span>`
+                        : '<span class="muted">—</span>'
+                    }</td>
+                    <td>${cellText(item.personNo, true)}</td>
+                    <td>${cellText(item.tin, true)}</td>
+                    <td>${cellText(item.relationship)}</td>
+                    <td>${cellText(item.role)}</td>
+                    <td>${cellText(item.phone, true)}</td>
+                    <td>${cellText(item.email)}</td>
+                  </tr>
+                `
+                )
+                .join('')}
+            </tbody>
+          </table>
+        `;
+
+    const linkedDirectorshipsHtml = isIndividual
+      ? `
+        <div class="subsection">
+          <h3 class="subsection-title">Linked Companies &amp; Directorships (${linkedCompanyDirectorships.length})</h3>
+          ${
+            linkedCompanyDirectorships.length === 0
+              ? '<p class="empty-note">No linked companies matched to this Individual profile.</p>'
+              : `
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Company Client ID</th>
+                      <th>Company Name</th>
+                      <th>Relationship / Role</th>
+                      <th>FYE</th>
+                      <th>Client Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${linkedCompanyDirectorships
+                      .map((entry) => {
+                        const roleStr = [entry.relationship, entry.role]
+                          .filter(Boolean)
+                          .join(' / ');
+                        const coFyeNorm = formatFyeTwoDigit(entry.company.fye);
+                        const coFyeLabel = coFyeNorm
+                          ? FYE_MONTH_LABELS[coFyeNorm] || coFyeNorm
+                          : '';
+                        return `
+                          <tr>
+                            <td class="mono"><strong>${esc(entry.company.clientId)}</strong></td>
+                            <td>${esc(entry.company.clientName)}</td>
+                            <td>${cellText(roleStr)}</td>
+                            <td>${cellText(coFyeLabel, true)}</td>
+                            <td>${cellText(entry.company.clientStatus || 'Active')}</td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              `
+          }
+        </div>
+      `
+      : '';
+
+    // Section 5: Business History & Partnership Partners (only if non-empty)
+    const hasSection5 = form.businessHistory.length > 0 || form.partnershipPartners.length > 0;
+    const section5Html = hasSection5
+      ? `
+        <section class="section">
+          <h2 class="section-title">Section 5 — Business History &amp; Partnership Partners</h2>
+          ${
+            form.businessHistory.length > 0
+              ? `
+                <div class="subsection">
+                  <h3 class="subsection-title">Business Registration History (${form.businessHistory.length})</h3>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Business Name</th>
+                        <th>Type</th>
+                        <th>SSM No.</th>
+                        <th>E Number</th>
+                        <th>Start Date</th>
+                        <th>End Date</th>
+                        <th>Status</th>
+                        <th>Remarks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${form.businessHistory
+                        .map(
+                          (row) => `
+                          <tr>
+                            <td><strong>${cellText(row.businessName)}</strong></td>
+                            <td>${cellText(row.businessType)}</td>
+                            <td>${cellText(row.ssmNo, true)}</td>
+                            <td>${cellText(row.eNumber, true)}</td>
+                            <td>${cellText(fmtDate(row.startDate), true)}</td>
+                            <td>${cellText(fmtDate(row.endDate), true)}</td>
+                            <td>${cellText(row.status)}</td>
+                            <td>${cellText(row.remarks)}</td>
+                          </tr>
+                        `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : ''
+          }
+          ${
+            form.partnershipPartners.length > 0
+              ? `
+                <div class="subsection">
+                  <h3 class="subsection-title">Partnership Partners (${form.partnershipPartners.length})</h3>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Partner Name</th>
+                        <th>IC / Company No.</th>
+                        <th>TIN</th>
+                        <th class="num">Profit Share %</th>
+                        <th>Join Date</th>
+                        <th>Exit Date</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${form.partnershipPartners
+                        .map(
+                          (p) => `
+                          <tr>
+                            <td><strong>${cellText(p.partnerName)}</strong></td>
+                            <td>${cellText(p.icOrCompanyNo, true)}</td>
+                            <td>${cellText(p.tin, true)}</td>
+                            <td class="num mono">${
+                              (p.profitSharePct || '').trim()
+                                ? `${esc(p.profitSharePct)}%`
+                                : '<span class="muted">—</span>'
+                            }</td>
+                            <td>${cellText(fmtDate(p.joinDate), true)}</td>
+                            <td>${cellText(fmtDate(p.exitDate), true)}</td>
+                            <td>${cellText(p.status)}</td>
+                          </tr>
+                        `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : ''
+          }
+        </section>
+      `
+      : '';
+
+    // Section 6: Consolidated YA Monitoring Schedule (only if consolidatedYaRows.length > 0)
+    const section6Html =
+      consolidatedYaRows.length > 0
+        ? `
+          <section class="section">
+            <h2 class="section-title">Section 6 — Consolidated YA Monitoring Schedule (${consolidatedYaRows.length})</h2>
+            <table>
+              <thead>
+                <tr>
+                  <th>YA</th>
+                  <th>Return / Type</th>
+                  <th class="num">Estimate / Revision</th>
+                  <th class="num">Total Tax</th>
+                  <th class="num">Less Paid / Balance</th>
+                  <th>Variance / Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${consolidatedYaRows
+                  .map((row) => {
+                    const dueStr = fmtDate(row.finalDeadline);
+                    const subStr = fmtDate(row.formCSubmittedDate);
+                    const returnLines = [
+                      row.formType ? `<strong>${esc(row.formType)}</strong>` : '—',
+                      dueStr ? `<div class="subline mono">Due: ${esc(dueStr)}</div>` : '',
+                      subStr ? `<div class="subline mono">Sub: ${esc(subStr)}</div>` : '',
+                      row.hasFormE
+                        ? `<div class="subline">Form E: ${esc(row.formEStatus)}${
+                            fmtDate(row.formESubmissionDate)
+                              ? ` (${esc(fmtDate(row.formESubmissionDate))})`
+                              : ''
+                          }</div>`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join('');
+
+                    let estCell = '<span class="muted">—</span>';
+                    if (row.cp204Mode === 'amount' && row.cp204Estimate !== null) {
+                      estCell = `
+                        <div class="mono"><strong>${esc(
+                          formatCurrencyRM(row.cp204Estimate)
+                        )}</strong></div>
+                        ${
+                          row.cp204Label
+                            ? `<div class="subline">${esc(row.cp204Label)}</div>`
+                            : ''
+                        }
+                        ${
+                          isIndividual && row.cp502SubmissionDate
+                            ? `<div class="subline mono">CP502: ${esc(
+                                fmtDate(row.cp502SubmissionDate)
+                              )}</div>`
+                            : ''
+                        }
+                      `;
+                    } else if (row.cp204Mode === 'sme-exempt') {
+                      estCell = `<span class="badge badge-emerald">${esc(
+                        row.cp204Label || 'SME Exempt'
+                      )}</span>`;
+                    } else if (row.cp204Label || row.cp204Status) {
+                      estCell = `
+                        ${row.cp204Label ? `<div>${esc(row.cp204Label)}</div>` : ''}
+                        ${
+                          row.cp204Status
+                            ? `<div class="subline">${esc(row.cp204Status)}</div>`
+                            : ''
+                        }
+                      `;
+                    }
+
+                    const totalTaxCell =
+                      row.totalTax !== null && row.totalTax > 0
+                        ? `<span class="mono"><strong>${esc(
+                            formatCurrencyRM(row.totalTax)
+                          )}</strong></span>`
+                        : '<span class="muted">—</span>';
+
+                    const paidBalParts: string[] = [];
+                    if (row.cp204Payment !== null && row.cp204Payment > 0) {
+                      paidBalParts.push(
+                        `<div class="subline mono">${
+                          isIndividual ? 'Less CP500' : 'Less CP204'
+                        }: ${esc(formatCurrencyRM(row.cp204Payment))}</div>`
+                      );
+                    }
+                    if (row.underEstimatePenalty !== null && row.underEstimatePenalty > 0) {
+                      paidBalParts.push(
+                        `<div class="subline mono">+ Penalty: ${esc(
+                          formatCurrencyRM(row.underEstimatePenalty)
+                        )}</div>`
+                      );
+                    }
+                    if (row.finalTaxPayable !== null) {
+                      paidBalParts.push(
+                        `<div class="mono"><strong>Bal: ${esc(
+                          formatCurrencyRM(row.finalTaxPayable)
+                        )}</strong></div>`
+                      );
+                    }
+                    const paidBalCell =
+                      paidBalParts.length > 0
+                        ? paidBalParts.join('')
+                        : '<span class="muted">—</span>';
+
+                    const statusParts: string[] = [];
+                    if (row.jobStatus) {
+                      statusParts.push(`<span class="badge badge-slate">${esc(row.jobStatus)}</span>`);
+                    }
+                    if (!isIndividual && row.mitrsStatus) {
+                      statusParts.push(
+                        `<div class="subline">MITRS: ${esc(row.mitrsStatus)}</div>`
+                      );
+                    }
+                    if (row.hasSection107CVariance) {
+                      statusParts.push(
+                        `<div style="margin-top:2px;"><span class="badge badge-amber">&gt;30% Var${
+                          row.variancePct ? ` (${esc(row.variancePct)}%)` : ''
+                        }</span></div>`
+                      );
+                    }
+                    if (row.overdueDays > 0) {
+                      statusParts.push(
+                        `<div style="margin-top:2px;"><span class="badge badge-rose">${esc(
+                          formatOverdueLabel(row.overdueDays)
+                        )}</span></div>`
+                      );
+                    }
+                    const statusCell =
+                      statusParts.length > 0
+                        ? statusParts.join('')
+                        : '<span class="muted">—</span>';
+
+                    return `
+                      <tr>
+                        <td class="mono">
+                          <strong>YA ${esc(row.ya)}</strong>
+                          ${
+                            row.yaSequence
+                              ? `<div class="subline">${esc(row.yaSequence)}</div>`
+                              : ''
+                          }
+                        </td>
+                        <td>${returnLines}</td>
+                        <td class="num">${estCell}</td>
+                        <td class="num">${totalTaxCell}</td>
+                        <td class="num">${paidBalCell}</td>
+                        <td>${statusCell}</td>
+                      </tr>
+                    `;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+          </section>
+        `
+        : '';
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>TJW GROUP — Client Profile Dossier (${esc(displayClientId)})</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 12mm;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+      margin: 0;
+      padding: 16px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+    .muted { color: #94a3b8; }
+    .doc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 2px solid #0f766e;
+    }
+    .brand-title {
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #0f766e;
+      margin: 0;
+    }
+    .doc-subtitle {
+      font-size: 10px;
+      color: #475569;
+      margin: 2px 0 0;
+    }
+    .client-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      margin-bottom: 14px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .client-banner-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .client-id-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #0f766e;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    .client-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .meta-right {
+      text-align: right;
+      font-size: 9.5px;
+      color: #64748b;
+    }
+    .section {
+      margin-bottom: 14px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f766e;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin: 0 0 7px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #cbd5e1;
+    }
+    .subsection {
+      margin-top: 10px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .subsection-title {
+      font-size: 10px;
+      font-weight: 700;
+      color: #334155;
+      margin: 0 0 5px;
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px 10px;
+    }
+    .kv-item {
+      padding: 5px 7px;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      background: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .kv-full {
+      grid-column: 1 / -1;
+    }
+    .kv-label {
+      font-size: 8.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      color: #64748b;
+      margin-bottom: 2px;
+    }
+    .kv-value {
+      font-size: 10px;
+      font-weight: 500;
+      color: #0f172a;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 9.5px;
+      margin-top: 2px;
+    }
+    thead th {
+      background: #f1f5f9;
+      color: #334155;
+      font-weight: 700;
+      text-align: left;
+      padding: 5px 6px;
+      border: 1px solid #cbd5e1;
+      font-size: 8.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+    }
+    tbody td {
+      padding: 5px 6px;
+      border: 1px solid #e2e8f0;
+      vertical-align: top;
+      word-break: break-word;
+    }
+    tbody tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    tbody tr:nth-child(even) {
+      background: #f8fafc;
+    }
+    .num { text-align: right; white-space: nowrap; }
+    .subline {
+      font-size: 8.5px;
+      color: #475569;
+      margin-top: 1px;
+    }
+    .empty-note {
+      font-size: 9.5px;
+      color: #64748b;
+      font-style: italic;
+      margin: 4px 0;
+    }
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 8.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+    .badge-teal {
+      background: #f0fdfa;
+      border: 1px solid #99f6e4;
+      color: #115e59;
+    }
+    .badge-slate {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+    }
+    .badge-emerald {
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+    }
+    .badge-amber {
+      background: #fef3c7;
+      border: 1px solid #f59e0b;
+      color: #92400e;
+    }
+    .badge-rose {
+      background: #fee2e2;
+      border: 1px solid #fca5a5;
+      color: #b91c1c;
+    }
+    .doc-footer {
+      margin-top: 14px;
+      padding-top: 6px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5px;
+      color: #64748b;
+    }
+    @media print {
+      body { padding: 0; }
+      .section { page-break-inside: avoid; break-inside: avoid; }
+      tr { page-break-inside: avoid; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="doc-header">
+    <div>
+      <h1 class="brand-title">TJW GROUP</h1>
+      <p class="doc-subtitle">Client Profile &amp; Compliance Dossier</p>
+    </div>
+    <div class="meta-right">
+      <div><strong>Printed:</strong> <span class="mono">${esc(printedAt)}</span></div>
+      <div>Category: <strong>${esc(form.category)}</strong></div>
+    </div>
+  </header>
+
+  <div class="client-banner">
+    <div class="client-banner-main">
+      <span class="client-id-pill mono">${esc(displayClientId)}</span>
+      <span class="client-name">${esc(displayClientName)}</span>
+    </div>
+    <div>
+      <span class="badge ${
+        isClientInactive(displayStatus) ? 'badge-rose' : 'badge-emerald'
+      }">${esc(displayStatus)}</span>
+    </div>
+  </div>
+
+  <section class="section">
+    <h2 class="section-title">Section 1 — Tax Registration, Engagement &amp; Dates</h2>
+    ${renderKvGrid(section1Items)}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title">Section 2 — Individual &amp; Business Profile</h2>
+    ${renderKvGrid(section2Items)}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title">Section 3 — Contact &amp; Correspondence</h2>
+    ${renderKvGrid(section3Items)}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title">Section 4 — Related Persons &amp; Linked Directorships</h2>
+    ${relatedPersonsTableHtml}
+    ${linkedDirectorshipsHtml}
+  </section>
+
+  ${section5Html}
+  ${section6Html}
+
+  <footer class="doc-footer">
+    <span>TJW GROUP · Tax Practice Management System</span>
+    <span class="mono">${esc(displayClientId)} · ${esc(displayClientName)}</span>
+  </footer>
+</body>
+</html>`;
+
+    printHtml(html);
+  };
 
   const primaryBusinessRowIdx = findPrimaryBusinessRowIndex(form.businessHistory);
   const showCancellationInBasic =
@@ -1303,6 +2153,17 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {isEdit && (
+              <button
+                type="button"
+                onClick={handlePrintCompleteProfile}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 hover:text-slate-900 rounded-md transition-colors"
+                title="Print complete Client Profile & Compliance Dossier"
+              >
+                <Printer className="w-3.5 h-3.5 text-teal-700" />
+                Print Profile
+              </button>
+            )}
             {!isReadOnly &&
               isEdit &&
               client &&
