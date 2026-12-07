@@ -35,6 +35,11 @@ import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
 import { ClientSelectorField } from '../../components/ClientSelectorField';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChip,
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
 import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
@@ -1992,6 +1997,83 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     excel.resetColumnFilters();
   };
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (search.trim()) {
+      chips.push({
+        id: 'search',
+        label: `Search: "${search.trim()}"`,
+        onClear: () => setSearch(''),
+      });
+    }
+    if (typeFilter) {
+      chips.push({
+        id: 'type',
+        label: `Payment Type: ${typeFilter}`,
+        onClear: () => setTypeFilter(''),
+      });
+    }
+    if (verificationFilter) {
+      chips.push({
+        id: 'verification',
+        label: `Verification: ${verificationFilter}`,
+        onClear: () => setVerificationFilter(''),
+      });
+    }
+    if (followUpFilter) {
+      chips.push({
+        id: 'followUp',
+        label: `Follow-Up: ${followUpFilter}`,
+        onClear: () => setFollowUpFilter(''),
+      });
+    }
+    if (yaFilter) {
+      chips.push({
+        id: 'ya',
+        label: `YA: ${yaFilter}`,
+        onClear: () => setYaFilter(''),
+      });
+    }
+    if (monthFilter) {
+      chips.push({
+        id: 'month',
+        label: `Due Month: ${formatMonthLabel(monthFilter)}`,
+        onClear: () => setMonthFilter(''),
+      });
+    }
+    if (overdueOnlyFilter) {
+      chips.push({
+        id: 'overdueOnly',
+        label: 'Overdue Only',
+        tone: 'rose',
+        onClear: () => setOverdueOnlyFilter(false),
+      });
+    }
+    chips.push(
+      ...buildExcelColumnFilterChips(
+        excel.columnFilters,
+        excel.setColumnFilter,
+        orderedColumns,
+        excel.sortState,
+        excel.setColumnSort
+      )
+    );
+    return chips;
+  }, [
+    search,
+    typeFilter,
+    verificationFilter,
+    followUpFilter,
+    yaFilter,
+    monthFilter,
+    overdueOnlyFilter,
+    excel.columnFilters,
+    excel.setColumnFilter,
+    excel.sortState,
+    excel.setColumnSort,
+    orderedColumns,
+  ]);
+
   const buildExport = () => {
     const cols = activeColumns.map((c) => ({
       key: c.key,
@@ -2440,6 +2522,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
           </>
         }
       />
+
+      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={handleResetFilters} />
 
       {/* Register Table */}
       <div className="max-h-[calc(100vh-64px)] overflow-auto relative bg-white border border-slate-200 rounded-lg">

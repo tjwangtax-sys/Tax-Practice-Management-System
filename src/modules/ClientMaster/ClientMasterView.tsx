@@ -15,6 +15,11 @@ import { useData } from '../../context/DataContext';
 import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChip,
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
@@ -458,6 +463,78 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     excel.resetColumnFilters();
   };
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (search.trim()) {
+      chips.push({
+        id: 'search',
+        label: `Search: "${search.trim()}"`,
+        onClear: () => setSearch(''),
+      });
+    }
+    if (groupFilter) {
+      chips.push({
+        id: 'group',
+        label: `Group: ${groupFilter}`,
+        onClear: () => setGroupFilter(''),
+      });
+    }
+    if (categoryFilter) {
+      chips.push({
+        id: 'category',
+        label: `Category: ${categoryFilter}`,
+        onClear: () => setCategoryFilter(''),
+      });
+    }
+    if (fyeFilter) {
+      chips.push({
+        id: 'fye',
+        label: `FYE: ${fyeFilter}`,
+        onClear: () => setFyeFilter(''),
+      });
+    }
+    if (statusFilter) {
+      chips.push({
+        id: 'status',
+        label: `Status: ${
+          statusFilter === ACTIVE_COMPLIANCE_STATUS_FILTER
+            ? 'Active & Re-appoint'
+            : statusFilter
+        }`,
+        onClear: () => setStatusFilter(''),
+      });
+    }
+    if (taxPaymentServiceFilter) {
+      chips.push({
+        id: 'taxPaymentService',
+        label: `Tax Payment Service: ${taxPaymentServiceFilter}`,
+        onClear: () => setTaxPaymentServiceFilter(''),
+      });
+    }
+    chips.push(
+      ...buildExcelColumnFilterChips(
+        excel.columnFilters,
+        excel.setColumnFilter,
+        orderedColumns,
+        excel.sortState,
+        excel.setColumnSort
+      )
+    );
+    return chips;
+  }, [
+    search,
+    groupFilter,
+    categoryFilter,
+    fyeFilter,
+    statusFilter,
+    taxPaymentServiceFilter,
+    excel.columnFilters,
+    excel.setColumnFilter,
+    excel.sortState,
+    excel.setColumnSort,
+    orderedColumns,
+  ]);
+
   const activeExportCols = activeColumns;
 
   const buildExportRows = () =>
@@ -777,6 +854,8 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           ) : undefined
         }
       />
+
+      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={handleResetFilters} />
 
       {/* High-Density Sticky Header Table */}
       <div className="max-h-[calc(100vh-64px)] overflow-auto relative bg-white border border-slate-200 rounded-lg">

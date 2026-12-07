@@ -40,6 +40,11 @@ import {
   exportBatchWorkDoneZip,
 } from './workDonePdfUtils';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChip,
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 
@@ -373,6 +378,74 @@ export const WorkDoneFinanceView: React.FC = () => {
     excel.resetColumnFilters();
   };
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (search.trim()) {
+      chips.push({
+        id: 'search',
+        label: `Search: "${search.trim()}"`,
+        onClear: () => setSearch(''),
+      });
+    }
+    if (wdStatusFilter) {
+      chips.push({
+        id: 'wdStatus',
+        label: `Work Done: ${wdStatusFilter}`,
+        onClear: () => setWdStatusFilter(''),
+      });
+    }
+    if (financeStatusFilter) {
+      chips.push({
+        id: 'financeStatus',
+        label: `Finance: ${financeStatusFilter}`,
+        onClear: () => setFinanceStatusFilter(''),
+      });
+    }
+    if (pricingModeFilter) {
+      chips.push({
+        id: 'pricingMode',
+        label: `Pricing Mode: ${pricingModeFilter}`,
+        onClear: () => setPricingModeFilter(''),
+      });
+    }
+    if (yaFilter) {
+      chips.push({
+        id: 'ya',
+        label: `YA: ${yaFilter}`,
+        onClear: () => setYaFilter(''),
+      });
+    }
+    if (picFilter) {
+      chips.push({
+        id: 'pic',
+        label: `PIC: ${picFilter}`,
+        onClear: () => setPicFilter(''),
+      });
+    }
+    chips.push(
+      ...buildExcelColumnFilterChips(
+        excel.columnFilters,
+        excel.setColumnFilter,
+        orderedColumns,
+        excel.sortState,
+        excel.setColumnSort
+      )
+    );
+    return chips;
+  }, [
+    search,
+    wdStatusFilter,
+    financeStatusFilter,
+    pricingModeFilter,
+    yaFilter,
+    picFilter,
+    excel.columnFilters,
+    excel.setColumnFilter,
+    excel.sortState,
+    excel.setColumnSort,
+    orderedColumns,
+  ]);
+
   // KPI metrics
   const kpis = useMemo(() => {
     let pendingFinance = 0;
@@ -669,6 +742,8 @@ export const WorkDoneFinanceView: React.FC = () => {
           </>
         }
       />
+
+      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={resetFilters} />
 
       {/* High-Density Table */}
       <div className="max-h-[calc(100vh-64px)] overflow-auto relative bg-white border border-slate-200 rounded-lg">

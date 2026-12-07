@@ -28,6 +28,11 @@ import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChip,
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
 import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
@@ -516,6 +521,103 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
     excelMissing.resetColumnFilters();
   };
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (search.trim()) {
+      chips.push({
+        id: 'search',
+        label: `Search: "${search.trim()}"`,
+        onClear: () => setSearch(''),
+      });
+    }
+    if (yaFilter) {
+      chips.push({
+        id: 'ya',
+        label: `YA: ${yaFilter}`,
+        onClear: () => setYaFilter(''),
+      });
+    }
+    if (fyeFilter) {
+      chips.push({
+        id: 'fye',
+        label: `FYE: ${fyeFilter}`,
+        onClear: () => setFyeFilter(''),
+      });
+    }
+    if (picFilter) {
+      chips.push({
+        id: 'pic',
+        label: `PIC: ${picFilter}`,
+        onClear: () => setPicFilter(''),
+      });
+    }
+    if (clientStatusFilter) {
+      chips.push({
+        id: 'clientStatus',
+        label: `Client Status: ${
+          clientStatusFilter === ACTIVE_COMPLIANCE_STATUS_FILTER
+            ? 'Active & Re-appoint'
+            : clientStatusFilter
+        }`,
+        onClear: () => setClientStatusFilter(''),
+      });
+    }
+    if (submissionFilter) {
+      chips.push({
+        id: 'submission',
+        label: `View / Status: ${submissionFilter}`,
+        tone: isMissingMode ? 'amber' : 'teal',
+        onClear: () => setSubmissionFilter(''),
+      });
+    }
+    if (isMissingMode) {
+      const missingCols = [
+        { key: 'client', label: 'Client ID / Company' },
+        { key: 'fye', label: 'FYE' },
+        { key: 'ya', label: 'Missing YA' },
+        { key: 'pic', label: 'PIC' },
+        { key: 'status', label: 'Status' },
+      ];
+      chips.push(
+        ...buildExcelColumnFilterChips(
+          excelMissing.columnFilters,
+          excelMissing.setColumnFilter,
+          missingCols,
+          excelMissing.sortState,
+          excelMissing.setColumnSort
+        )
+      );
+    } else {
+      chips.push(
+        ...buildExcelColumnFilterChips(
+          excel.columnFilters,
+          excel.setColumnFilter,
+          orderedColumns,
+          excel.sortState,
+          excel.setColumnSort
+        )
+      );
+    }
+    return chips;
+  }, [
+    search,
+    yaFilter,
+    fyeFilter,
+    picFilter,
+    clientStatusFilter,
+    submissionFilter,
+    isMissingMode,
+    excel.columnFilters,
+    excel.setColumnFilter,
+    excel.sortState,
+    excel.setColumnSort,
+    excelMissing.columnFilters,
+    excelMissing.setColumnFilter,
+    excelMissing.sortState,
+    excelMissing.setColumnSort,
+    orderedColumns,
+  ]);
+
   const buildExportData = () => {
     if (isMissingMode) {
       const cols = [
@@ -860,6 +962,8 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
           </>
         }
       />
+
+      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={handleResetFilters} />
 
       {/* Register Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">

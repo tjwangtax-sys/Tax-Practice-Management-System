@@ -29,6 +29,11 @@ import { useData } from '../../context/DataContext';
 import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChip,
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
@@ -1346,6 +1351,173 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       excel.hasActiveColumnFilters
   );
 
+  const handleResetAllFilters = () => {
+    setSearch('');
+    setModuleFilter('');
+    setJobTypeFilter('');
+    setYaFilter('');
+    setFyeFilter('');
+    setPicFilter('');
+    setStatusFilter('');
+    setAuditTypeFilter('');
+    setFinalDeadlineFilter('');
+    setDeadlineMonthFilter('');
+    setAssignedToMeOnly(false);
+    setOpenOnly(false);
+    setDueThisWeekOnly(false);
+    setDueTodayOnly(false);
+    excel.resetColumnFilters();
+  };
+
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (search.trim()) {
+      chips.push({
+        id: 'search',
+        label: `Search: "${search.trim()}"`,
+        onClear: () => setSearch(''),
+      });
+    }
+    if (moduleFilter) {
+      chips.push({
+        id: 'module',
+        label: `Module: ${moduleFilter}`,
+        onClear: () => setModuleFilter(''),
+      });
+    }
+    if (jobTypeFilter) {
+      chips.push({
+        id: 'jobType',
+        label: `${mode === 'Individual' ? 'Form Type' : 'Job Type'}: ${jobTypeFilter}`,
+        onClear: () => setJobTypeFilter(''),
+      });
+    }
+    if (yaFilter) {
+      chips.push({
+        id: 'ya',
+        label: `YA: ${yaFilter}`,
+        onClear: () => setYaFilter(''),
+      });
+    }
+    if (fyeFilter) {
+      chips.push({
+        id: 'fye',
+        label: `FYE: ${fyeFilter}`,
+        onClear: () => setFyeFilter(''),
+      });
+    }
+    if (picFilter) {
+      chips.push({
+        id: 'pic',
+        label: `PIC: ${picFilter}`,
+        onClear: () => setPicFilter(''),
+      });
+    }
+    if (statusFilter) {
+      chips.push({
+        id: 'status',
+        label: `Status: ${statusFilter}`,
+        onClear: () => setStatusFilter(''),
+      });
+    }
+    if (auditTypeFilter) {
+      chips.push({
+        id: 'auditType',
+        label: `Audit Type: ${auditTypeFilter === '__BLANK__' ? 'Blank / Unset' : auditTypeFilter}`,
+        onClear: () => setAuditTypeFilter(''),
+      });
+    }
+    if (finalDeadlineFilter) {
+      const deadlineLabelMap: Record<string, string> = {
+        OVERDUE: 'Overdue',
+        DUE_30: 'Due within 30 Days',
+        THIS_MONTH: 'Due This Month',
+        NORMAL: 'Normal',
+        EOT_1: '1st EOT',
+        EOT_2: '2nd EOT',
+        EOT_3: '3rd EOT',
+      };
+      chips.push({
+        id: 'finalDeadline',
+        label: `Final Deadline: ${deadlineLabelMap[finalDeadlineFilter] || finalDeadlineFilter}`,
+        tone: finalDeadlineFilter === 'OVERDUE' ? 'rose' : 'teal',
+        onClear: () => setFinalDeadlineFilter(''),
+      });
+    }
+    if (deadlineMonthFilter) {
+      chips.push({
+        id: 'deadlineMonth',
+        label: `Deadline Month: ${formatMonthYearLabel(deadlineMonthFilter)}`,
+        onClear: () => setDeadlineMonthFilter(''),
+      });
+    }
+    if (assignedToMeOnly) {
+      chips.push({
+        id: 'assignedToMeOnly',
+        label: `PIC / Reviewer = ${staffProfile?.staffId || staffProfile?.staffName || 'Me'}`,
+        onClear: () => setAssignedToMeOnly(false),
+      });
+    }
+    if (openOnly) {
+      chips.push({
+        id: 'openOnly',
+        label: 'Status ≠ Completed',
+        onClear: () => setOpenOnly(false),
+      });
+    }
+    if (dueThisWeekOnly) {
+      chips.push({
+        id: 'dueThisWeekOnly',
+        label: `Due This Week (${formatDateDDMMYYYY(weekStartIso)} – ${formatDateDDMMYYYY(weekEndIso)})`,
+        onClear: () => setDueThisWeekOnly(false),
+      });
+    }
+    if (dueTodayOnly) {
+      chips.push({
+        id: 'dueTodayOnly',
+        label: `Due Today (${formatDateDDMMYYYY(todayStr)})`,
+        tone: 'amber',
+        onClear: () => setDueTodayOnly(false),
+      });
+    }
+    chips.push(
+      ...buildExcelColumnFilterChips(
+        excel.columnFilters,
+        excel.setColumnFilter,
+        orderedColumns,
+        excel.sortState,
+        excel.setColumnSort
+      )
+    );
+    return chips;
+  }, [
+    search,
+    moduleFilter,
+    jobTypeFilter,
+    mode,
+    yaFilter,
+    fyeFilter,
+    picFilter,
+    statusFilter,
+    auditTypeFilter,
+    finalDeadlineFilter,
+    deadlineMonthFilter,
+    assignedToMeOnly,
+    openOnly,
+    dueThisWeekOnly,
+    dueTodayOnly,
+    staffProfile?.staffId,
+    staffProfile?.staffName,
+    weekStartIso,
+    weekEndIso,
+    todayStr,
+    excel.columnFilters,
+    excel.setColumnFilter,
+    excel.sortState,
+    excel.setColumnSort,
+    orderedColumns,
+  ]);
+
   const statusBadgeGroup =
     mode === 'CP204'
       ? 'CP204_STATUS'
@@ -1638,23 +1810,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
             : `Search ${title} by Client, YA, Job Type, Code, PIC, Ref No...`
         }
         hasActiveFilters={hasActiveFilters}
-        onResetFilters={() => {
-          setSearch('');
-          setModuleFilter('');
-          setJobTypeFilter('');
-          setYaFilter('');
-          setFyeFilter('');
-          setPicFilter('');
-          setStatusFilter('');
-          setAuditTypeFilter('');
-          setFinalDeadlineFilter('');
-          setDeadlineMonthFilter('');
-          setAssignedToMeOnly(false);
-          setOpenOnly(false);
-          setDueThisWeekOnly(false);
-          setDueTodayOnly(false);
-          excel.resetColumnFilters();
-        }}
+        onResetFilters={handleResetAllFilters}
         columns={orderedColumns}
         visibleColumns={visibleColumns}
         onToggleColumn={toggleColumn}
@@ -2075,51 +2231,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
         }
       />
 
-      {(assignedToMeOnly || openOnly || dueThisWeekOnly || dueTodayOnly) && (
-        <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-teal-50/70 border border-teal-200 rounded-lg text-xs">
-          <span className="text-[11px] font-semibold text-teal-900 mr-1">Active Preset:</span>
-          {assignedToMeOnly && (
-            <button
-              type="button"
-              onClick={() => setAssignedToMeOnly(false)}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-teal-300 text-teal-800 text-[11px] font-medium hover:bg-teal-100"
-            >
-              PIC / Reviewer = {staffProfile?.staffId || staffProfile?.staffName || 'Me'}
-              <X className="w-3 h-3" />
-            </button>
-          )}
-          {openOnly && (
-            <button
-              type="button"
-              onClick={() => setOpenOnly(false)}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-teal-300 text-teal-800 text-[11px] font-medium hover:bg-teal-100"
-            >
-              Status ≠ Completed
-              <X className="w-3 h-3" />
-            </button>
-          )}
-          {dueThisWeekOnly && (
-            <button
-              type="button"
-              onClick={() => setDueThisWeekOnly(false)}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-teal-300 text-teal-800 text-[11px] font-medium hover:bg-teal-100"
-            >
-              Due This Week ({formatDateDDMMYYYY(weekStartIso)} – {formatDateDDMMYYYY(weekEndIso)})
-              <X className="w-3 h-3" />
-            </button>
-          )}
-          {dueTodayOnly && (
-            <button
-              type="button"
-              onClick={() => setDueTodayOnly(false)}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-amber-300 text-amber-800 text-[11px] font-medium hover:bg-amber-100"
-            >
-              Due Today ({formatDateDDMMYYYY(todayStr)})
-              <X className="w-3 h-3" />
-            </button>
-          )}
-        </div>
-      )}
+      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={handleResetAllFilters} />
 
       {viewMode === 'board' ? (
         <JobsBoardView

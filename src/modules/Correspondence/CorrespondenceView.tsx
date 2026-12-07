@@ -29,6 +29,11 @@ import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
 import { ClientSelectorField } from '../../components/ClientSelectorField';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChip,
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
 import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
@@ -805,6 +810,79 @@ export const CorrespondenceView: React.FC = () => {
     excel.resetColumnFilters();
   };
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (search.trim()) {
+      chips.push({
+        id: 'search',
+        label: `Search: "${search.trim()}"`,
+        onClear: () => setSearch(''),
+      });
+    }
+    if (quickFilter !== 'all') {
+      const quickLabelMap: Record<Exclude<QuickFilter, 'all'>, string> = {
+        open: 'Open / Pending Reply',
+        due7: 'Due ≤ 7 Days',
+        overdue: 'Overdue',
+        closed: 'Closed',
+      };
+      chips.push({
+        id: 'quickFilter',
+        label: `View: ${quickLabelMap[quickFilter]}`,
+        tone: quickFilter === 'overdue' ? 'rose' : quickFilter === 'due7' ? 'amber' : 'teal',
+        onClear: () => setQuickFilter('all'),
+      });
+    }
+    if (statusFilter) {
+      chips.push({
+        id: 'status',
+        label: `Action Status: ${statusFilter}`,
+        onClear: () => setStatusFilter(''),
+      });
+    }
+    if (categoryFilter) {
+      chips.push({
+        id: 'category',
+        label: `Category: ${categoryFilter}`,
+        onClear: () => setCategoryFilter(''),
+      });
+    }
+    if (dueDateFilter) {
+      const dueLabelMap: Record<Exclude<DueDateFilter, ''>, string> = {
+        overdue: 'Overdue',
+        due7: 'Due in 7 days',
+        due14: 'Due in 14 days',
+      };
+      chips.push({
+        id: 'dueDate',
+        label: `Due Date: ${dueLabelMap[dueDateFilter]}`,
+        tone: dueDateFilter === 'overdue' ? 'rose' : dueDateFilter === 'due7' ? 'amber' : 'teal',
+        onClear: () => setDueDateFilter(''),
+      });
+    }
+    chips.push(
+      ...buildExcelColumnFilterChips(
+        excel.columnFilters,
+        excel.setColumnFilter,
+        orderedColumns,
+        excel.sortState,
+        excel.setColumnSort
+      )
+    );
+    return chips;
+  }, [
+    search,
+    quickFilter,
+    statusFilter,
+    categoryFilter,
+    dueDateFilter,
+    excel.columnFilters,
+    excel.setColumnFilter,
+    excel.sortState,
+    excel.setColumnSort,
+    orderedColumns,
+  ]);
+
   const buildExport = () => {
     const cols = activeColumns.map((c) => ({
       key: c.key,
@@ -1085,6 +1163,8 @@ export const CorrespondenceView: React.FC = () => {
           </>
         }
       />
+
+      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={handleResetFilters} />
 
       {/* Register Table */}
       <div className="max-h-[calc(100vh-64px)] overflow-auto relative bg-white border border-slate-200 rounded-lg">
