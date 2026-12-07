@@ -244,7 +244,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       setReassignInitialFromPic(initialFilter.reassignFromPic);
       setReassignModalOpen(true);
     }
-  }, [initialFilter]);
+  }, [initialFilter?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);

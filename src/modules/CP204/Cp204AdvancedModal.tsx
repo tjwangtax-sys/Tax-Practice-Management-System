@@ -40,6 +40,7 @@ import {
   computeCp204CurrentEstimatedTax,
   computeRevisionDeadline,
   generateTwelveCp204Instalments,
+  getCp204InstalmentCountForYa,
   isEffectiveRevisionStatus,
   validateCp204Instalments,
 } from './cp204Utils';
@@ -659,9 +660,15 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
     setDraft({ ...draft, instalments: [...draft.instalments, newInst] });
   };
 
+  const draftInstalmentCount = getCp204InstalmentCountForYa(draft?.ya);
+
   const handleGenerate12Instalments = () => {
     if (!draft || isReadOnly) return;
-    const generated = generateTwelveCp204Instalments(draft.basisPeriodStart, liveCurrentTax);
+    const generated = generateTwelveCp204Instalments(
+      draft.basisPeriodStart,
+      liveCurrentTax,
+      draft.ya
+    );
     setDraft({ ...draft, instalments: generated });
   };
 
@@ -1768,7 +1775,7 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
                         >
                           <CalendarPlus className="w-3.5 h-3.5" />
-                          Generate 12 Monthly Instalments
+                          Generate {draftInstalmentCount} Monthly Instalments
                         </button>
                         <button
                           type="button"
@@ -1808,8 +1815,9 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                         {draft.instalments.length === 0 ? (
                           <tr>
                             <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
-                              No instalments recorded yet. Click &ldquo;Generate 12 Monthly
-                              Instalments&rdquo; or &ldquo;Add Row&rdquo;.
+                              No instalments recorded yet. Click &ldquo;Generate{' '}
+                              {draftInstalmentCount} Monthly Instalments&rdquo; or &ldquo;Add
+                              Row&rdquo;.
                             </td>
                           </tr>
                         ) : (

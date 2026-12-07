@@ -2967,7 +2967,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       </div>
 
       {/* Pagination Bar when > 50 jobs */}
-      {filteredJobs.length > PAGE_SIZE && (
+      {displayedJobs.length > PAGE_SIZE && (
         <div className="px-3.5 py-2 border border-slate-200 rounded-lg bg-slate-50/70 flex items-center justify-between text-xs text-slate-600 no-print">
             <span className="font-mono tabular-nums text-[11px]">{summaryText}</span>
             <div className="inline-flex items-center gap-1.5">

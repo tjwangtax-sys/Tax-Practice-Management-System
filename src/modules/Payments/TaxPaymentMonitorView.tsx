@@ -55,7 +55,9 @@ import {
   computeCp204BasisDates,
   computeCp204CurrentEstimatedTax,
   generateTwelveCp204Instalments,
+  getCp204InstalmentCountForYa,
   normalizeCp204Instalments,
+  splitCp204InstalmentAmounts,
 } from '../CP204/cp204Utils';
 
 const PAYMENT_COLUMNS: ColumnDef[] = [
@@ -699,7 +701,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     setYaFilter(initialFilter.ya || '');
     setMonthFilter(initialFilter.dueMonth || '');
     setOverdueOnlyFilter(Boolean(initialFilter.overdueOnly));
-  }, [initialFilter]);
+  }, [initialFilter?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const {
     visibleColumns,
@@ -1292,6 +1294,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       if (effectiveEstimate <= 0) continue;
 
       const yaNorm = (rec.ya || '').trim();
+      const expectedInstalmentCount = getCp204InstalmentCountForYa(yaNorm);
       const existingRowsOnRec = normalizeCp204Instalments(rec.instalments);
       const resolvedFye = (rec.fye || matchedClient.fye || '').trim();
       const basisStart =
@@ -1302,9 +1305,12 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         existingRowsOnRec.length > 0
           ? existingRowsOnRec
           : basisStart
-          ? generateTwelveCp204Instalments(basisStart, effectiveEstimate)
+          ? generateTwelveCp204Instalments(basisStart, effectiveEstimate, yaNorm)
           : [];
       if (schedule.length === 0) continue;
+
+      const totalInstalments =
+        existingRowsOnRec.length > 0 ? existingRowsOnRec.length : expectedInstalmentCount;
 
       // Reconcile CP204A revisions across unpaid instalments without touching paid/verified ones
       const currentScheduleTotal = schedule.reduce((acc, s) => acc + safeNum(s.amountDue), 0);
@@ -1339,8 +1345,9 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
           }
         });
         if (unlockedIndices.length > 0 && Math.abs(currentScheduleTotal - effectiveEstimate) > 0.05) {
-          const shares = splitAmountEvenly(
-            Math.max(0, effectiveEstimate - lockedTotal),
+          const remainingEstimate = Math.max(0, effectiveEstimate - lockedTotal);
+          const shares = splitCp204InstalmentAmounts(
+            remainingEstimate,
             unlockedIndices.length
           );
           schedule = schedule.map((s) => ({ ...s }));
@@ -1350,6 +1357,9 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         }
       }
 
+      const isAutoCp204Ref = (ref?: string) =>
+        /^CP204 Instalment #\d{2}\/1[12]$/i.test((ref || '').trim());
+      const totalLabel = String(totalInstalments).padStart(2, '0');
       const pic = (rec.pic || matchedClient.taxPic || '').trim();
       for (const inst of schedule) {
         const dueAmount = Math.round(safeNum(inst.amountDue) * 100) / 100;
@@ -1362,7 +1372,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         );
         if (dueAmount <= 0 && !existing) continue;
 
-        const refLabel = `CP204 Instalment #${String(inst.instalmentNo).padStart(2, '0')}/12`;
+        const refLabel = `CP204 Instalment #${String(inst.instalmentNo).padStart(2, '0')}/${totalLabel}`;
         const key = `${normalizeClientIdKey(matchedClient.clientId)}|CP204 Instalment|${yaNorm}|#${inst.instalmentNo}`;
         if (dedup.has(key)) continue;
 
@@ -1373,7 +1383,10 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
           } else {
             const nextDueDate = inst.dueDate || existing.dueDate || '';
             const nextPic = existing.pic || pic;
-            const nextRef = existing.referenceCaseNo || refLabel;
+            const nextRef =
+              !existing.referenceCaseNo || isAutoCp204Ref(existing.referenceCaseNo)
+                ? refLabel
+                : existing.referenceCaseNo;
             const needsUpdate =
               Math.abs(safeNum(existing.amountDue) - dueAmount) > 0.005 ||
               nextDueDate !== (existing.dueDate || '') ||
@@ -1391,7 +1404,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
           clientName: matchedClient.clientName,
           ya: yaNorm,
           instalmentNo: inst.instalmentNo,
-          totalInstalments: 12,
+          totalInstalments,
           referenceCaseNo: refLabel,
           dueDate: inst.dueDate || '',
           amountDue: dueAmount,
@@ -1689,7 +1702,11 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               clientName: existing.clientName,
               paymentType: existing.paymentType,
               ya: existing.ya || candidate.ya,
-              referenceCaseNo: existing.referenceCaseNo || candidate.referenceCaseNo,
+              referenceCaseNo:
+                !existing.referenceCaseNo ||
+                /^CP204 Instalment #\d{2}\/1[12]$/i.test(existing.referenceCaseNo.trim())
+                  ? candidate.referenceCaseNo
+                  : existing.referenceCaseNo,
               dueDate: candidate.dueDate || existing.dueDate || '',
               amountDue: candidate.amountDue,
               amountPaid: safeNum(existing.amountPaid),

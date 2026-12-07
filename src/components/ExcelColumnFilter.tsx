@@ -97,15 +97,25 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  const uniqueValues = useMemo(() => {
+  const availableValueSet = useMemo(() => {
     const set = new Set<string>();
     for (const v of values) {
       set.add(normalizeExcelCellValue(v));
     }
+    return set;
+  }, [values]);
+
+  const uniqueValues = useMemo(() => {
+    const set = new Set<string>(availableValueSet);
+    if (selectedValues) {
+      for (const sv of selectedValues) {
+        set.add(normalizeExcelCellValue(sv));
+      }
+    }
     const arr = Array.from(set);
     arr.sort((a, b) => compareExcelValues(a, b, 'asc'));
     return arr;
-  }, [values]);
+  }, [availableValueSet, selectedValues]);
 
   const isFilterActive = selectedValues !== undefined;
   const isSorted = sortDirection !== null;
@@ -114,7 +124,7 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
     if (selectedValues === undefined) {
       return new Set<string>(uniqueValues);
     }
-    return new Set<string>(selectedValues);
+    return new Set<string>(selectedValues.map((sv) => normalizeExcelCellValue(sv)));
   }, [selectedValues, uniqueValues]);
 
   const filteredUniqueValues = useMemo(() => {
@@ -191,7 +201,11 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
     } else {
       next.add(token);
     }
-    if (next.size === uniqueValues.length && uniqueValues.every((v) => next.has(v))) {
+    if (
+      uniqueValues.length > 0 &&
+      next.size === uniqueValues.length &&
+      uniqueValues.every((v) => next.has(v))
+    ) {
       onChangeSelected(undefined);
     } else {
       onChangeSelected(Array.from(next));
@@ -202,7 +216,11 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
     if (search.trim()) {
       const next = new Set(selectedSet);
       for (const v of filteredUniqueValues) next.add(v);
-      if (next.size === uniqueValues.length && uniqueValues.every((v) => next.has(v))) {
+      if (
+        uniqueValues.length > 0 &&
+        next.size === uniqueValues.length &&
+        uniqueValues.every((v) => next.has(v))
+      ) {
         onChangeSelected(undefined);
       } else {
         onChangeSelected(Array.from(next));
@@ -228,7 +246,7 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
     setOpen(false);
   };
 
-  const selectedCount = selectedValues === undefined ? uniqueValues.length : selectedValues.length;
+  const selectedCount = selectedValues === undefined ? uniqueValues.length : selectedSet.size;
 
   return (
     <div
@@ -358,6 +376,7 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
               ) : (
                 filteredUniqueValues.map((token) => {
                   const checked = selectedSet.has(token);
+                  const isInCurrentRows = availableValueSet.has(token);
                   const label = formatExcelValueLabel(token);
                   return (
                     <button
@@ -376,13 +395,24 @@ export const ExcelColumnFilter: React.FC<ExcelColumnFilterProps> = ({
                         {checked && <Check className="w-2.5 h-2.5" />}
                       </span>
                       <span
-                        className={`truncate ${
-                          token === EXCEL_BLANK_TOKEN ? 'italic text-slate-400' : ''
+                        className={`truncate flex-1 ${
+                          token === EXCEL_BLANK_TOKEN
+                            ? 'italic text-slate-400'
+                            : !isInCurrentRows
+                            ? 'text-slate-400'
+                            : ''
                         }`}
-                        title={label}
+                        title={
+                          !isInCurrentRows
+                            ? `${label} (selected; 0 rows match other active filters)`
+                            : label
+                        }
                       >
                         {label}
                       </span>
+                      {!isInCurrentRows && (
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">(0)</span>
+                      )}
                     </button>
                   );
                 })

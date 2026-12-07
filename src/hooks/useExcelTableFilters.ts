@@ -9,6 +9,8 @@ import {
 
 export type ColumnValueGetter<T> = (row: T) => unknown;
 
+const EMPTY_COLUMN_VALUES: string[] = [];
+
 /**
  * Reusable hook managing Excel-style per-column multi-select value filters & single-column sort.
  */
@@ -27,7 +29,10 @@ export function useExcelTableFilters<T>(
         delete next[key];
         return next;
       }
-      return { ...prev, [key]: selected };
+      const normalized = Array.from(
+        new Set(selected.map((v) => normalizeExcelCellValue(v)))
+      );
+      return { ...prev, [key]: normalized };
     });
   }, []);
 
@@ -42,56 +47,79 @@ export function useExcelTableFilters<T>(
     setSortState(null);
   }, []);
 
+  const activeFilterSets = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const [key, vals] of Object.entries(columnFilters)) {
+      if (vals !== undefined) {
+        map.set(key, new Set(vals.map((v) => normalizeExcelCellValue(v))));
+      }
+    }
+    return map;
+  }, [columnFilters]);
+
   const hasActiveColumnFilters = useMemo(
-    () => Object.keys(columnFilters).length > 0 || sortState !== null,
-    [columnFilters, sortState]
+    () => activeFilterSets.size > 0 || sortState !== null,
+    [activeFilterSets, sortState]
   );
 
-  // Extract unique option tokens per column from baseRows (cascading across other active column filters)
-  const getColumnValues = useCallback(
-    (columnKey: string): string[] => {
+  // Memoize deduplicated, deterministically sorted option lists per column
+  // (cascading across other active column filters while never losing a column's own active values)
+  const columnValuesByKey = useMemo<Record<string, string[]>>(() => {
+    const keys = Object.keys(valueGetters);
+    const out: Record<string, string[]> = {};
+    const activeEntries = Array.from(activeFilterSets.entries());
+
+    for (const columnKey of keys) {
       const getter = valueGetters[columnKey];
-      if (!getter) return [];
-      const activeOtherKeys = Object.keys(columnFilters).filter(
-        (k) => k !== columnKey && columnFilters[k] !== undefined
-      );
-      const result: string[] = [];
+      if (!getter) {
+        out[columnKey] = EMPTY_COLUMN_VALUES;
+        continue;
+      }
+      const otherFilters = activeEntries.filter(([k]) => k !== columnKey);
+      const valueSet = new Set<string>();
+
       for (const row of baseRows) {
         let passesOthers = true;
-        for (const otherKey of activeOtherKeys) {
-          const allowed = columnFilters[otherKey];
+        for (const [otherKey, allowedSet] of otherFilters) {
           const otherGetter = valueGetters[otherKey];
-          if (allowed && otherGetter) {
+          if (otherGetter) {
             const val = normalizeExcelCellValue(otherGetter(row));
-            if (!allowed.includes(val)) {
+            if (!allowedSet.has(val)) {
               passesOthers = false;
               break;
             }
           }
         }
         if (passesOthers) {
-          result.push(normalizeExcelCellValue(getter(row)));
+          valueSet.add(normalizeExcelCellValue(getter(row)));
         }
       }
-      return result;
-    },
-    [baseRows, columnFilters, valueGetters]
+
+      const arr = Array.from(valueSet);
+      arr.sort((a, b) => compareExcelValues(a, b, 'asc'));
+      out[columnKey] = arr;
+    }
+
+    return out;
+  }, [baseRows, activeFilterSets, valueGetters]);
+
+  const getColumnValues = useCallback(
+    (columnKey: string): string[] => columnValuesByKey[columnKey] ?? EMPTY_COLUMN_VALUES,
+    [columnValuesByKey]
   );
 
   const filteredAndSortedRows = useMemo(() => {
-    const activeEntries = Object.entries(columnFilters).filter(
-      ([, vals]) => vals !== undefined
-    ) as Array<[string, string[]]>;
+    const activeEntries = Array.from(activeFilterSets.entries());
 
     let rows =
       activeEntries.length === 0
         ? baseRows
         : baseRows.filter((row) =>
-            activeEntries.every(([key, allowed]) => {
+            activeEntries.every(([key, allowedSet]) => {
               const getter = valueGetters[key];
               if (!getter) return true;
               const val = normalizeExcelCellValue(getter(row));
-              return allowed.includes(val);
+              return allowedSet.has(val);
             })
           );
 
@@ -105,7 +133,7 @@ export function useExcelTableFilters<T>(
     }
 
     return rows;
-  }, [baseRows, columnFilters, sortState, valueGetters]);
+  }, [baseRows, activeFilterSets, sortState, valueGetters]);
 
   return {
     rows: filteredAndSortedRows,

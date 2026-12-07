@@ -290,15 +290,44 @@ export function computeRevisionDeadline(
 }
 
 /**
- * Generates a 12-month CP204 instalment schedule starting from the 2nd month of the basis period (due 15th of each month).
+ * Returns the statutory number of CP204 monthly instalments for a given YA:
+ * 11 instalments when normalized YA is '2027', and 12 instalments for other YAs (e.g. '2026').
+ */
+export function getCp204InstalmentCountForYa(ya?: string | null): 11 | 12 {
+  const yaYear = extractYaYear(ya);
+  return yaYear === 2027 ? 11 : 12;
+}
+
+/**
+ * Splits a CP204 estimated tax amount across `count` instalments using LHDN's exact schedule rule
+ * for both 11-instalment (YA 2027) and 12-instalment (other YAs) schedules:
+ * - Floors each earlier instalment (`1` through `count - 1`) to whole Ringgit (`Math.floor(total / count)`).
+ * - Sets the final instalment (`count`) to the exact remaining balance
+ *   (`Math.max(0, Math.round((total - baseAmt * (count - 1)) * 100) / 100)`) so the sum equals `total`.
+ */
+export function splitCp204InstalmentAmounts(totalAmount: number, count: number): number[] {
+  if (count <= 0) return [];
+  const total = Math.max(0, Math.round(safeNum(totalAmount) * 100) / 100);
+  if (total === 0) return Array.from({ length: count }, () => 0);
+
+  const baseAmt = total > 0 ? Math.floor(total / count) : 0;
+  const finalAmt = Math.max(0, Math.round((total - baseAmt * (count - 1)) * 100) / 100);
+
+  return Array.from({ length: count }, (_, idx) => (idx === count - 1 ? finalAmt : baseAmt));
+}
+
+/**
+ * Generates a CP204 monthly instalment schedule starting from the 2nd month of the basis period
+ * (due 15th of each month). Uses 11 instalments for YA 2027 and 12 instalments for all other YAs,
+ * flooring earlier instalments to whole Ringgit and placing the exact remaining balance on the last.
  */
 export function generateTwelveCp204Instalments(
   basisPeriodStart: string | undefined,
-  currentEstimatedTax: number
+  currentEstimatedTax: number,
+  ya?: string
 ): Cp204Instalment[] {
-  const total = Math.max(0, safeNum(currentEstimatedTax));
-  const baseAmt = Math.floor((total / 12) * 100) / 100;
-  const remainder = Math.round((total - baseAmt * 12) * 100) / 100;
+  const count = getCp204InstalmentCountForYa(ya);
+  const amounts = splitCp204InstalmentAmounts(currentEstimatedTax, count);
 
   let startYear = new Date().getFullYear();
   let startMonth = 1;
@@ -308,14 +337,14 @@ export function generateTwelveCp204Instalments(
     startMonth = parts[1];
   }
 
-  return Array.from({ length: 12 }, (_, idx) => {
+  return Array.from({ length: count }, (_, idx) => {
     // 1st instalment due on 15th of 2nd month of basis period
     const dueDt = new Date(Date.UTC(startYear, startMonth - 1 + idx + 1, 15));
     const dueDate = `${dueDt.getUTCFullYear()}-${String(dueDt.getUTCMonth() + 1).padStart(
       2,
       '0'
     )}-${String(dueDt.getUTCDate()).padStart(2, '0')}`;
-    const amt = idx === 11 ? Math.round((baseAmt + remainder) * 100) / 100 : baseAmt;
+    const amt = amounts[idx] ?? 0;
     return {
       instalmentId: `INST-${String(idx + 1).padStart(2, '0')}`,
       instalmentNo: idx + 1,
