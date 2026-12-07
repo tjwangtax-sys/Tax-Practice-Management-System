@@ -35,9 +35,14 @@ import { useStaffOptions } from '../../hooks/useStaffOptions';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import { findClientRecordForRow, isClientRedFlagByLookup } from '../../lib/jobUtils';
+import {
+  findClientRecordForRow,
+  isClientRedFlagByLookup,
+  normalizeClientIdKey,
+} from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
+import { JobModal } from '../Jobs/JobModal';
 
 type DueDateFilter = '' | 'overdue' | 'due7' | 'due14';
 type QuickFilter = 'all' | 'open' | 'due7' | 'overdue' | 'closed';
@@ -141,19 +146,22 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
   const [actionDate, setActionDate] = useState('');
   const [remarks, setRemarks] = useState('');
   const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [adhocJobModalOpen, setAdhocJobModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const clientJobs = useMemo(
-    () => (clientId ? jobs.filter((j) => j.clientId === clientId) : []),
-    [jobs, clientId]
-  );
+  const clientJobs = useMemo(() => {
+    const normClient = normalizeClientIdKey(clientId);
+    if (!normClient) return [];
+    return jobs.filter((j) => normalizeClientIdKey(j.clientId) === normClient);
+  }, [jobs, clientId]);
 
   const staffOptions = useStaffOptions(pic);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setAdhocJobModalOpen(false);
     const today = new Date().toISOString().slice(0, 10);
     if (editing) {
       setClientId(editing.clientId);
@@ -274,6 +282,7 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
       <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
         <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
@@ -331,7 +340,22 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
             </div>
 
             <div className="md:col-span-3">
-              <label className={labelCls}>Linked Job (Optional)</label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block text-[11px] font-medium text-slate-600">
+                  Linked Job (Optional)
+                </label>
+                {clientId && !isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setAdhocJobModalOpen(true)}
+                    className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-teal-700 hover:text-teal-800 hover:underline whitespace-nowrap"
+                    title="Create a new Ad Hoc job pre-filled from this correspondence and link it automatically"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Create Ad Hoc Job
+                  </button>
+                )}
+              </div>
               <select
                 disabled={isReadOnly || !clientId}
                 value={jobId}
@@ -341,7 +365,9 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
                 <option value="">— None —</option>
                 {clientJobs.map((j) => (
                   <option key={j.id} value={j.jobCode || j.id}>
-                    {j.jobCode} · {j.jobType || j.module} {j.ya ? `(YA ${j.ya})` : ''}
+                    {j.jobCode} · {j.jobType || j.module}
+                    {j.serviceDescription ? ` — ${j.serviceDescription}` : ''}
+                    {j.ya ? ` (YA ${j.ya})` : ''}
                   </option>
                 ))}
               </select>
@@ -576,6 +602,29 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
         </form>
       </div>
     </div>
+    <JobModal
+      open={adhocJobModalOpen}
+      job={null}
+      defaultModule="Ad Hoc"
+      lockModule
+      zIndexClass="z-[60]"
+      prefill={{
+        clientId,
+        clientName,
+        ya,
+        taxPic: pic,
+        internalDeadline: dueDate,
+        serviceDescription: letterSubject,
+        letterRefNo: letterReferenceNo,
+      }}
+      onSaved={(saved) => {
+        setJobId(saved.jobCode);
+        setAdhocJobModalOpen(false);
+        showToast(`Ad Hoc job ${saved.jobCode} created and linked.`, 'success', 3000);
+      }}
+      onClose={() => setAdhocJobModalOpen(false)}
+    />
+    </>
   );
 };
 

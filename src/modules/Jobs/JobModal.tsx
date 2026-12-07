@@ -11,6 +11,9 @@ import {
   Plus,
   Trash2,
   FileCheck2,
+  Mail,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -80,6 +83,9 @@ interface JobModalProps {
   defaultJobType?: JobType;
   lockModule?: boolean;
   initialTab?: JobModalTab;
+  prefill?: Partial<JobSavePayload>;
+  zIndexClass?: string;
+  onSaved?: (saved: { jobCode: string; module: JobModule; jobType?: JobType }) => void;
   onClose: () => void;
 }
 
@@ -127,14 +133,39 @@ const INDIVIDUAL_FORM_TYPES: JobType[] = [
   'CP502',
 ];
 const ADHOC_TASK_TYPES: JobType[] = [
-  'ROS',
   'Tax Audit',
   'RPGT / CKHT',
   'Tax Appeal',
   'Tax Refund',
   'Tax Residency',
+  'ROS',
   'Other',
 ];
+
+const ADHOC_PREFIX_MAP: Partial<Record<JobType, string>> = {
+  'Tax Audit': 'AUD',
+  'RPGT / CKHT': 'RPGT',
+  'Tax Appeal': 'APPL',
+  'Tax Refund': 'RFND',
+  'Tax Residency': 'RES',
+  ROS: 'ROS',
+  Other: 'ADHOC',
+};
+
+const ADHOC_AUTO_CODE_REGEX = /^(AUD|RPGT|APPL|RFND|RES|ROS|ADHOC)-(\d{4})-(\d{3})$/i;
+
+function formatAdhocJobCode(
+  jobType: JobType,
+  year?: string,
+  existingCode?: string
+): string {
+  const prefix = ADHOC_PREFIX_MAP[jobType] ?? 'ADHOC';
+  const parsedYear = extractYaYear(year);
+  const yr = String(parsedYear ?? new Date().getFullYear());
+  const match = (existingCode || '').trim().match(ADHOC_AUTO_CODE_REGEX);
+  const suffix = match ? match[3] : String(Math.floor(100 + Math.random() * 900));
+  return `${prefix}-${yr}-${suffix}`;
+}
 
 function formatJobTypeOptionLabel(jt: JobType): string {
   switch (jt) {
@@ -206,41 +237,50 @@ function defaultJobTypeForModule(module: JobModule): JobType {
     case 'Form E':
       return 'Form E';
     case 'Ad Hoc':
-      return 'ROS';
+      return 'Tax Audit';
     default:
       return 'Form C';
   }
 }
 
-function createEmptyJob(module: JobModule, overrideJobType?: JobType): JobSavePayload {
+function createEmptyJob(
+  module: JobModule,
+  overrideJobType?: JobType,
+  prefill?: Partial<JobSavePayload>
+): JobSavePayload {
   const safeModule: JobModule =
     overrideJobType === 'CP500' || overrideJobType === 'CP502'
       ? 'Individual'
       : module === 'CP204'
       ? 'Corporate'
       : module;
-  const yr = String(new Date().getFullYear());
+  const yr = String(extractYaYear(prefill?.ya) ?? new Date().getFullYear());
   const todayIso = new Date().toISOString().slice(0, 10);
-  const jobType = overrideJobType ?? defaultJobTypeForModule(safeModule);
+  const jobType = overrideJobType ?? prefill?.jobType ?? defaultJobTypeForModule(safeModule);
   const initialDeadlines =
     safeModule === 'Individual' || safeModule === 'Form E'
       ? computeNonCorporateDeadlines(safeModule, jobType, yr)
       : { statutory: '', grace: '' };
+  const initialJobCode =
+    prefill?.jobCode ||
+    (safeModule === 'Ad Hoc'
+      ? formatAdhocJobCode(jobType, yr)
+      : `${jobType.replace(/[^A-Z0-9]/gi, '').slice(0, 4).toUpperCase()}-${yr}-${String(
+          Math.floor(100 + Math.random() * 900)
+        )}`);
   return applyMalaysianJobRules({
-    jobCode: `${jobType.replace(/[^A-Z0-9]/gi, '').slice(0, 4).toUpperCase()}-${yr}-${String(
-      Math.floor(100 + Math.random() * 900)
-    )}`,
+    jobCode: initialJobCode,
     module: safeModule,
     jobType,
-    clientDocId: '',
-    clientId: '',
-    clientName: '',
-    groupId: '',
-    fye: '12',
-    ya: yr,
-    taxPic: '',
+    clientDocId: prefill?.clientDocId ?? '',
+    clientId: prefill?.clientId ?? '',
+    clientName: prefill?.clientName ?? '',
+    groupId: prefill?.groupId ?? '',
+    fye: prefill?.fye ?? '12',
+    ya: prefill?.ya || yr,
+    taxPic: prefill?.taxPic ?? '',
     previousPic: '',
-    reviewer: '',
+    reviewer: prefill?.reviewer ?? '',
     status:
       safeModule === 'Tax Payment Monitor'
         ? 'Unpaid'
@@ -249,9 +289,9 @@ function createEmptyJob(module: JobModule, overrideJobType?: JobType): JobSavePa
         : 'Not Started',
     statusDate: todayIso,
     priority: 'Normal',
-    dueDate: '',
+    dueDate: prefill?.dueDate ?? '',
     completedDate: '',
-    internalDeadline: '',
+    internalDeadline: prefill?.internalDeadline ?? '',
     originalStatutoryDeadline: initialDeadlines.statutory,
     ssmEot1: '',
     ssmEot2: '',
@@ -293,7 +333,7 @@ function createEmptyJob(module: JobModule, overrideJobType?: JobType): JobSavePa
     finalTaxPayableDate: '',
     taxPaymentDate: '',
     taxPaymentStatus: '',
-    trackTaxPayment: false,
+    trackTaxPayment: prefill?.trackTaxPayment ?? false,
     formEStatus: safeModule === 'Form E' ? 'Pending' : '',
     cp8dStatus: safeModule === 'Form E' ? 'Pending' : '',
     formEaStatus: safeModule === 'Form E' ? 'Pending' : '',
@@ -304,9 +344,10 @@ function createEmptyJob(module: JobModule, overrideJobType?: JobType): JobSavePa
     billedAmount: 0,
     billingStatus: 'Unbilled WIP',
     hoursSpent: 0,
-    remarks: '',
-    serviceDescription: '',
-    actionNotes: '',
+    remarks: prefill?.remarks ?? '',
+    serviceDescription: prefill?.serviceDescription ?? '',
+    actionNotes: prefill?.actionNotes ?? '',
+    letterRefNo: prefill?.letterRefNo ?? '',
     formType: jobType,
     submissionDate: '',
     eFilingAckNo: '',
@@ -322,17 +363,30 @@ export const JobModal: React.FC<JobModalProps> = ({
   defaultJobType,
   lockModule = false,
   initialTab = 'basic',
+  prefill,
+  zIndexClass = 'z-50',
+  onSaved,
   onClose,
 }) => {
   const { isReadOnly, hasFullOperationalAccess, role } = useAuth();
-  const { clients, jobs, staff, cp204Records, saveJob, getSettingsByGroup, getHistoryForJob } = useData();
+  const {
+    clients,
+    jobs,
+    staff,
+    cp204Records,
+    correspondenceRecords,
+    saveJob,
+    getSettingsByGroup,
+    getHistoryForJob,
+  } = useData();
 
   const [tab, setTab] = useState<JobModalTab>(initialTab);
   const [form, setForm] = useState<JobSavePayload>(() =>
-    createEmptyJob(defaultModule, defaultJobType)
+    createEmptyJob(defaultModule, defaultJobType, prefill)
   );
   const [auditRemarks, setAuditRemarks] = useState('');
   const [customDocTitle, setCustomDocTitle] = useState('');
+  const [showLinkedCorr, setShowLinkedCorr] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -344,6 +398,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     setError(null);
     setAuditRemarks('');
     setCustomDocTitle('');
+    setShowLinkedCorr(false);
     if (job) {
       const lookup = buildClientLookupMap(clients);
       const displayFye = resolveJobDisplayFye(job, lookup);
@@ -454,7 +509,31 @@ export const JobModal: React.FC<JobModalProps> = ({
         })
       );
     } else {
-      setForm(createEmptyJob(defaultModule, defaultJobType));
+      const lookup = buildClientLookupMap(clients);
+      const matchedPrefillClient = prefill?.clientId
+        ? findMatchedClient({ clientId: prefill.clientId }, lookup)
+        : null;
+      const mergedPrefill: Partial<JobSavePayload> | undefined = prefill
+        ? {
+            ...prefill,
+            clientDocId: prefill.clientDocId || matchedPrefillClient?.id || '',
+            clientId: matchedPrefillClient?.clientId || prefill.clientId || '',
+            clientName: prefill.clientName || matchedPrefillClient?.clientName || '',
+            groupId: prefill.groupId || matchedPrefillClient?.groupId || '',
+            fye:
+              prefill.fye ||
+              (matchedPrefillClient?.fye
+                ? formatFyeTwoDigit(matchedPrefillClient.fye) ||
+                  matchedPrefillClient.fye
+                : '12'),
+            taxPic: prefill.taxPic || matchedPrefillClient?.taxPic || '',
+            trackTaxPayment:
+              prefill.trackTaxPayment !== undefined
+                ? prefill.trackTaxPayment
+                : matchedPrefillClient?.taxPaymentService === 'Yes',
+          }
+        : undefined;
+      setForm(createEmptyJob(defaultModule, defaultJobType, mergedPrefill));
     }
   }, [open, job, defaultModule, defaultJobType, initialTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -599,6 +678,19 @@ export const JobModal: React.FC<JobModalProps> = ({
     () => findMatchedClient(liveForm, clientLookup),
     [liveForm, clientLookup]
   );
+
+  const linkedCorrespondence = useMemo(() => {
+    const codeKey = (job?.jobCode || liveForm.jobCode || '').trim().toLowerCase();
+    const idKey = (job?.id || '').trim().toLowerCase();
+    if (!codeKey && !idKey) return [];
+    return correspondenceRecords
+      .filter((c) => {
+        const linked = (c.jobId || '').trim().toLowerCase();
+        if (!linked) return false;
+        return (Boolean(codeKey) && linked === codeKey) || (Boolean(idKey) && linked === idKey);
+      })
+      .sort((a, b) => (b.dateReceived || '').localeCompare(a.dateReceived || ''));
+  }, [correspondenceRecords, job?.jobCode, job?.id, liveForm.jobCode]);
 
   if (!open) return null;
 
@@ -878,11 +970,17 @@ export const JobModal: React.FC<JobModalProps> = ({
     setError(null);
     try {
       const normalizedFye = formatFyeTwoDigit(liveForm.fye);
+      const payloadToSave = { ...liveForm, fye: normalizedFye || liveForm.fye };
       await saveJob(
-        { ...liveForm, fye: normalizedFye || liveForm.fye },
+        payloadToSave,
         job?.id,
         auditRemarks.trim() || undefined
       );
+      onSaved?.({
+        jobCode: payloadToSave.jobCode,
+        module: payloadToSave.module,
+        jobType: payloadToSave.jobType,
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save job.');
@@ -1254,8 +1352,154 @@ export const JobModal: React.FC<JobModalProps> = ({
     </div>
   );
 
+  const getCorrStatusColor = (st: string): string | undefined => {
+    switch (st) {
+      case 'Completed':
+        return '#047857';
+      case 'In Progress':
+        return '#0369a1';
+      case 'Pending':
+        return '#d97706';
+      case 'No Action Required':
+        return '#64748b';
+      case 'Cancelled':
+        return '#94a3b8';
+      default:
+        return undefined;
+    }
+  };
+
+  const renderLinkedCorrespondenceSection = (collapsible: boolean) => {
+    const isExpanded = !collapsible || showLinkedCorr;
+    const count = linkedCorrespondence.length;
+
+    return (
+      <div className="pt-3 border-t border-slate-200">
+        {collapsible ? (
+          <button
+            type="button"
+            onClick={() => setShowLinkedCorr((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100/80 border border-slate-200 text-left transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800">
+              {isExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              <Mail className="w-3.5 h-3.5 text-teal-700" />
+              <span>Linked Correspondence ({count})</span>
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                count > 0
+                  ? 'bg-teal-50 text-teal-700 border border-teal-200'
+                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+              }`}
+            >
+              {count > 0 ? `${count} linked` : 'None'}
+            </span>
+          </button>
+        ) : (
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <h4 className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Mail className="w-3.5 h-3.5 text-teal-700" />
+              Linked Correspondence ({count})
+            </h4>
+            <span className="text-[11px] text-slate-500">
+              Letters &amp; notices linked to{' '}
+              <span className="font-mono font-semibold text-slate-700">
+                {job?.jobCode || liveForm.jobCode || 'this job'}
+              </span>
+            </span>
+          </div>
+        )}
+
+        {isExpanded && (
+          <div className={collapsible ? 'mt-2' : ''}>
+            {count === 0 ? (
+              <div className="p-4 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-center text-xs text-slate-500">
+                No correspondence linked to this job yet. Link letters or notices in the
+                Correspondence register by selecting this Job ID.
+              </div>
+            ) : (
+              <div className="max-h-60 overflow-auto border border-slate-200 rounded-lg bg-white">
+                <table className="w-full text-[11px] border-collapse">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                        Corr. ID
+                      </th>
+                      <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                        Date Received
+                      </th>
+                      <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                        Category / Letter Type
+                      </th>
+                      <th className="px-2.5 py-1.5 text-left font-semibold min-w-[180px]">
+                        Subject &amp; Ref No.
+                      </th>
+                      <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                        Due Date
+                      </th>
+                      <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                        PIC
+                      </th>
+                      <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                        Action Status
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {linkedCorrespondence.map((c) => (
+                      <tr key={c.id} className="hover:bg-slate-50/70 align-top">
+                        <td className="px-2.5 py-1.5 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                          {c.correspondenceId || '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
+                          {formatDateDDMMYYYY(c.dateReceived) || '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-slate-700 whitespace-nowrap">
+                          <span className="font-medium text-slate-800">{c.category || '—'}</span>
+                          {c.letterType && (
+                            <span className="text-slate-500"> · {c.letterType}</span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-slate-800">
+                          <div className="font-medium leading-snug">{c.letterSubject || '—'}</div>
+                          {c.letterReferenceNo && (
+                            <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                              Ref: {c.letterReferenceNo}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono text-slate-700 whitespace-nowrap">
+                          {formatDateDDMMYYYY(c.dueDate) || '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-slate-700 whitespace-nowrap">
+                          {c.pic || '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5 whitespace-nowrap">
+                          <StatusPill
+                            group="CORRESPONDENCE_STATUS"
+                            value={c.actionStatus}
+                            customColor={getCorrStatusColor(c.actionStatus)}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 no-print">
+    <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-3 sm:p-5 no-print`}>
       <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative z-10 w-full max-w-4xl max-h-[90vh] bg-white border border-slate-200 rounded-xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
@@ -1623,16 +1867,28 @@ export const JobModal: React.FC<JobModalProps> = ({
                         <label className={labelCls}>Engagement / Task Type *</label>
                         <select
                           disabled={effectiveReadOnly}
-                          value={liveForm.jobType || 'ROS'}
+                          value={liveForm.jobType || 'Tax Audit'}
                           onChange={(e) => {
                             const nextType = e.target.value as JobType;
                             const nextDocs = isUntouchedDefaultDocs(form.documentsProvided)
                               ? createDefaultDocumentsProvided('Ad Hoc', nextType)
                               : form.documentsProvided;
+                            const shouldSyncCode =
+                              !job &&
+                              ADHOC_AUTO_CODE_REGEX.test((liveForm.jobCode || '').trim());
                             patchForm({
                               jobType: nextType,
                               formType: nextType,
                               documentsProvided: nextDocs,
+                              ...(shouldSyncCode
+                                ? {
+                                    jobCode: formatAdhocJobCode(
+                                      nextType,
+                                      liveForm.ya,
+                                      liveForm.jobCode
+                                    ),
+                                  }
+                                : {}),
                             });
                           }}
                           className={inputCls}
@@ -2048,6 +2304,9 @@ export const JobModal: React.FC<JobModalProps> = ({
                     </span>
                   </label>
                 </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  {renderLinkedCorrespondenceSection(true)}
+                </div>
               </div>
             )}
 
@@ -2129,6 +2388,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     </select>
                   </div>
                 </div>
+                {renderLinkedCorrespondenceSection(true)}
               </div>
             )}
 
@@ -2196,6 +2456,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     className={inputCls}
                   />
                 </div>
+                {renderLinkedCorrespondenceSection(false)}
               </div>
             )}
 
@@ -2784,6 +3045,7 @@ export const JobModal: React.FC<JobModalProps> = ({
 
             {/* TAB 3: PROGRESS & DOCUMENTS (4-Column Grid) */}
             {!isNonCorporateModal && activeTab === 'progress' && (
+              <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className={labelCls}>Overall Status</label>
@@ -2974,6 +3236,8 @@ export const JobModal: React.FC<JobModalProps> = ({
                     className={`${inputCls} font-mono`}
                   />
                 </div>
+              </div>
+              {renderLinkedCorrespondenceSection(true)}
               </div>
             )}
 
