@@ -41,6 +41,7 @@ import { normalizeClientIdKey } from '../../lib/jobUtils';
 import { computeCp204CurrentEstimatedTax, generateNextSequentialId } from '../CP204/cp204Utils';
 import {
   buildCp204ClientYaKey,
+  buildSeededPrimaryBusinessHistoryEntry,
   detectImportTargetFromFilename,
   downloadBlankTemplate,
   downloadFullCombinedBlankTemplate,
@@ -210,15 +211,68 @@ export const DataImportTab: React.FC = () => {
     history,
   ]);
 
-  // Existing Client lookup by normalized Client ID (for auto-filling Client Name on new CP204 rows)
-  const existingClientByNormId = useMemo(() => {
-    const map = new Map<string, ClientRecord>();
+  // Existing Client lookups by Firestore doc ID and normalized Client ID (in-memory, zero extra Firestore queries)
+  const { existingClientByDocId, existingClientByNormId } = useMemo(() => {
+    const byDocId = new Map<string, ClientRecord>();
+    const byNormId = new Map<string, ClientRecord>();
     for (const c of clients) {
+      byDocId.set(c.id, c);
       const key = normalizeClientIdKey(c.clientId);
-      if (key && !map.has(key)) map.set(key, c);
+      if (key && !byNormId.has(key)) byNormId.set(key, c);
     }
-    return map;
+    return { existingClientByDocId: byDocId, existingClientByNormId: byNormId };
   }, [clients]);
+
+  // Reconciles Client Master rows on merge/upsert so existing non-empty businessHistory is preserved,
+  // while clients with empty businessHistory get a primary BusinessHistoryItem seeded whenever
+  // business registration fields are imported (or already present on the existing client).
+  const reconcileClientRow = useMemo(() => {
+    return (parsed: ParsedImportRow): ParsedImportRow => {
+      if (!parsed.valid) return parsed;
+      const rawClientId = String(parsed.payload.clientId ?? '').trim();
+      const existing =
+        existingClientByDocId.get(parsed.docId) ??
+        (rawClientId ? existingClientByNormId.get(normalizeClientIdKey(rawClientId)) : undefined);
+      if (!existing) return parsed;
+
+      const hasExplicitHistory = Boolean(parsed.matchMeta?.hasExplicitBusinessHistory);
+      const existingHistory = Array.isArray(existing.businessHistory)
+        ? existing.businessHistory
+        : [];
+
+      const nextPayload: Record<string, unknown> = { ...parsed.payload };
+      if (!hasExplicitHistory) {
+        if (existingHistory.length > 0) {
+          nextPayload.businessHistory = existingHistory;
+        } else {
+          const mergedSeed = buildSeededPrimaryBusinessHistoryEntry({
+            category: String(parsed.payload.category || existing.category || ''),
+            businessName: String(parsed.payload.businessName || existing.businessName || ''),
+            businessType: String(parsed.payload.businessType || existing.businessType || ''),
+            businessSsmNo: String(parsed.payload.businessSsmNo || existing.businessSsmNo || ''),
+            businessENumber: String(
+              parsed.payload.businessENumber || existing.businessENumber || ''
+            ),
+            businessStartDate: String(
+              parsed.payload.businessStartDate || existing.businessStartDate || ''
+            ),
+            businessStatus: String(
+              parsed.payload.businessStatus || existing.businessStatus || ''
+            ),
+          });
+          if (mergedSeed) {
+            nextPayload.businessHistory = [mergedSeed];
+          }
+        }
+      }
+
+      return {
+        ...parsed,
+        docId: existing.id,
+        payload: nextPayload,
+      };
+    };
+  }, [existingClientByDocId, existingClientByNormId]);
 
   // Existing CP204 lookup maps: match by CP204 ID first, then fall back to normalized Client ID + YA
   const { existingCp204ByDocOrId, existingCp204ByClientYa, existingCp204IdsList } = useMemo(() => {
@@ -793,7 +847,9 @@ export const DataImportTab: React.FC = () => {
               let parsed = parseAndValidateRow(targetKey, raw, idx + 1);
               if (!parsed.valid) return parsed;
 
-              if (targetKey === 'staff') {
+              if (targetKey === 'clients') {
+                parsed = reconcileClientRow(parsed);
+              } else if (targetKey === 'staff') {
                 parsed = reconcileStaffRow(parsed);
               } else if (targetKey === 'cp204_revisions' || targetKey === 'cp204_instalments') {
                 parsed = reconcileCp204ChildRow(
@@ -859,6 +915,7 @@ export const DataImportTab: React.FC = () => {
     existingCp204IdsList,
     existingWorkDoneIds,
     existingDocIdsByCollection,
+    reconcileClientRow,
     reconcileStaffRow,
     reconcileCp204SheetRows,
     reconcileCp204ChildRow,
@@ -903,7 +960,9 @@ export const DataImportTab: React.FC = () => {
         let parsed = parseAndValidateRow(targetKey, raw, idx + 1);
         if (!parsed.valid) return parsed;
 
-        if (targetKey === 'staff') {
+        if (targetKey === 'clients') {
+          parsed = reconcileClientRow(parsed);
+        } else if (targetKey === 'staff') {
           parsed = reconcileStaffRow(parsed);
         } else if (targetKey === 'cp204_revisions' || targetKey === 'cp204_instalments') {
           parsed = reconcileCp204ChildRow(targetKey, parsed, parentByDocOrId, parentByClientYa);
@@ -961,6 +1020,7 @@ export const DataImportTab: React.FC = () => {
     cp204Records,
     existingWorkDoneIds,
     existingDocIdsByCollection,
+    reconcileClientRow,
     reconcileStaffRow,
     reconcileCp204SheetRows,
     reconcileCp204ChildRow,

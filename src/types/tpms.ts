@@ -267,6 +267,7 @@ export interface SettingValue {
 
 export interface BusinessHistoryItem {
   id: string;
+  isPrimary?: boolean;
   businessName: string;
   businessType: string;
   ssmNo: string;

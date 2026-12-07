@@ -58,6 +58,7 @@ import {
   printClientComplianceHistory,
 } from './yaMonitoringUtils';
 import { printHtml } from '../../lib/exportUtils';
+import { buildSeededPrimaryBusinessHistoryEntry } from '../Admin/importSchemas';
 
 interface ClientModalProps {
   open: boolean;
@@ -232,8 +233,12 @@ function isRowOperating(row: BusinessHistoryItem): boolean {
 
 function findPrimaryBusinessRowIndex(rows: BusinessHistoryItem[]): number {
   if (rows.length === 0) return -1;
+  const primaryOperatingIdx = rows.findIndex((r) => Boolean(r.isPrimary) && isRowOperating(r));
+  if (primaryOperatingIdx >= 0) return primaryOperatingIdx;
   const operatingIdx = rows.findIndex(isRowOperating);
   if (operatingIdx >= 0) return operatingIdx;
+  const primaryIdx = rows.findIndex((r) => Boolean(r.isPrimary));
+  if (primaryIdx >= 0) return primaryIdx;
   const nonClosedIdx = rows.findIndex((r) => {
     if ((r.endDate || '').trim()) return false;
     const st = (r.status || '').trim().toLowerCase();
@@ -517,9 +522,24 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         ? (client.principalActivity1 || client.principalActivity || '')
         : '';
       const loadedIncomeTypes = Array.isArray(client.incomeTypes) ? client.incomeTypes : [];
-      const loadedBusinessHistory = Array.isArray(client.businessHistory)
+      const existingBusinessHistory = Array.isArray(client.businessHistory)
         ? client.businessHistory
         : [];
+      const seededPrimaryBusiness =
+        existingBusinessHistory.length === 0
+          ? buildSeededPrimaryBusinessHistoryEntry({
+              category: normalizedCategory,
+              businessName: client.businessName,
+              businessType: client.businessType,
+              businessSsmNo: client.businessSsmNo,
+              businessENumber: client.businessENumber,
+              businessStartDate: client.businessStartDate,
+              businessStatus: client.businessStatus,
+            })
+          : null;
+      const loadedBusinessHistory = seededPrimaryBusiness
+        ? [seededPrimaryBusiness]
+        : existingBusinessHistory;
       const loadedBusinessName = client.businessName ?? '';
       const loadedHasIndivBiz = hasIndividualBusinessContext({
         incomeTypes: loadedIncomeTypes,
@@ -563,14 +583,17 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         engagementStatus: client.engagementStatus ?? '',
         taxPaymentService: client.taxPaymentService === 'Yes' ? 'Yes' : 'No',
         businessName: loadedBusinessName,
-        businessType: client.businessType ?? '',
+        businessType: seededPrimaryBusiness
+          ? seededPrimaryBusiness.businessType
+          : (client.businessType ?? ''),
         businessSsmNo: client.businessSsmNo ?? '',
         businessENumber: client.businessENumber ?? '',
         businessStartDate: client.businessStartDate ?? '',
-        businessStatus:
-          normalizedCategory === 'Individual' && !loadedHasIndivBiz
-            ? ''
-            : (client.businessStatus ?? ''),
+        businessStatus: seededPrimaryBusiness
+          ? seededPrimaryBusiness.status
+          : normalizedCategory === 'Individual' && !loadedHasIndivBiz
+          ? ''
+          : (client.businessStatus ?? ''),
         firstYa: resolvedFirstYa,
         firstYA: resolvedFirstYa,
         firstYaStatus: isCorpClient ? (client.firstYaStatus ?? '') : '',
@@ -898,8 +921,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       if (historyCopy.length === 0) {
         historyCopy.push({
           id: makeRowId('bh'),
+          isPrimary: true,
           businessName: nextForm.businessName,
-          businessType: nextForm.businessType,
+          businessType: nextForm.businessType || 'Sole Proprietorship',
           ssmNo: nextForm.businessSsmNo,
           eNumber: nextForm.businessENumber,
           startDate: nextForm.businessStartDate,

@@ -5,6 +5,7 @@ import { normalizeSettingGroup } from '../../lib/settingsDropdown';
 import { showToast } from '../../lib/toast';
 import { normalizeCp204RevisionStatus, normalizeCp204Status } from '../CP204/cp204Utils';
 import {
+  BusinessHistoryItem,
   ClientCategory,
   CorrespondenceActionStatus,
   CorrespondenceCategory,
@@ -105,6 +106,62 @@ export interface ParsedImportRow {
     clientYaKey: string;
     hasExplicitRevisionId?: boolean;
     presentFields?: string[];
+    hasExplicitBusinessHistory?: boolean;
+  };
+}
+
+export interface BusinessRegistrationSeedFields {
+  category?: string;
+  businessName?: string;
+  businessType?: string;
+  businessSsmNo?: string;
+  businessENumber?: string;
+  businessStartDate?: string;
+  businessStatus?: string;
+}
+
+/**
+ * Returns true if the client has any non-empty business registration fields that warrant
+ * seeding an initial primary BusinessHistoryItem. For Individual/Partnership clients, any of
+ * the 6 registration fields qualifies; for Corporate/other entities, at least one substantive
+ * registration detail beyond the default 'Operating' status is required.
+ */
+export function hasAnyBusinessRegistrationFields(
+  fields: BusinessRegistrationSeedFields
+): boolean {
+  const hasSubstantive = Boolean(
+    (fields.businessName || '').trim() ||
+      (fields.businessType || '').trim() ||
+      (fields.businessSsmNo || '').trim() ||
+      (fields.businessENumber || '').trim() ||
+      (fields.businessStartDate || '').trim()
+  );
+  if (hasSubstantive) return true;
+  const cat = (fields.category || '').trim().toLowerCase();
+  const isIndividualOrPartnership = !cat || cat === 'individual' || cat === 'partnership';
+  return isIndividualOrPartnership && Boolean((fields.businessStatus || '').trim());
+}
+
+/**
+ * Builds an initial primary BusinessHistoryItem from flat Section 5 business registration fields.
+ */
+export function buildSeededPrimaryBusinessHistoryEntry(
+  fields: BusinessRegistrationSeedFields
+): BusinessHistoryItem | null {
+  if (!hasAnyBusinessRegistrationFields(fields)) return null;
+  const cat = (fields.category || '').trim().toLowerCase();
+  const defaultType = cat === 'corporate' ? 'Sdn Bhd' : 'Sole Proprietorship';
+  return {
+    id: 'bh-import-1',
+    isPrimary: true,
+    businessName: (fields.businessName || '').trim(),
+    businessType: (fields.businessType || '').trim() || defaultType,
+    ssmNo: (fields.businessSsmNo || '').trim(),
+    eNumber: (fields.businessENumber || '').trim(),
+    startDate: (fields.businessStartDate || '').trim(),
+    endDate: '',
+    status: (fields.businessStatus || '').trim() || 'Operating',
+    remarks: '',
   };
 }
 
@@ -773,9 +830,13 @@ export function parseAndValidateRow(
         ? normalizeFyeMonth(pickRaw(m, ['FYE', 'FYE Month', 'Financial Year End']))
         : '';
       const importedBusinessName = pickStr(m, ['Business Name', 'businessName'], 200);
-      const rawBusinessStatus = pickStr(m, ['Business Status', 'businessStatus'], 60);
-      const importedBusinessStatus =
-        category === 'Individual' && !importedBusinessName ? '' : rawBusinessStatus;
+      const importedBusinessType = pickStr(m, ['Business Type', 'businessType'], 80);
+      const importedBusinessSsmNo = pickStr(m, ['Business SSM No', 'businessSsmNo'], 60);
+      const importedBusinessENumber = pickStr(m, ['Business E Number', 'businessENumber'], 60);
+      const importedBusinessStartDate = normalizeImportDate(
+        pickRaw(m, ['Business Start Date', 'businessStartDate'])
+      );
+      const importedBusinessStatus = pickStr(m, ['Business Status', 'businessStatus'], 60);
       const importedFirstYa = isCorporateClient
         ? pickStr(m, ['1st YA', 'First YA', 'firstYA', 'firstYa', '1st_ya', 'first_ya'], 20)
         : '';
@@ -827,10 +888,10 @@ export function parseAndValidateRow(
           ? 'Yes'
           : 'No',
         businessName: importedBusinessName,
-        businessType: pickStr(m, ['Business Type', 'businessType'], 80),
-        businessSsmNo: pickStr(m, ['Business SSM No', 'businessSsmNo'], 60),
-        businessENumber: pickStr(m, ['Business E Number', 'businessENumber'], 60),
-        businessStartDate: normalizeImportDate(pickRaw(m, ['Business Start Date', 'businessStartDate'])),
+        businessType: importedBusinessType,
+        businessSsmNo: importedBusinessSsmNo,
+        businessENumber: importedBusinessENumber,
+        businessStartDate: importedBusinessStartDate,
         businessStatus: importedBusinessStatus,
         firstYa: importedFirstYa,
         firstYA: importedFirstYa,
@@ -935,11 +996,35 @@ export function parseAndValidateRow(
         }
       }
 
+      const explicitBusinessHistory = Array.isArray(payload.businessHistory)
+        ? (payload.businessHistory as Record<string, unknown>[])
+        : [];
+      const hasExplicitBusinessHistory = explicitBusinessHistory.length > 0;
+      if (!hasExplicitBusinessHistory) {
+        const seededBizEntry = buildSeededPrimaryBusinessHistoryEntry({
+          category,
+          businessName: importedBusinessName,
+          businessType: importedBusinessType,
+          businessSsmNo: importedBusinessSsmNo,
+          businessENumber: importedBusinessENumber,
+          businessStartDate: importedBusinessStartDate,
+          businessStatus: importedBusinessStatus,
+        });
+        if (seededBizEntry) {
+          payload.businessHistory = [seededBizEntry];
+        }
+      }
+
       return {
         rowNumber,
         docId: sanitizeDocId(clientId, 'CL'),
         valid: true,
         payload,
+        matchMeta: {
+          hasExplicitCp204Id: false,
+          clientYaKey: '',
+          hasExplicitBusinessHistory,
+        },
         preview: {
           clientId,
           clientName,
