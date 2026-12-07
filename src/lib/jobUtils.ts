@@ -272,33 +272,104 @@ export function findClientRecordForRow(
   return undefined;
 }
 
+function normalizeStatusForAlertCheck(status?: string | null): string {
+  return (status ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-–—_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 const RED_FLAG_CLIENT_STATUSES = new Set([
   'resigned',
   'strike off',
   'winding up',
-  'wip strike off',
-  'wip winding up',
 ]);
 
 /**
- * Returns true if a client/record status indicates Resigned, Strike-Off, Winding-Up,
- * or WIP Strike-Off / Winding-Up (normalizing case, hyphens, and whitespace).
+ * Returns true if a client/record status indicates WIP Strike-Off or WIP Winding-Up
+ * (i.e. cessation / cancellation in progress — tax file not yet cancelled).
+ */
+export function isWipCancellationClientStatus(status?: string | null): boolean {
+  const norm = normalizeStatusForAlertCheck(status);
+  if (!norm) return false;
+  if (norm === 'wip strike off' || norm === 'wip winding up') return true;
+  return norm.includes('wip') && (norm.includes('strike') || norm.includes('wind'));
+}
+
+/**
+ * Returns true ONLY for finalized/closed client statuses (Resigned, Strike-Off, Winding-Up).
+ * Explicitly returns false for WIP-Strike Off, WIP-Winding Up, or any WIP status.
  */
 export function isRedFlagClientStatus(status?: string | null): boolean {
-  const norm = (status ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[-–—]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!norm) return false;
+  const norm = normalizeStatusForAlertCheck(status);
+  if (!norm || norm.includes('wip')) return false;
   return RED_FLAG_CLIENT_STATUSES.has(norm);
 }
 
 /**
+ * Returns a concise staff-attention hover note when a client is in WIP Strike-Off /
+ * WIP Winding-Up (tax file not yet cancelled) or a closed status (Resigned / Strike-Off / Winding-Up).
+ */
+export function getClientStatusAttentionHint(status?: string | null): string {
+  const norm = normalizeStatusForAlertCheck(status);
+  if (!norm) return '';
+  if (isWipCancellationClientStatus(norm)) {
+    if (norm.includes('wind')) {
+      return 'WIP Winding-Up — tax file not yet cancelled; check liquidator & tax clearance';
+    }
+    return 'WIP Strike-Off — tax file not yet cancelled; verify LHDN cessation & open jobs/CP204';
+  }
+  if (isRedFlagClientStatus(norm)) {
+    if (norm === 'resigned') {
+      return 'Resigned client — closed / disengaged';
+    }
+    if (norm === 'winding up') {
+      return 'Winding-Up — closed / liquidation';
+    }
+    return 'Strike-Off — closed / struck off';
+  }
+  return '';
+}
+
+function resolveClientStatusForLookup(
+  clients: ClientRecord[],
+  lookup: {
+    clientDocId?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    fallbackStatus?: string | null;
+  }
+): string {
+  const matched = findClientRecordForRow(clients, {
+    clientDocId: lookup.clientDocId,
+    clientId: lookup.clientId,
+    clientName: lookup.clientName,
+  });
+  return (matched?.clientStatus || lookup.fallbackStatus || '').trim();
+}
+
+/**
  * Resolves whether a row's matched client in Client Master (or optional fallbackStatus)
- * carries a red-flag status (Resigned, Strike-Off, Winding-Up, WIP Strike-Off/Winding-Up)
- * so all TPMS modules highlight the Client Name consistently in red.
+ * is WIP-Strike Off or WIP-Winding Up (amber alert — tax file not yet cancelled).
+ */
+export function isClientWipAlertByLookup(
+  clients: ClientRecord[],
+  lookup: {
+    clientDocId?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    fallbackStatus?: string | null;
+  }
+): boolean {
+  const resolvedStatus = resolveClientStatusForLookup(clients, lookup);
+  return isWipCancellationClientStatus(resolvedStatus);
+}
+
+/**
+ * Resolves whether a row's matched client in Client Master (or optional fallbackStatus)
+ * carries a finalized closed status (Resigned, Strike-Off, Winding-Up) for red highlighting.
  */
 export function isClientRedFlagByLookup(
   clients: ClientRecord[],
@@ -309,15 +380,24 @@ export function isClientRedFlagByLookup(
     fallbackStatus?: string | null;
   }
 ): boolean {
-  if (lookup.fallbackStatus && isRedFlagClientStatus(lookup.fallbackStatus)) {
-    return true;
+  const resolvedStatus = resolveClientStatusForLookup(clients, lookup);
+  return isRedFlagClientStatus(resolvedStatus);
+}
+
+/**
+ * Resolves the concise staff-attention hover note for a row's matched client (or fallbackStatus).
+ */
+export function getClientAttentionHintByLookup(
+  clients: ClientRecord[],
+  lookup: {
+    clientDocId?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    fallbackStatus?: string | null;
   }
-  const matched = findClientRecordForRow(clients, {
-    clientDocId: lookup.clientDocId,
-    clientId: lookup.clientId,
-    clientName: lookup.clientName,
-  });
-  return Boolean(matched && isRedFlagClientStatus(matched.clientStatus));
+): string {
+  const resolvedStatus = resolveClientStatusForLookup(clients, lookup);
+  return getClientStatusAttentionHint(resolvedStatus);
 }
 
 /**

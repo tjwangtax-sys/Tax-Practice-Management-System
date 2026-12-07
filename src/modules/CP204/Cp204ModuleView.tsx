@@ -36,8 +36,10 @@ import {
   ACTIVE_COMPLIANCE_STATUS_FILTER,
   findClientRecordForRow,
   formatFyeTwoDigit,
+  getClientAttentionHintByLookup,
   getYaSequencePillClasses,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   isExcludedComplianceClientStatus,
   matchesClientStatusFilterValue,
   normalizeClientIdKey,
@@ -933,12 +935,19 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                     </tr>
                   ) : (
                     displayedMissing.map((client) => {
-                      const isRedClient = isClientRedFlagByLookup(clients, {
+                      const clientAlertLookup = {
                         clientDocId: client.id,
                         clientId: client.clientId,
                         clientName: client.clientName,
                         fallbackStatus: client.clientStatus,
-                      });
+                      };
+                      const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
+                      const isWipClient =
+                        !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                      const attentionHint = getClientAttentionHintByLookup(
+                        clients,
+                        clientAlertLookup
+                      );
                       return (
                       <tr
                         key={client.id}
@@ -956,9 +965,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                             className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
                               isRedClient
                                 ? 'text-rose-600 hover:text-rose-700'
+                                : isWipClient
+                                ? 'text-amber-700 hover:text-amber-800'
                                 : 'text-slate-900 hover:text-teal-700'
                             }`}
-                            title={`${client.clientName} — Click to open Client Profile`}
+                            title={
+                              attentionHint
+                                ? `${client.clientName} — ${attentionHint} (Click to open Client Profile)`
+                                : `${client.clientName} — Click to open Client Profile`
+                            }
                           >
                             {client.clientName}
                           </button>
@@ -1129,11 +1144,18 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
 
                           switch (key) {
                             case 'client': {
-                              const isRedClient = isClientRedFlagByLookup(clients, {
+                              const clientAlertLookup = {
                                 clientId: rec.clientId,
                                 clientName: rec.clientName,
                                 fallbackStatus: rec.status,
-                              });
+                              };
+                              const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
+                              const isWipClient =
+                                !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                              const attentionHint = getClientAttentionHintByLookup(
+                                clients,
+                                clientAlertLookup
+                              );
                               return wrapTd(
                                 'px-2.5 py-2',
                                 <>
@@ -1148,9 +1170,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                                     className={`text-left font-medium leading-snug line-clamp-2 hover:underline cursor-pointer block ${
                                       isRedClient
                                         ? 'text-rose-600 hover:text-rose-700'
+                                        : isWipClient
+                                        ? 'text-amber-700 hover:text-amber-800'
                                         : 'text-slate-900 hover:text-teal-700'
                                     }`}
-                                    title={`${rec.clientName} — Click to open Client Profile`}
+                                    title={
+                                      attentionHint
+                                        ? `${rec.clientName} — ${attentionHint} (Click to open Client Profile)`
+                                        : `${rec.clientName} — Click to open Client Profile`
+                                    }
                                   >
                                     {rec.clientName}
                                   </button>

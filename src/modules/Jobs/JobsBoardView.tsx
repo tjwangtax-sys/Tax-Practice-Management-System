@@ -18,8 +18,10 @@ import {
   findMatchedClient,
   formatDateDDMMYYYY,
   formatFyeTwoDigit,
+  getClientAttentionHintByLookup,
   getOverdueDays,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   isIsoDateString,
   isJobOpenForWork,
   resolveJobDisplayFye,
@@ -56,6 +58,8 @@ interface PreparedBoardCard {
   billedAmount: number;
   pendingAmount: number;
   isRedFlagClient: boolean;
+  isWipAlertClient: boolean;
+  clientAttentionHint: string;
 }
 
 interface ColumnConfig {
@@ -272,9 +276,15 @@ const WorkCard: React.FC<{
             className={`text-[11px] truncate mt-0.5 ${
               card.isRedFlagClient
                 ? 'font-medium text-rose-600 hover:text-rose-700'
+                : card.isWipAlertClient
+                ? 'font-medium text-amber-700 hover:text-amber-800'
                 : 'text-slate-500'
             }`}
-            title={clientSubtitle}
+            title={
+              card.clientAttentionHint
+                ? `${clientSubtitle} — ${card.clientAttentionHint}`
+                : clientSubtitle
+            }
           >
             {clientSubtitle}
           </div>
@@ -519,6 +529,16 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
         billedAmount,
         pendingAmount,
         isRedFlagClient: isClientRedFlagByLookup(clients, {
+          clientDocId: job.clientDocId,
+          clientId: job.clientId,
+          clientName: job.clientName,
+        }),
+        isWipAlertClient: isClientWipAlertByLookup(clients, {
+          clientDocId: job.clientDocId,
+          clientId: job.clientId,
+          clientName: job.clientName,
+        }),
+        clientAttentionHint: getClientAttentionHintByLookup(clients, {
           clientDocId: job.clientDocId,
           clientId: job.clientId,
           clientName: job.clientName,

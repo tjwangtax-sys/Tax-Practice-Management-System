@@ -56,8 +56,10 @@ import {
   getSsmEotPillClasses,
   getStagePillClasses,
   getSubmissionStatusPillClasses,
+  getClientAttentionHintByLookup,
   getYaSequencePillClasses,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   isIndividualCp500Job,
   isIsoDateString,
   isJobAssignedToLoggedInStaff,
@@ -2283,14 +2285,25 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         }
 
                         if (key === 'clientName') {
-                          const isRedClient = isClientRedFlagByLookup(clients, {
+                          const clientAlertLookup = {
                             clientDocId: j.clientDocId,
                             clientId: j.clientId,
                             clientName: j.clientName,
-                          });
+                          };
+                          const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
+                          const isWipClient =
+                            !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                          const attentionHint = getClientAttentionHintByLookup(
+                            clients,
+                            clientAlertLookup
+                          );
                           return wrapTd(
                             `px-3 py-2 text-xs font-medium whitespace-nowrap ${
-                              isRedClient ? 'text-rose-600' : 'text-slate-900'
+                              isRedClient
+                                ? 'text-rose-600'
+                                : isWipClient
+                                ? 'text-amber-700'
+                                : 'text-slate-900'
                             }`,
                             <div className="flex items-center justify-between gap-1.5 max-w-[270px]">
                               <button
@@ -2299,9 +2312,15 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                                 className={`text-left hover:underline cursor-pointer font-medium truncate min-w-0 flex-1 ${
                                   isRedClient
                                     ? 'text-rose-600 hover:text-rose-700'
+                                    : isWipClient
+                                    ? 'text-amber-700 hover:text-amber-800'
                                     : 'text-slate-900 hover:text-teal-700'
                                 }`}
-                                title={`${j.clientName} — Click to open Client Profile`}
+                                title={
+                                  attentionHint
+                                    ? `${j.clientName} — ${attentionHint} (Click to open Client Profile)`
+                                    : `${j.clientName} — Click to open Client Profile`
+                                }
                               >
                                 {j.clientName}
                               </button>

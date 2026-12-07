@@ -43,7 +43,9 @@ import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   extractYaYear,
   findClientRecordForRow,
+  getClientAttentionHintByLookup,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   isIndividualCp500Job,
   normalizeClientIdKey,
 } from '../../lib/jobUtils';
@@ -2541,10 +2543,17 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                               p.paymentId
                             );
                           case 'clientName': {
-                            const isRedClient = isClientRedFlagByLookup(clients, {
+                            const clientAlertLookup = {
                               clientId: p.clientId,
                               clientName: p.clientName,
-                            });
+                            };
+                            const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
+                            const isWipClient =
+                              !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                            const attentionHint = getClientAttentionHintByLookup(
+                              clients,
+                              clientAlertLookup
+                            );
                             return wrapTd(
                               'px-3 py-2',
                               <div className="flex items-start justify-between gap-1.5">
@@ -2555,9 +2564,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                     className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
                                       isRedClient
                                         ? 'text-rose-600 hover:text-rose-700'
+                                        : isWipClient
+                                        ? 'text-amber-700 hover:text-amber-800'
                                         : 'text-slate-900 hover:text-teal-700'
                                     }`}
-                                    title={`${p.clientName} — Click to open Client Profile`}
+                                    title={
+                                      attentionHint
+                                        ? `${p.clientName} — ${attentionHint} (Click to open Client Profile)`
+                                        : `${p.clientName} — Click to open Client Profile`
+                                    }
                                   >
                                     {p.clientName}
                                   </button>

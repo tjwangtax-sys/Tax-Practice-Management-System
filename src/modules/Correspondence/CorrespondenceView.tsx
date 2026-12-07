@@ -37,7 +37,9 @@ import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   findClientRecordForRow,
+  getClientAttentionHintByLookup,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   normalizeClientIdKey,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -1167,10 +1169,17 @@ export const CorrespondenceView: React.FC = () => {
                               r.correspondenceId
                             );
                           case 'clientName': {
-                            const isRedClient = isClientRedFlagByLookup(clients, {
+                            const clientAlertLookup = {
                               clientId: r.clientId,
                               clientName: r.clientName,
-                            });
+                            };
+                            const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
+                            const isWipClient =
+                              !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                            const attentionHint = getClientAttentionHintByLookup(
+                              clients,
+                              clientAlertLookup
+                            );
                             return wrapTd(
                               'px-3 py-2',
                               <div className="flex items-start justify-between gap-1.5">
@@ -1181,9 +1190,15 @@ export const CorrespondenceView: React.FC = () => {
                                     className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
                                       isRedClient
                                         ? 'text-rose-600 hover:text-rose-700'
+                                        : isWipClient
+                                        ? 'text-amber-700 hover:text-amber-800'
                                         : 'text-slate-900 hover:text-teal-700'
                                     }`}
-                                    title={`${r.clientName} — Click to open Client Profile`}
+                                    title={
+                                      attentionHint
+                                        ? `${r.clientName} — ${attentionHint} (Click to open Client Profile)`
+                                        : `${r.clientName} — Click to open Client Profile`
+                                    }
                                   >
                                     {r.clientName}
                                   </button>

@@ -31,10 +31,12 @@ import {
   buildClientLookupMap,
   buildLoggedInStaffMatchKeys,
   findMatchedClient,
+  getClientAttentionHintByLookup,
   getCurrentWeekRangeIso,
   getEffectiveJobDeadline,
   isClientInactive,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   isCp204InScopeCorporateClient,
   isFormCSubmittedStatus,
   isJobAssignedToLoggedInStaff,
@@ -1160,18 +1162,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       </td>
                     </tr>
                   ) : (
-                    visibleDuePayments.map((p) => (
+                    visibleDuePayments.map((p) => {
+                      const lookup = { clientId: p.clientId, clientName: p.clientName };
+                      const isRedClient = isClientRedFlagByLookup(clients, lookup);
+                      const isWipClient = !isRedClient && isClientWipAlertByLookup(clients, lookup);
+                      const attentionHint = getClientAttentionHintByLookup(clients, lookup);
+                      return (
                       <tr key={p.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4">
                           <div
                             className={`font-medium leading-tight ${
-                              isClientRedFlagByLookup(clients, {
-                                clientId: p.clientId,
-                                clientName: p.clientName,
-                              })
+                              isRedClient
                                 ? 'text-rose-600 hover:text-rose-700'
+                                : isWipClient
+                                ? 'text-amber-700 hover:text-amber-800'
                                 : 'text-slate-900'
                             }`}
+                            title={attentionHint ? `${p.clientName} — ${attentionHint}` : p.clientName}
                           >
                             {p.clientName}
                           </div>
@@ -1232,7 +1239,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                           </button>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1297,19 +1305,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       </td>
                     </tr>
                   ) : (
-                    visibleOverdueJobs.map((job) => (
+                    visibleOverdueJobs.map((job) => {
+                      const lookup = {
+                        clientDocId: job.clientDocId,
+                        clientId: job.clientId,
+                        clientName: job.clientName,
+                      };
+                      const isRedClient = isClientRedFlagByLookup(clients, lookup);
+                      const isWipClient = !isRedClient && isClientWipAlertByLookup(clients, lookup);
+                      const attentionHint = getClientAttentionHintByLookup(clients, lookup);
+                      return (
                       <tr key={job.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
                           <div
                             className={`font-medium leading-tight ${
-                              isClientRedFlagByLookup(clients, {
-                                clientDocId: job.clientDocId,
-                                clientId: job.clientId,
-                                clientName: job.clientName,
-                              })
+                              isRedClient
                                 ? 'text-rose-600 hover:text-rose-700'
+                                : isWipClient
+                                ? 'text-amber-700 hover:text-amber-800'
                                 : 'text-slate-900'
                             }`}
+                            title={
+                              attentionHint ? `${job.clientName} — ${attentionHint}` : job.clientName
+                            }
                           >
                             {job.clientName}
                           </div>
@@ -1338,7 +1356,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                           </span>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1400,18 +1419,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       </td>
                     </tr>
                   ) : (
-                    visibleOverdueCorr.slice(0, 10).map((item) => (
+                    visibleOverdueCorr.slice(0, 10).map((item) => {
+                      const lookup = { clientId: item.clientId, clientName: item.clientName };
+                      const isRedClient = isClientRedFlagByLookup(clients, lookup);
+                      const isWipClient = !isRedClient && isClientWipAlertByLookup(clients, lookup);
+                      const attentionHint = getClientAttentionHintByLookup(clients, lookup);
+                      return (
                       <tr key={item.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
                           <div
                             className={`font-medium leading-tight ${
-                              isClientRedFlagByLookup(clients, {
-                                clientId: item.clientId,
-                                clientName: item.clientName,
-                              })
+                              isRedClient
                                 ? 'text-rose-600 hover:text-rose-700'
+                                : isWipClient
+                                ? 'text-amber-700 hover:text-amber-800'
                                 : 'text-slate-900'
                             }`}
+                            title={
+                              attentionHint
+                                ? `${item.clientName} — ${attentionHint}`
+                                : item.clientName
+                            }
                           >
                             {item.clientName}
                           </div>
@@ -1442,7 +1470,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                           </span>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>

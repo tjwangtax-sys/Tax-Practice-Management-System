@@ -25,7 +25,12 @@ import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColu
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import { findClientRecordForRow, isClientRedFlagByLookup } from '../../lib/jobUtils';
+import {
+  findClientRecordForRow,
+  getClientAttentionHintByLookup,
+  isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
+} from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 import { WorkDoneModal } from './WorkDoneModal';
@@ -786,10 +791,17 @@ export const WorkDoneFinanceView: React.FC = () => {
                             rec.workDoneId
                           );
                         case 'clientName': {
-                          const isRedClient = isClientRedFlagByLookup(clients, {
+                          const clientAlertLookup = {
                             clientId: rec.clientId,
                             clientName: rec.clientName,
-                          });
+                          };
+                          const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
+                          const isWipClient =
+                            !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                          const attentionHint = getClientAttentionHintByLookup(
+                            clients,
+                            clientAlertLookup
+                          );
                           return wrapTd(
                             'py-2 px-3 whitespace-nowrap',
                             <div className="flex items-start justify-between gap-1.5">
@@ -800,9 +812,15 @@ export const WorkDoneFinanceView: React.FC = () => {
                                   className={`text-left font-medium leading-tight max-w-[220px] truncate block hover:underline cursor-pointer ${
                                     isRedClient
                                       ? 'text-rose-600 hover:text-rose-700'
+                                      : isWipClient
+                                      ? 'text-amber-700 hover:text-amber-800'
                                       : 'text-slate-900 hover:text-teal-700'
                                   }`}
-                                  title={`${rec.clientName} — Click to open Client Profile`}
+                                  title={
+                                    attentionHint
+                                      ? `${rec.clientName} — ${attentionHint} (Click to open Client Profile)`
+                                      : `${rec.clientName} — Click to open Client Profile`
+                                  }
                                 >
                                   {rec.clientName}
                                 </button>

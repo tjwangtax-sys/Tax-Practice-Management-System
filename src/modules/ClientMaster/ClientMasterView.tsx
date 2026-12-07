@@ -30,8 +30,10 @@ import {
   formatFyeTwoDigit,
   getClientBusinessSearchTerms,
   getClientIncomeTypeDisplayText,
+  getClientStatusAttentionHint,
   getIndividualIncomeTypeBadges,
   isRedFlagClientStatus,
+  isWipCancellationClientStatus,
   matchesClientStatusFilterValue,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -844,12 +846,18 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
               ) : (
                 displayedClients.map((c) => {
                   const isInactive = isClientInactive(c.clientStatus);
-                  const isRedStatus = isInactive || isRedFlagClientStatus(c.clientStatus);
+                  const isWipAlert = isWipCancellationClientStatus(c.clientStatus);
+                  const isRedStatus = !isWipAlert && isRedFlagClientStatus(c.clientStatus);
+                  const attentionHint = getClientStatusAttentionHint(c.clientStatus);
                   return (
                     <tr
                       key={c.id}
                       className={`group transition-colors ${
-                        isRedStatus ? 'hover:bg-rose-50/30' : 'hover:bg-slate-50'
+                        isRedStatus
+                          ? 'hover:bg-rose-50/30'
+                          : isWipAlert
+                          ? 'hover:bg-amber-50/40'
+                          : 'hover:bg-slate-50'
                       }`}
                     >
                       {activeExportCols.map((col) => {
@@ -894,20 +902,33 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             ]
                               .filter(Boolean)
                               .join(' · ');
-                            const contactTooltip = contactPreview
+                            const baseContactTooltip = contactPreview
                               ? `${contactPreview} — View Contact & Other Info (Read-Only)`
                               : 'View Contact & Other Info (Read-Only)';
+                            const contactTooltip = attentionHint
+                              ? `${baseContactTooltip} | ${attentionHint}`
+                              : baseContactTooltip;
+                            const clientNameTitle = attentionHint
+                              ? `${c.clientName} — ${attentionHint}`
+                              : `${c.clientName} — Click to open Client Profile`;
                             return wrapTd(
                               `px-3 py-2 font-medium ${
-                                isRedStatus ? 'text-rose-600' : 'text-slate-900'
+                                isRedStatus
+                                  ? 'text-rose-600'
+                                  : isWipAlert
+                                  ? 'text-amber-700'
+                                  : 'text-slate-900'
                               }`,
                               <div className="flex items-center justify-between gap-2">
                                 <button
                                   type="button"
                                   onClick={() => openClientModal(c, 1)}
+                                  title={clientNameTitle}
                                   className={`text-left font-medium hover:underline cursor-pointer min-w-0 ${
                                     isRedStatus
                                       ? 'text-rose-600 hover:text-rose-700'
+                                      : isWipAlert
+                                      ? 'text-amber-700 hover:text-amber-800'
                                       : 'text-slate-900 hover:text-teal-700'
                                   }`}
                                 >

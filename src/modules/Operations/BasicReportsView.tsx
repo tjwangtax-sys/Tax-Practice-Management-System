@@ -25,7 +25,9 @@ import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
 import {
+  getClientAttentionHintByLookup,
   isClientRedFlagByLookup,
+  isClientWipAlertByLookup,
   isCp204InScopeCorporateClient,
   isExcludedComplianceClientStatus,
 } from '../../lib/jobUtils';
@@ -1376,21 +1378,41 @@ export const BasicReportsView: React.FC = () => {
                       );
                     }
 
-                    const isRedClientCell =
-                      col.key === 'clientName' &&
-                      isClientRedFlagByLookup(clients, {
-                        clientId: typeof row.clientId === 'string' ? row.clientId : undefined,
-                        clientName: typeof row.clientName === 'string' ? row.clientName : undefined,
-                      });
+                    const reportClientLookup =
+                      col.key === 'clientName'
+                        ? {
+                            clientId: typeof row.clientId === 'string' ? row.clientId : undefined,
+                            clientName:
+                              typeof row.clientName === 'string' ? row.clientName : undefined,
+                          }
+                        : null;
+                    const isRedClientCell = Boolean(
+                      reportClientLookup && isClientRedFlagByLookup(clients, reportClientLookup)
+                    );
+                    const isWipClientCell = Boolean(
+                      reportClientLookup &&
+                        !isRedClientCell &&
+                        isClientWipAlertByLookup(clients, reportClientLookup)
+                    );
+                    const clientAttentionHint = reportClientLookup
+                      ? getClientAttentionHintByLookup(clients, reportClientLookup)
+                      : '';
 
                     return (
                       <td
                         key={col.key}
+                        title={
+                          clientAttentionHint
+                            ? `${strVal} — ${clientAttentionHint}`
+                            : undefined
+                        }
                         className={`py-2 px-3 whitespace-nowrap ${
                           col.align === 'right'
                             ? 'text-right font-mono tabular-nums text-slate-800'
                             : isRedClientCell
                             ? 'font-medium text-rose-600 hover:text-rose-700'
+                            : isWipClientCell
+                            ? 'font-medium text-amber-700 hover:text-amber-800'
                             : col.key === 'clientName' || col.key === 'pic'
                             ? 'font-medium text-slate-900'
                             : isFirstId || col.key === 'recordId' || col.key === 'date'
