@@ -272,6 +272,54 @@ export function findClientRecordForRow(
   return undefined;
 }
 
+const RED_FLAG_CLIENT_STATUSES = new Set([
+  'resigned',
+  'strike off',
+  'winding up',
+  'wip strike off',
+  'wip winding up',
+]);
+
+/**
+ * Returns true if a client/record status indicates Resigned, Strike-Off, Winding-Up,
+ * or WIP Strike-Off / Winding-Up (normalizing case, hyphens, and whitespace).
+ */
+export function isRedFlagClientStatus(status?: string | null): boolean {
+  const norm = (status ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-–—]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return false;
+  return RED_FLAG_CLIENT_STATUSES.has(norm);
+}
+
+/**
+ * Resolves whether a row's matched client in Client Master (or optional fallbackStatus)
+ * carries a red-flag status (Resigned, Strike-Off, Winding-Up, WIP Strike-Off/Winding-Up)
+ * so all TPMS modules highlight the Client Name consistently in red.
+ */
+export function isClientRedFlagByLookup(
+  clients: ClientRecord[],
+  lookup: {
+    clientDocId?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    fallbackStatus?: string | null;
+  }
+): boolean {
+  if (lookup.fallbackStatus && isRedFlagClientStatus(lookup.fallbackStatus)) {
+    return true;
+  }
+  const matched = findClientRecordForRow(clients, {
+    clientDocId: lookup.clientDocId,
+    clientId: lookup.clientId,
+    clientName: lookup.clientName,
+  });
+  return Boolean(matched && isRedFlagClientStatus(matched.clientStatus));
+}
+
 /**
  * Resolves a job's effective FYE string from job.fye -> job.companyFye -> matchedClient.fye.
  */

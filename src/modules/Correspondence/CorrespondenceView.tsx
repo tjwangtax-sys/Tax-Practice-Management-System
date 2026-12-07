@@ -35,7 +35,7 @@ import { useStaffOptions } from '../../hooks/useStaffOptions';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import { findClientRecordForRow } from '../../lib/jobUtils';
+import { findClientRecordForRow, isClientRedFlagByLookup } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 
@@ -1117,7 +1117,11 @@ export const CorrespondenceView: React.FC = () => {
                               'px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap',
                               r.correspondenceId
                             );
-                          case 'clientName':
+                          case 'clientName': {
+                            const isRedClient = isClientRedFlagByLookup(clients, {
+                              clientId: r.clientId,
+                              clientName: r.clientName,
+                            });
                             return wrapTd(
                               'px-3 py-2',
                               <div className="flex items-start justify-between gap-1.5">
@@ -1125,7 +1129,11 @@ export const CorrespondenceView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => handleOpenClientProfile(r.clientId, r.clientName)}
-                                    className="text-left font-medium text-slate-900 leading-snug hover:underline hover:text-teal-700 cursor-pointer block"
+                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
+                                      isRedClient
+                                        ? 'text-rose-600 hover:text-rose-700'
+                                        : 'text-slate-900 hover:text-teal-700'
+                                    }`}
                                     title={`${r.clientName} — Click to open Client Profile`}
                                   >
                                     {r.clientName}
@@ -1153,6 +1161,7 @@ export const CorrespondenceView: React.FC = () => {
                                 </button>
                               </div>
                             );
+                          }
                           case 'ya':
                             return wrapTd(
                               'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',

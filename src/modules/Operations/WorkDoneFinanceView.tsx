@@ -25,7 +25,7 @@ import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColu
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
 import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import { findClientRecordForRow } from '../../lib/jobUtils';
+import { findClientRecordForRow, isClientRedFlagByLookup } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 import { WorkDoneModal } from './WorkDoneModal';
@@ -785,7 +785,11 @@ export const WorkDoneFinanceView: React.FC = () => {
                             'py-2 px-3 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap',
                             rec.workDoneId
                           );
-                        case 'clientName':
+                        case 'clientName': {
+                          const isRedClient = isClientRedFlagByLookup(clients, {
+                            clientId: rec.clientId,
+                            clientName: rec.clientName,
+                          });
                           return wrapTd(
                             'py-2 px-3 whitespace-nowrap',
                             <div className="flex items-start justify-between gap-1.5">
@@ -793,7 +797,11 @@ export const WorkDoneFinanceView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleOpenClientProfile(rec.clientId, rec.clientName)}
-                                  className="text-left font-medium text-slate-900 leading-tight max-w-[220px] truncate block hover:underline hover:text-teal-700 cursor-pointer"
+                                  className={`text-left font-medium leading-tight max-w-[220px] truncate block hover:underline cursor-pointer ${
+                                    isRedClient
+                                      ? 'text-rose-600 hover:text-rose-700'
+                                      : 'text-slate-900 hover:text-teal-700'
+                                  }`}
                                   title={`${rec.clientName} — Click to open Client Profile`}
                                 >
                                   {rec.clientName}
@@ -823,6 +831,7 @@ export const WorkDoneFinanceView: React.FC = () => {
                               </button>
                             </div>
                           );
+                        }
                         case 'ya':
                           return wrapTd(
                             'py-2 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap',

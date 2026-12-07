@@ -43,6 +43,7 @@ import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   extractYaYear,
   findClientRecordForRow,
+  isClientRedFlagByLookup,
   isIndividualCp500Job,
   normalizeClientIdKey,
 } from '../../lib/jobUtils';
@@ -2539,7 +2540,11 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                               'px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap',
                               p.paymentId
                             );
-                          case 'clientName':
+                          case 'clientName': {
+                            const isRedClient = isClientRedFlagByLookup(clients, {
+                              clientId: p.clientId,
+                              clientName: p.clientName,
+                            });
                             return wrapTd(
                               'px-3 py-2',
                               <div className="flex items-start justify-between gap-1.5">
@@ -2547,7 +2552,11 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                   <button
                                     type="button"
                                     onClick={() => handleOpenClientProfile(p.clientId, p.clientName)}
-                                    className="text-left font-medium text-slate-900 leading-snug hover:underline hover:text-teal-700 cursor-pointer block"
+                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
+                                      isRedClient
+                                        ? 'text-rose-600 hover:text-rose-700'
+                                        : 'text-slate-900 hover:text-teal-700'
+                                    }`}
                                     title={`${p.clientName} — Click to open Client Profile`}
                                   >
                                     {p.clientName}
@@ -2575,6 +2584,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                 </button>
                               </div>
                             );
+                          }
                           case 'paymentType':
                             return wrapTd(
                               'px-3 py-2 text-slate-700 whitespace-nowrap',

@@ -10,6 +10,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { formatCurrencyRM, normalizeClientCategory, TaxJob } from '../../types/tpms';
+import { useData } from '../../context/DataContext';
 import {
   addCalendarDays,
   analyzeJobDeadlines,
@@ -18,6 +19,7 @@ import {
   formatDateDDMMYYYY,
   formatFyeTwoDigit,
   getOverdueDays,
+  isClientRedFlagByLookup,
   isIsoDateString,
   isJobOpenForWork,
   resolveJobDisplayFye,
@@ -53,6 +55,7 @@ interface PreparedBoardCard {
   feeAmount: number;
   billedAmount: number;
   pendingAmount: number;
+  isRedFlagClient: boolean;
 }
 
 interface ColumnConfig {
@@ -266,7 +269,11 @@ const WorkCard: React.FC<{
             {titleLabel}
           </div>
           <div
-            className="text-[11px] text-slate-500 truncate mt-0.5"
+            className={`text-[11px] truncate mt-0.5 ${
+              card.isRedFlagClient
+                ? 'font-medium text-rose-600 hover:text-rose-700'
+                : 'text-slate-500'
+            }`}
             title={clientSubtitle}
           >
             {clientSubtitle}
@@ -416,6 +423,7 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
   loading,
   onSelectJob,
 }) => {
+  const { clients } = useData();
   const [showCompleted, setShowCompleted] = useState(false);
   const [colLimits, setColLimits] = useState<Record<ColumnKey, number>>({
     overdue: INITIAL_COLUMN_CAP,
@@ -510,6 +518,11 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
         feeAmount,
         billedAmount,
         pendingAmount,
+        isRedFlagClient: isClientRedFlagByLookup(clients, {
+          clientDocId: job.clientDocId,
+          clientId: job.clientId,
+          clientName: job.clientName,
+        }),
       });
     }
 
@@ -551,7 +564,7 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
         totalPending,
       },
     };
-  }, [jobs, clientLookup, workDoneStatusByJobKey, todayStr, weekEndIso, nextWeekEndIso]);
+  }, [jobs, clients, clientLookup, workDoneStatusByJobKey, todayStr, weekEndIso, nextWeekEndIso]);
 
   const columnConfigs = useMemo<ColumnConfig[]>(() => {
     const base: ColumnConfig[] = [

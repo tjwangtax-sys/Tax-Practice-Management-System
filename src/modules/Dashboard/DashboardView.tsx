@@ -34,6 +34,7 @@ import {
   getCurrentWeekRangeIso,
   getEffectiveJobDeadline,
   isClientInactive,
+  isClientRedFlagByLookup,
   isCp204InScopeCorporateClient,
   isFormCSubmittedStatus,
   isJobAssignedToLoggedInStaff,
@@ -1162,7 +1163,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                     visibleDuePayments.map((p) => (
                       <tr key={p.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4">
-                          <div className="font-medium text-slate-900 leading-tight">
+                          <div
+                            className={`font-medium leading-tight ${
+                              isClientRedFlagByLookup(clients, {
+                                clientId: p.clientId,
+                                clientName: p.clientName,
+                              })
+                                ? 'text-rose-600 hover:text-rose-700'
+                                : 'text-slate-900'
+                            }`}
+                          >
                             {p.clientName}
                           </div>
                           <div className="text-[10px] font-mono text-slate-400">
@@ -1290,7 +1300,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                     visibleOverdueJobs.map((job) => (
                       <tr key={job.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
-                          <div className="font-medium text-slate-900 leading-tight">
+                          <div
+                            className={`font-medium leading-tight ${
+                              isClientRedFlagByLookup(clients, {
+                                clientDocId: job.clientDocId,
+                                clientId: job.clientId,
+                                clientName: job.clientName,
+                              })
+                                ? 'text-rose-600 hover:text-rose-700'
+                                : 'text-slate-900'
+                            }`}
+                          >
                             {job.clientName}
                           </div>
                           <div className="text-[10px] font-mono text-slate-400">{job.jobCode}</div>
@@ -1383,7 +1403,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                     visibleOverdueCorr.slice(0, 10).map((item) => (
                       <tr key={item.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
-                          <div className="font-medium text-slate-900 leading-tight">
+                          <div
+                            className={`font-medium leading-tight ${
+                              isClientRedFlagByLookup(clients, {
+                                clientId: item.clientId,
+                                clientName: item.clientName,
+                              })
+                                ? 'text-rose-600 hover:text-rose-700'
+                                : 'text-slate-900'
+                            }`}
+                          >
                             {item.clientName}
                           </div>
                           <div className="text-[10px] font-mono text-slate-400">

@@ -57,6 +57,7 @@ import {
   getStagePillClasses,
   getSubmissionStatusPillClasses,
   getYaSequencePillClasses,
+  isClientRedFlagByLookup,
   isIndividualCp500Job,
   isIsoDateString,
   isJobAssignedToLoggedInStaff,
@@ -2282,13 +2283,24 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
                         }
 
                         if (key === 'clientName') {
+                          const isRedClient = isClientRedFlagByLookup(clients, {
+                            clientDocId: j.clientDocId,
+                            clientId: j.clientId,
+                            clientName: j.clientName,
+                          });
                           return wrapTd(
-                            'px-3 py-2 text-xs font-medium text-slate-900 whitespace-nowrap',
+                            `px-3 py-2 text-xs font-medium whitespace-nowrap ${
+                              isRedClient ? 'text-rose-600' : 'text-slate-900'
+                            }`,
                             <div className="flex items-center justify-between gap-1.5 max-w-[270px]">
                               <button
                                 type="button"
                                 onClick={() => handleOpenClientProfile(j)}
-                                className="text-left hover:text-teal-700 hover:underline cursor-pointer font-medium truncate min-w-0 flex-1"
+                                className={`text-left hover:underline cursor-pointer font-medium truncate min-w-0 flex-1 ${
+                                  isRedClient
+                                    ? 'text-rose-600 hover:text-rose-700'
+                                    : 'text-slate-900 hover:text-teal-700'
+                                }`}
                                 title={`${j.clientName} — Click to open Client Profile`}
                               >
                                 {j.clientName}

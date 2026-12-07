@@ -31,6 +31,7 @@ import {
   getClientBusinessSearchTerms,
   getClientIncomeTypeDisplayText,
   getIndividualIncomeTypeBadges,
+  isRedFlagClientStatus,
   matchesClientStatusFilterValue,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -843,8 +844,14 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
               ) : (
                 displayedClients.map((c) => {
                   const isInactive = isClientInactive(c.clientStatus);
+                  const isRedStatus = isInactive || isRedFlagClientStatus(c.clientStatus);
                   return (
-                    <tr key={c.id} className="group hover:bg-slate-50 transition-colors">
+                    <tr
+                      key={c.id}
+                      className={`group transition-colors ${
+                        isRedStatus ? 'hover:bg-rose-50/30' : 'hover:bg-slate-50'
+                      }`}
+                    >
                       {activeExportCols.map((col) => {
                         const key = col.key;
                         const stickyTd = getCellStickyProps(key);
@@ -891,12 +898,18 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               ? `${contactPreview} — View Contact & Other Info (Read-Only)`
                               : 'View Contact & Other Info (Read-Only)';
                             return wrapTd(
-                              'px-3 py-2 font-medium text-slate-900',
+                              `px-3 py-2 font-medium ${
+                                isRedStatus ? 'text-rose-600' : 'text-slate-900'
+                              }`,
                               <div className="flex items-center justify-between gap-2">
                                 <button
                                   type="button"
                                   onClick={() => openClientModal(c, 1)}
-                                  className="text-left font-medium hover:text-teal-700 hover:underline cursor-pointer min-w-0"
+                                  className={`text-left font-medium hover:underline cursor-pointer min-w-0 ${
+                                    isRedStatus
+                                      ? 'text-rose-600 hover:text-rose-700'
+                                      : 'text-slate-900 hover:text-teal-700'
+                                  }`}
                                 >
                                   {c.clientName}
                                 </button>
