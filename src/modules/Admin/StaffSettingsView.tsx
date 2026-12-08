@@ -27,7 +27,10 @@ import {
 } from '../../types/tpms';
 import { SETTING_GROUPS, SETTING_MODULES } from '../../lib/defaultSettings';
 import { normalizeSettingGroup } from '../../lib/settingsDropdown';
-import { getBuiltInClientNameHighlightColor } from '../../lib/jobUtils';
+import {
+  getBuiltInClientNameHighlightColor,
+  getClientNameHighlightClass,
+} from '../../lib/jobUtils';
 import { db } from '../../lib/firebase';
 import { showToast } from '../../lib/toast';
 import { useAuth } from '../../context/AuthContext';
@@ -1263,29 +1266,57 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                               ? s.nameHighlightColor ||
                                 getBuiltInClientNameHighlightColor(s.displayName)
                               : 'default';
-                            const nameColorCls =
-                              effectiveHighlight === 'red'
-                                ? 'text-rose-600'
-                                : effectiveHighlight === 'amber'
-                                ? 'text-amber-700'
-                                : 'text-slate-900';
+                            const nameColorCls = isClientStatusGroup
+                              ? getClientNameHighlightClass(effectiveHighlight).split(' ')[0]
+                              : 'text-slate-900';
+                            const highlightBadgeMeta: Record<
+                              Exclude<ClientNameHighlightColor, 'default'>,
+                              { label: string; title: string; cls: string }
+                            > = {
+                              red: {
+                                label: 'Red Name',
+                                title: 'Client Name highlighted Red across TPMS',
+                                cls: 'bg-rose-50 border-rose-200 text-rose-700',
+                              },
+                              amber: {
+                                label: 'Amber WIP',
+                                title: 'Client Name highlighted Amber (WIP alert) across TPMS',
+                                cls: 'bg-amber-50 border-amber-200 text-amber-800',
+                              },
+                              blue: {
+                                label: 'Blue Name',
+                                title: 'Client Name highlighted Blue across TPMS',
+                                cls: 'bg-blue-50 border-blue-200 text-blue-700',
+                              },
+                              purple: {
+                                label: 'Purple Name',
+                                title: 'Client Name highlighted Purple across TPMS',
+                                cls: 'bg-purple-50 border-purple-200 text-purple-700',
+                              },
+                              emerald: {
+                                label: 'Emerald Name',
+                                title: 'Client Name highlighted Emerald across TPMS',
+                                cls: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+                              },
+                              slate: {
+                                label: 'Muted Slate',
+                                title: 'Client Name styled in Muted Slate across TPMS',
+                                cls: 'bg-slate-100 border-slate-200 text-slate-600',
+                              },
+                            };
+                            const badgeMeta =
+                              isClientStatusGroup && effectiveHighlight !== 'default'
+                                ? highlightBadgeMeta[effectiveHighlight]
+                                : null;
                             return (
                               <div className="inline-flex items-center gap-1.5">
                                 <span className={nameColorCls}>{s.displayName}</span>
-                                {isClientStatusGroup && effectiveHighlight === 'red' && (
+                                {badgeMeta && (
                                   <span
-                                    title="Client Name highlighted Red across TPMS"
-                                    className="px-1.5 py-0.2 rounded bg-rose-50 border border-rose-200 text-[10px] font-medium text-rose-700"
+                                    title={badgeMeta.title}
+                                    className={`px-1.5 py-0.2 rounded border text-[10px] font-medium ${badgeMeta.cls}`}
                                   >
-                                    Red Name
-                                  </span>
-                                )}
-                                {isClientStatusGroup && effectiveHighlight === 'amber' && (
-                                  <span
-                                    title="Client Name highlighted Amber (WIP alert) across TPMS"
-                                    className="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-[10px] font-medium text-amber-800"
-                                  >
-                                    Amber WIP
+                                    {badgeMeta.label}
                                   </span>
                                 )}
                                 {isClientStatusGroup &&
@@ -1778,6 +1809,10 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                         <option value="default">Default (Normal Dark Text)</option>
                         <option value="red">Red (Closed / Cancelled)</option>
                         <option value="amber">Amber (WIP Alert)</option>
+                        <option value="blue">Blue</option>
+                        <option value="purple">Purple</option>
+                        <option value="emerald">Emerald</option>
+                        <option value="slate">Muted Slate</option>
                       </select>
                     </div>
                     <div>
@@ -1803,13 +1838,9 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
                     <span>Table Name Preview:</span>
                     <span
-                      className={`font-semibold ${
-                        settingForm.nameHighlightColor === 'red'
-                          ? 'text-rose-600'
-                          : settingForm.nameHighlightColor === 'amber'
-                          ? 'text-amber-700'
-                          : 'text-slate-900'
-                      }`}
+                      className={`font-semibold transition-colors ${getClientNameHighlightClass(
+                        settingForm.nameHighlightColor
+                      )}`}
                     >
                       ABC Trading Sdn Bhd
                     </span>

@@ -458,6 +458,79 @@ export function getClientAttentionHintByLookup(
 }
 
 /**
+ * Resolves the effective Client Name highlight color token for a status string, checking
+ * matching CLIENT STATUS settings first before falling back to built-in rules.
+ */
+export function getClientNameHighlightColor(
+  status?: string | null,
+  settings?: SettingValue[]
+): ClientNameHighlightColor {
+  const setting = findClientStatusSetting(status, settings);
+  if (setting?.nameHighlightColor) {
+    return setting.nameHighlightColor;
+  }
+  return getBuiltInClientNameHighlightColor(status);
+}
+
+/**
+ * Maps a ClientNameHighlightColor token to clean Tailwind text + hover classes.
+ */
+export function getClientNameHighlightClass(color: ClientNameHighlightColor): string {
+  switch (color) {
+    case 'red':
+      return 'text-rose-600 hover:text-rose-700';
+    case 'amber':
+      return 'text-amber-700 hover:text-amber-800';
+    case 'blue':
+      return 'text-blue-700 hover:text-blue-800';
+    case 'purple':
+      return 'text-purple-700 hover:text-purple-800';
+    case 'emerald':
+      return 'text-emerald-700 hover:text-emerald-800';
+    case 'slate':
+      return 'text-slate-500 hover:text-slate-700';
+    case 'default':
+    default:
+      return 'text-slate-900 hover:text-teal-700';
+  }
+}
+
+/**
+ * Resolves the effective Client Name highlight color token for a row's matched client in Client Master.
+ */
+export function getClientNameHighlightColorByLookup(
+  clients: ClientRecord[],
+  lookup: {
+    clientDocId?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    fallbackStatus?: string | null;
+  },
+  settings?: SettingValue[]
+): ClientNameHighlightColor {
+  const resolvedStatus = resolveClientStatusForLookup(clients, lookup);
+  return getClientNameHighlightColor(resolvedStatus, settings);
+}
+
+/**
+ * Resolves the Tailwind text + hover class string for a row's matched client in Client Master.
+ */
+export function getClientNameHighlightClassByLookup(
+  clients: ClientRecord[],
+  lookup: {
+    clientDocId?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    fallbackStatus?: string | null;
+  },
+  settings?: SettingValue[]
+): string {
+  return getClientNameHighlightClass(
+    getClientNameHighlightColorByLookup(clients, lookup, settings)
+  );
+}
+
+/**
  * Resolves a job's effective FYE string from job.fye -> job.companyFye -> matchedClient.fye.
  */
 export function resolveJobDisplayFye(

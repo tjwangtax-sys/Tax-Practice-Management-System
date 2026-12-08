@@ -41,6 +41,7 @@ import {
   AuditLogWritePayload,
   CalendarEvent,
   clampStr,
+  CLIENT_NAME_HIGHLIGHT_COLORS,
   ClientNameHighlightColor,
   ClientRecord,
   ClientStatusInactiveBucket,
@@ -1614,7 +1615,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = sanitizeDocId(setting.id || `${normalizedGroup}_${setting.code}`);
       const ref = doc(db, 'settings', docId);
       const hex = /^#[0-9a-fA-F]{6}$/.test(setting.badgeColor) ? setting.badgeColor : '#475569';
-      const allowedHighlightColors: readonly ClientNameHighlightColor[] = ['default', 'red', 'amber'];
+      const allowedHighlightColors: readonly ClientNameHighlightColor[] =
+        CLIENT_NAME_HIGHLIGHT_COLORS;
       const allowedInactiveBuckets: readonly ClientStatusInactiveBucket[] = [
         'auto',
         'active',

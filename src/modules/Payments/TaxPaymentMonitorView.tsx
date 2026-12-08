@@ -49,8 +49,7 @@ import {
   extractYaYear,
   findClientRecordForRow,
   getClientAttentionHintByLookup,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
+  getClientNameHighlightClassByLookup,
   isIndividualCp500Job,
   normalizeClientIdKey,
 } from '../../lib/jobUtils';
@@ -647,6 +646,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     jobs,
     cp204Records,
     taxPayments,
+    settings,
     saveTaxPayment,
     deleteTaxPayment,
     batchDeleteTaxPayments,
@@ -2648,12 +2648,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                               clientId: p.clientId,
                               clientName: p.clientName,
                             };
-                            const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
-                            const isWipClient =
-                              !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                            const clientNameClass = getClientNameHighlightClassByLookup(
+                              clients,
+                              clientAlertLookup,
+                              settings
+                            );
                             const attentionHint = getClientAttentionHintByLookup(
                               clients,
-                              clientAlertLookup
+                              clientAlertLookup,
+                              settings
                             );
                             return wrapTd(
                               'px-3 py-2',
@@ -2662,13 +2665,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                   <button
                                     type="button"
                                     onClick={() => handleOpenClientProfile(p.clientId, p.clientName)}
-                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
-                                      isRedClient
-                                        ? 'text-rose-600 hover:text-rose-700'
-                                        : isWipClient
-                                        ? 'text-amber-700 hover:text-amber-800'
-                                        : 'text-slate-900 hover:text-teal-700'
-                                    }`}
+                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${clientNameClass}`}
                                     title={
                                       attentionHint
                                         ? `${p.clientName} — ${attentionHint} (Click to open Client Profile)`

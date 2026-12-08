@@ -42,9 +42,8 @@ import {
   findClientRecordForRow,
   formatFyeTwoDigit,
   getClientAttentionHintByLookup,
+  getClientNameHighlightClassByLookup,
   getYaSequencePillClasses,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
   isExcludedComplianceClientStatus,
   matchesClientStatusFilterValue,
   normalizeClientIdKey,
@@ -150,8 +149,16 @@ interface Cp204ModuleViewProps {
 
 export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter }) => {
   const { isReadOnly, hasFullOperationalAccess } = useAuth();
-  const { clients, jobs, cp204Records, deleteCp204, refreshAll, refreshing, getSettingsByGroup } =
-    useData();
+  const {
+    clients,
+    jobs,
+    cp204Records,
+    settings,
+    deleteCp204,
+    refreshAll,
+    refreshing,
+    getSettingsByGroup,
+  } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
 
   const handleOpenClientProfile = (ref: { clientId?: string; clientName?: string }, directClient?: ClientRecord) => {
@@ -1045,12 +1052,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                         clientName: client.clientName,
                         fallbackStatus: client.clientStatus,
                       };
-                      const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
-                      const isWipClient =
-                        !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                      const clientNameClass = getClientNameHighlightClassByLookup(
+                        clients,
+                        clientAlertLookup,
+                        settings
+                      );
                       const attentionHint = getClientAttentionHintByLookup(
                         clients,
-                        clientAlertLookup
+                        clientAlertLookup,
+                        settings
                       );
                       return (
                       <tr
@@ -1066,13 +1076,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                           <button
                             type="button"
                             onClick={() => handleOpenClientProfile({}, client)}
-                            className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
-                              isRedClient
-                                ? 'text-rose-600 hover:text-rose-700'
-                                : isWipClient
-                                ? 'text-amber-700 hover:text-amber-800'
-                                : 'text-slate-900 hover:text-teal-700'
-                            }`}
+                            className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${clientNameClass}`}
                             title={
                               attentionHint
                                 ? `${client.clientName} — ${attentionHint} (Click to open Client Profile)`
@@ -1253,12 +1257,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                                 clientName: rec.clientName,
                                 fallbackStatus: rec.status,
                               };
-                              const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
-                              const isWipClient =
-                                !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                              const clientNameClass = getClientNameHighlightClassByLookup(
+                                clients,
+                                clientAlertLookup,
+                                settings
+                              );
                               const attentionHint = getClientAttentionHintByLookup(
                                 clients,
-                                clientAlertLookup
+                                clientAlertLookup,
+                                settings
                               );
                               return wrapTd(
                                 'px-2.5 py-2',
@@ -1271,13 +1278,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                                         client
                                       )
                                     }
-                                    className={`text-left font-medium leading-snug line-clamp-2 hover:underline cursor-pointer block ${
-                                      isRedClient
-                                        ? 'text-rose-600 hover:text-rose-700'
-                                        : isWipClient
-                                        ? 'text-amber-700 hover:text-amber-800'
-                                        : 'text-slate-900 hover:text-teal-700'
-                                    }`}
+                                    className={`text-left font-medium leading-snug line-clamp-2 hover:underline cursor-pointer block ${clientNameClass}`}
                                     title={
                                       attentionHint
                                         ? `${rec.clientName} — ${attentionHint} (Click to open Client Profile)`

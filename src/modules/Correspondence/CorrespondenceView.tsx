@@ -43,8 +43,7 @@ import { addCalendarDays, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   findClientRecordForRow,
   getClientAttentionHintByLookup,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
+  getClientNameHighlightClassByLookup,
   normalizeClientIdKey,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -640,8 +639,15 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
 // =============================================================================
 export const CorrespondenceView: React.FC = () => {
   const { isReadOnly, hasFullOperationalAccess } = useAuth();
-  const { clients, correspondenceRecords, deleteCorrespondence, refreshAll, refreshing, getSettingsByGroup } =
-    useData();
+  const {
+    clients,
+    correspondenceRecords,
+    settings,
+    deleteCorrespondence,
+    refreshAll,
+    refreshing,
+    getSettingsByGroup,
+  } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
 
   const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
@@ -1253,12 +1259,15 @@ export const CorrespondenceView: React.FC = () => {
                               clientId: r.clientId,
                               clientName: r.clientName,
                             };
-                            const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
-                            const isWipClient =
-                              !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                            const clientNameClass = getClientNameHighlightClassByLookup(
+                              clients,
+                              clientAlertLookup,
+                              settings
+                            );
                             const attentionHint = getClientAttentionHintByLookup(
                               clients,
-                              clientAlertLookup
+                              clientAlertLookup,
+                              settings
                             );
                             return wrapTd(
                               'px-3 py-2',
@@ -1267,13 +1276,7 @@ export const CorrespondenceView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => handleOpenClientProfile(r.clientId, r.clientName)}
-                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${
-                                      isRedClient
-                                        ? 'text-rose-600 hover:text-rose-700'
-                                        : isWipClient
-                                        ? 'text-amber-700 hover:text-amber-800'
-                                        : 'text-slate-900 hover:text-teal-700'
-                                    }`}
+                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer block ${clientNameClass}`}
                                     title={
                                       attentionHint
                                         ? `${r.clientName} — ${attentionHint} (Click to open Client Profile)`

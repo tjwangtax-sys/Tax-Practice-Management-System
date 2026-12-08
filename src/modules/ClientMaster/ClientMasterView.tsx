@@ -35,10 +35,10 @@ import {
   formatFyeTwoDigit,
   getClientBusinessSearchTerms,
   getClientIncomeTypeDisplayText,
+  getClientNameHighlightClass,
+  getClientNameHighlightColor,
   getClientStatusAttentionHint,
   getIndividualIncomeTypeBadges,
-  isRedFlagClientStatus,
-  isWipCancellationClientStatus,
   matchesClientStatusFilterValue,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
@@ -926,16 +926,16 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
               ) : (
                 displayedClients.map((c) => {
                   const isInactive = isClientInactive(c.clientStatus, settings);
-                  const isWipAlert = isWipCancellationClientStatus(c.clientStatus, settings);
-                  const isRedStatus = !isWipAlert && isRedFlagClientStatus(c.clientStatus, settings);
+                  const nameHighlightColor = getClientNameHighlightColor(c.clientStatus, settings);
+                  const nameHighlightClass = getClientNameHighlightClass(nameHighlightColor);
                   const attentionHint = getClientStatusAttentionHint(c.clientStatus, settings);
                   return (
                     <tr
                       key={c.id}
                       className={`group transition-colors ${
-                        isRedStatus
+                        nameHighlightColor === 'red'
                           ? 'hover:bg-rose-50/30'
-                          : isWipAlert
+                          : nameHighlightColor === 'amber'
                           ? 'hover:bg-amber-50/40'
                           : 'hover:bg-slate-50'
                       }`}
@@ -992,25 +992,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                               ? `${c.clientName} — ${attentionHint}`
                               : `${c.clientName} — Click to open Client Profile`;
                             return wrapTd(
-                              `px-3 py-2 font-medium ${
-                                isRedStatus
-                                  ? 'text-rose-600'
-                                  : isWipAlert
-                                  ? 'text-amber-700'
-                                  : 'text-slate-900'
-                              }`,
+                              'px-3 py-2 font-medium',
                               <div className="flex items-center justify-between gap-2">
                                 <button
                                   type="button"
                                   onClick={() => openClientModal(c, 1)}
                                   title={clientNameTitle}
-                                  className={`text-left font-medium hover:underline cursor-pointer min-w-0 ${
-                                    isRedStatus
-                                      ? 'text-rose-600 hover:text-rose-700'
-                                      : isWipAlert
-                                      ? 'text-amber-700 hover:text-amber-800'
-                                      : 'text-slate-900 hover:text-teal-700'
-                                  }`}
+                                  className={`text-left font-medium hover:underline cursor-pointer min-w-0 ${nameHighlightClass}`}
                                 >
                                   {c.clientName}
                                 </button>

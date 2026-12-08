@@ -200,7 +200,17 @@ export const CLIENT_STATUS_OPTIONS = [
   'Transfer T.Agent',
 ] as const;
 
-export type ClientNameHighlightColor = 'default' | 'red' | 'amber';
+export const CLIENT_NAME_HIGHLIGHT_COLORS = [
+  'default',
+  'red',
+  'amber',
+  'blue',
+  'purple',
+  'emerald',
+  'slate',
+] as const;
+
+export type ClientNameHighlightColor = (typeof CLIENT_NAME_HIGHLIGHT_COLORS)[number];
 export type ClientStatusInactiveBucket = 'auto' | 'active' | 'inactive';
 
 const ACTIVE_CLIENT_STATUSES = new Set(['', 'active', 're appoint', 'reappoint']);

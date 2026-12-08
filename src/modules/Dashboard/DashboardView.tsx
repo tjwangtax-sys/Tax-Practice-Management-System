@@ -32,11 +32,10 @@ import {
   buildLoggedInStaffMatchKeys,
   findMatchedClient,
   getClientAttentionHintByLookup,
+  getClientNameHighlightClassByLookup,
   getCurrentWeekRangeIso,
   getEffectiveJobDeadline,
   isClientInactive,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
   isCp204InScopeCorporateClient,
   isFormCSubmittedStatus,
   isJobAssignedToLoggedInStaff,
@@ -1165,20 +1164,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   ) : (
                     visibleDuePayments.map((p) => {
                       const lookup = { clientId: p.clientId, clientName: p.clientName };
-                      const isRedClient = isClientRedFlagByLookup(clients, lookup);
-                      const isWipClient = !isRedClient && isClientWipAlertByLookup(clients, lookup);
-                      const attentionHint = getClientAttentionHintByLookup(clients, lookup);
+                      const clientNameClass = getClientNameHighlightClassByLookup(
+                        clients,
+                        lookup,
+                        settings
+                      );
+                      const attentionHint = getClientAttentionHintByLookup(
+                        clients,
+                        lookup,
+                        settings
+                      );
                       return (
                       <tr key={p.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4">
                           <div
-                            className={`font-medium leading-tight ${
-                              isRedClient
-                                ? 'text-rose-600 hover:text-rose-700'
-                                : isWipClient
-                                ? 'text-amber-700 hover:text-amber-800'
-                                : 'text-slate-900'
-                            }`}
+                            className={`font-medium leading-tight ${clientNameClass}`}
                             title={attentionHint ? `${p.clientName} — ${attentionHint}` : p.clientName}
                           >
                             {p.clientName}
@@ -1312,20 +1312,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                         clientId: job.clientId,
                         clientName: job.clientName,
                       };
-                      const isRedClient = isClientRedFlagByLookup(clients, lookup);
-                      const isWipClient = !isRedClient && isClientWipAlertByLookup(clients, lookup);
-                      const attentionHint = getClientAttentionHintByLookup(clients, lookup);
+                      const clientNameClass = getClientNameHighlightClassByLookup(
+                        clients,
+                        lookup,
+                        settings
+                      );
+                      const attentionHint = getClientAttentionHintByLookup(
+                        clients,
+                        lookup,
+                        settings
+                      );
                       return (
                       <tr key={job.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
                           <div
-                            className={`font-medium leading-tight ${
-                              isRedClient
-                                ? 'text-rose-600 hover:text-rose-700'
-                                : isWipClient
-                                ? 'text-amber-700 hover:text-amber-800'
-                                : 'text-slate-900'
-                            }`}
+                            className={`font-medium leading-tight ${clientNameClass}`}
                             title={
                               attentionHint ? `${job.clientName} — ${attentionHint}` : job.clientName
                             }
@@ -1422,20 +1423,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   ) : (
                     visibleOverdueCorr.slice(0, 10).map((item) => {
                       const lookup = { clientId: item.clientId, clientName: item.clientName };
-                      const isRedClient = isClientRedFlagByLookup(clients, lookup);
-                      const isWipClient = !isRedClient && isClientWipAlertByLookup(clients, lookup);
-                      const attentionHint = getClientAttentionHintByLookup(clients, lookup);
+                      const clientNameClass = getClientNameHighlightClassByLookup(
+                        clients,
+                        lookup,
+                        settings
+                      );
+                      const attentionHint = getClientAttentionHintByLookup(
+                        clients,
+                        lookup,
+                        settings
+                      );
                       return (
                       <tr key={item.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
                           <div
-                            className={`font-medium leading-tight ${
-                              isRedClient
-                                ? 'text-rose-600 hover:text-rose-700'
-                                : isWipClient
-                                ? 'text-amber-700 hover:text-amber-800'
-                                : 'text-slate-900'
-                            }`}
+                            className={`font-medium leading-tight ${clientNameClass}`}
                             title={
                               attentionHint
                                 ? `${item.clientName} — ${attentionHint}`

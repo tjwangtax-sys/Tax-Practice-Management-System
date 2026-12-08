@@ -28,8 +28,7 @@ import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   findClientRecordForRow,
   getClientAttentionHintByLookup,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
+  getClientNameHighlightClassByLookup,
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
@@ -168,7 +167,7 @@ function formatOptionalMoney(val: number | null | undefined): string {
 
 export const WorkDoneFinanceView: React.FC = () => {
   const { hasFullOperationalAccess, isReadOnly } = useAuth();
-  const { clients, workDoneRecords, deleteWorkDone } = useData();
+  const { clients, workDoneRecords, settings, deleteWorkDone } = useData();
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
 
   const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
@@ -870,12 +869,15 @@ export const WorkDoneFinanceView: React.FC = () => {
                             clientId: rec.clientId,
                             clientName: rec.clientName,
                           };
-                          const isRedClient = isClientRedFlagByLookup(clients, clientAlertLookup);
-                          const isWipClient =
-                            !isRedClient && isClientWipAlertByLookup(clients, clientAlertLookup);
+                          const clientNameClass = getClientNameHighlightClassByLookup(
+                            clients,
+                            clientAlertLookup,
+                            settings
+                          );
                           const attentionHint = getClientAttentionHintByLookup(
                             clients,
-                            clientAlertLookup
+                            clientAlertLookup,
+                            settings
                           );
                           return wrapTd(
                             'py-2 px-3 whitespace-nowrap',
@@ -884,13 +886,7 @@ export const WorkDoneFinanceView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleOpenClientProfile(rec.clientId, rec.clientName)}
-                                  className={`text-left font-medium leading-tight max-w-[220px] truncate block hover:underline cursor-pointer ${
-                                    isRedClient
-                                      ? 'text-rose-600 hover:text-rose-700'
-                                      : isWipClient
-                                      ? 'text-amber-700 hover:text-amber-800'
-                                      : 'text-slate-900 hover:text-teal-700'
-                                  }`}
+                                  className={`text-left font-medium leading-tight max-w-[220px] truncate block hover:underline cursor-pointer ${clientNameClass}`}
                                   title={
                                     attentionHint
                                       ? `${rec.clientName} — ${attentionHint} (Click to open Client Profile)`

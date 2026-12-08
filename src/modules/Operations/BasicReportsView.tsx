@@ -26,8 +26,7 @@ import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
 import {
   getClientAttentionHintByLookup,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
+  getClientNameHighlightClassByLookup,
   isCp204InScopeCorporateClient,
   isExcludedComplianceClientStatus,
 } from '../../lib/jobUtils';
@@ -231,7 +230,7 @@ const COLUMNS_BY_REPORT: Record<ReportTab, ColumnDef[]> = {
 };
 
 export const BasicReportsView: React.FC = () => {
-  const { jobs, clients, correspondenceRecords, history, getSettingsByGroup } = useData();
+  const { jobs, clients, correspondenceRecords, history, settings, getSettingsByGroup } = useData();
   const [activeTab, setActiveTab] = useState<ReportTab>('job-status');
 
   // Shared Operational Filters
@@ -1384,18 +1383,15 @@ export const BasicReportsView: React.FC = () => {
                             clientId: typeof row.clientId === 'string' ? row.clientId : undefined,
                             clientName:
                               typeof row.clientName === 'string' ? row.clientName : undefined,
+                            fallbackStatus:
+                              typeof row.clientStatus === 'string' ? row.clientStatus : undefined,
                           }
                         : null;
-                    const isRedClientCell = Boolean(
-                      reportClientLookup && isClientRedFlagByLookup(clients, reportClientLookup)
-                    );
-                    const isWipClientCell = Boolean(
-                      reportClientLookup &&
-                        !isRedClientCell &&
-                        isClientWipAlertByLookup(clients, reportClientLookup)
-                    );
+                    const clientNameHighlightClass = reportClientLookup
+                      ? getClientNameHighlightClassByLookup(clients, reportClientLookup, settings)
+                      : '';
                     const clientAttentionHint = reportClientLookup
-                      ? getClientAttentionHintByLookup(clients, reportClientLookup)
+                      ? getClientAttentionHintByLookup(clients, reportClientLookup, settings)
                       : '';
 
                     return (
@@ -1409,11 +1405,9 @@ export const BasicReportsView: React.FC = () => {
                         className={`py-2 px-3 whitespace-nowrap ${
                           col.align === 'right'
                             ? 'text-right font-mono tabular-nums text-slate-800'
-                            : isRedClientCell
-                            ? 'font-medium text-rose-600 hover:text-rose-700'
-                            : isWipClientCell
-                            ? 'font-medium text-amber-700 hover:text-amber-800'
-                            : col.key === 'clientName' || col.key === 'pic'
+                            : col.key === 'clientName'
+                            ? `font-medium ${clientNameHighlightClass}`
+                            : col.key === 'pic'
                             ? 'font-medium text-slate-900'
                             : isFirstId || col.key === 'recordId' || col.key === 'date'
                             ? 'font-mono text-slate-700'

@@ -1369,7 +1369,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       mono?: boolean;
       fullWidth?: boolean;
     }> = [
-      { label: 'Person No. (IC / Passport)', value: form.personNo, mono: true },
+      { label: 'NRIC / Passport No. (Person No.)', value: form.personNo, mono: true },
       { label: 'Income Types', value: (form.incomeTypes || []).join(', ') },
       { label: 'Default Return', value: defaultReturnDisplay },
       { label: 'Marital Status', value: form.maritalStatus },
@@ -2335,6 +2335,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       <p className="text-[11px] text-slate-500 mt-0.5">
                         {isSociety
                           ? 'Primary society / association / trust body identity, ROS registration number, LHDN TIN/E-number, and active status.'
+                          : isIndividual
+                          ? 'Primary individual client identity, NRIC / Passport No., LHDN TIN/E-number, and active status.'
                           : 'Primary client identity, SSM registration numbers, LHDN TIN/E-number, and active status.'}
                       </p>
                     </div>
@@ -2412,6 +2414,20 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           className={`${inputCls} font-mono`}
                         />
                       </div>
+                      {isIndividual && (
+                        <div>
+                          <label className={labelCls}>NRIC / Passport No. (Person No.)</label>
+                          <input
+                            type="text"
+                            maxLength={60}
+                            disabled={isReadOnly}
+                            value={form.personNo}
+                            onChange={(e) => setField('personNo', e.target.value)}
+                            placeholder="e.g. 820415-14-5123"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+                      )}
                       <div>
                         <label className={labelCls}>
                           {isSociety ? 'ROS / Registration No.' : 'Company / SSM No.'}
@@ -2723,7 +2739,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       <p className="text-[11px] text-slate-500 mt-0.5">
                         {isCorporate
                           ? 'Financial year end, 1st & 2nd basis period YA tracking, assigned Tax PIC, SME profile, and engagement setup.'
-                          : 'Assigned Tax PIC, tax agent, engagement & resignation dates, and billing setup.'}
+                          : 'Assigned Tax PIC, tax agent, accounting PIC / firm, engagement & resignation dates, and billing setup.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -2853,6 +2869,18 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       )}
                       {!isCorporate && (
                         <>
+                          <div>
+                            <label className={labelCls}>Account (Accounting PIC / Firm)</label>
+                            <input
+                              type="text"
+                              maxLength={120}
+                              disabled={isReadOnly}
+                              value={form.account}
+                              onChange={(e) => setField('account', e.target.value)}
+                              placeholder="Accounting PIC / Firm"
+                              className={inputCls}
+                            />
+                          </div>
                           <div>
                             <label className={labelCls}>Date of Engagement</label>
                             <input
@@ -3208,7 +3236,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                     {isIndividual && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                         <div>
-                          <label className={labelCls}>IC / Passport No. (Person No.)</label>
+                          <label className={labelCls}>NRIC / Passport No. (Person No.)</label>
                           <input
                             type="text"
                             maxLength={60}

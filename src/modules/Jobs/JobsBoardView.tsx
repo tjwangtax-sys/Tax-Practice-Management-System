@@ -9,7 +9,12 @@ import {
   AlertTriangle,
   ChevronDown,
 } from 'lucide-react';
-import { formatCurrencyRM, normalizeClientCategory, TaxJob } from '../../types/tpms';
+import {
+  ClientNameHighlightColor,
+  formatCurrencyRM,
+  normalizeClientCategory,
+  TaxJob,
+} from '../../types/tpms';
 import { useData } from '../../context/DataContext';
 import {
   addCalendarDays,
@@ -19,9 +24,9 @@ import {
   formatDateDDMMYYYY,
   formatFyeTwoDigit,
   getClientAttentionHintByLookup,
+  getClientNameHighlightClass,
+  getClientNameHighlightColorByLookup,
   getOverdueDays,
-  isClientRedFlagByLookup,
-  isClientWipAlertByLookup,
   isIsoDateString,
   isJobOpenForWork,
   resolveJobDisplayFye,
@@ -57,8 +62,7 @@ interface PreparedBoardCard {
   feeAmount: number;
   billedAmount: number;
   pendingAmount: number;
-  isRedFlagClient: boolean;
-  isWipAlertClient: boolean;
+  clientNameColor: ClientNameHighlightColor;
   clientAttentionHint: string;
 }
 
@@ -274,10 +278,8 @@ const WorkCard: React.FC<{
           </div>
           <div
             className={`text-[11px] truncate mt-0.5 ${
-              card.isRedFlagClient
-                ? 'font-medium text-rose-600 hover:text-rose-700'
-                : card.isWipAlertClient
-                ? 'font-medium text-amber-700 hover:text-amber-800'
+              card.clientNameColor !== 'default'
+                ? `font-medium ${getClientNameHighlightClass(card.clientNameColor)}`
                 : 'text-slate-500'
             }`}
             title={
@@ -528,16 +530,7 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
         feeAmount,
         billedAmount,
         pendingAmount,
-        isRedFlagClient: isClientRedFlagByLookup(
-          clients,
-          {
-            clientDocId: job.clientDocId,
-            clientId: job.clientId,
-            clientName: job.clientName,
-          },
-          settings
-        ),
-        isWipAlertClient: isClientWipAlertByLookup(
+        clientNameColor: getClientNameHighlightColorByLookup(
           clients,
           {
             clientDocId: job.clientDocId,
