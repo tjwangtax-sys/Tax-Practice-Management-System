@@ -487,8 +487,13 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   onRequestInactivate,
   onRequestReactivate,
 }) => {
-  const { isReadOnly: authIsReadOnly, hasFullOperationalAccess, role } = useAuth();
-  const isReadOnly = authIsReadOnly || readOnly;
+  const {
+    isReadOnly: authIsReadOnly,
+    canEditClientProfile,
+    hasFullOperationalAccess,
+    role,
+  } = useAuth();
+  const isReadOnly = authIsReadOnly || !canEditClientProfile || readOnly;
   const {
     clients,
     jobs,
@@ -833,7 +838,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     });
   };
 
-  const canEditStatus = !isEdit || hasFullOperationalAccess;
+  const canEditStatus = !isReadOnly && (!isEdit || hasFullOperationalAccess);
   const inputCls =
     'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
   const labelCls = 'block text-[11px] font-medium text-slate-600 mb-1';
@@ -2049,7 +2054,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     );
 
   const handleReactivateClick = async () => {
-    if (!client) return;
+    if (isReadOnly || !client) return;
     if (onRequestReactivate) {
       onRequestReactivate(client);
       return;
@@ -2372,7 +2377,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       <div>
                         <label className={labelCls}>
                           Client Status{' '}
-                          {!canEditStatus && (role === 'Staff' || role === 'Reviewer') && (
+                          {!isReadOnly && !canEditStatus && role === 'Reviewer' && (
                             <span className="text-[10px] text-slate-400">(Admin/Manager-HOD/Senior)</span>
                           )}
                         </label>

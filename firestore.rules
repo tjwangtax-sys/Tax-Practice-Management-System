@@ -97,6 +97,11 @@ service cloud.firestore {
       return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Senior']);
     }
 
+    // Client Master write authority (Admin, Manager-HOD, Senior, Reviewer; Staff & Report Viewer read-only)
+    function canEditClientProfile() {
+      return isVerifiedUser() && hasRole(['Admin', 'Manager-HOD', 'Senior', 'Reviewer']);
+    }
+
     function isAdmin() {
       return isVerifiedUser() && hasRole(['Admin']);
     }
@@ -266,14 +271,14 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(settingId) && isManagerOrAdmin();
     }
 
-    // 3. Client Master
+    // 3. Client Master (Admin, Manager-HOD, Senior, Reviewer can create/update; Staff & Report Viewer read-only)
     match /clients/{clientDocId} {
       allow get: if isActiveStaff() && isValidId(clientDocId);
       allow list: if isActiveStaff();
       allow create, update: if isVerifiedUser()
         && isValidId(clientDocId)
         && isValidClient(incoming())
-        && (isOperationalAdmin() || isWorkingStaff());
+        && canEditClientProfile();
       allow delete: if isVerifiedUser() && isValidId(clientDocId) && isOperationalAdmin();
     }
 

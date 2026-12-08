@@ -70,6 +70,7 @@ interface AuthContextValue {
   isManagerOrAdmin: boolean;
   canAccessAdmin: boolean;
   hasFullOperationalAccess: boolean;
+  canEditClientProfile: boolean;
   isWorkingStaff: boolean;
   isReadOnly: boolean;
   signInWithGoogle: () => Promise<void>;
@@ -270,6 +271,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const canAccessAdmin = role === 'Admin' || role === 'Manager-HOD';
   const hasFullOperationalAccess =
     role === 'Admin' || role === 'Manager-HOD' || role === 'Senior';
+  const canEditClientProfile =
+    role === 'Admin' ||
+    role === 'Manager-HOD' ||
+    role === 'Senior' ||
+    role === 'Reviewer';
   const isWorkingStaff =
     role === 'Admin' ||
     role === 'Manager-HOD' ||
@@ -291,6 +297,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isManagerOrAdmin,
         canAccessAdmin,
         hasFullOperationalAccess,
+        canEditClientProfile,
         isWorkingStaff,
         isReadOnly,
         signInWithGoogle,

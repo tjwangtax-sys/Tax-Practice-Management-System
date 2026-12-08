@@ -209,7 +209,8 @@ interface ClientMasterViewProps {
 }
 
 export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilter }) => {
-  const { hasFullOperationalAccess, isReadOnly } = useAuth();
+  const { hasFullOperationalAccess, isReadOnly, canEditClientProfile } = useAuth();
+  const isClientMasterReadOnly = isReadOnly || !canEditClientProfile;
   const {
     clients,
     settings,
@@ -246,7 +247,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     if (initialFilter.clientStatus !== undefined) {
       setStatusFilter(initialFilter.clientStatus);
     }
-    if (initialFilter.reassignFromPic) {
+    if (initialFilter.reassignFromPic && hasFullOperationalAccess && canEditClientProfile) {
       setReassignInitialFromPic(initialFilter.reassignFromPic);
       setReassignModalOpen(true);
     }
@@ -266,9 +267,10 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     section = 1,
     viewOnly = false
   ) => {
+    if (!targetClient && isClientMasterReadOnly) return;
     setEditingClient(targetClient);
     setModalInitialSection(section);
-    setModalReadOnly(viewOnly);
+    setModalReadOnly(viewOnly || isClientMasterReadOnly);
     setModalOpen(true);
   };
 
@@ -583,7 +585,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
     });
 
   const handleToggleTaxPaymentService = async (c: ClientRecord) => {
-    if (isReadOnly || togglingPaymentId) return;
+    if (isClientMasterReadOnly || togglingPaymentId) return;
     const nextValue: 'Yes' | 'No' = c.taxPaymentService === 'Yes' ? 'No' : 'Yes';
     setTogglingPaymentId(c.id);
     try {
@@ -608,7 +610,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   };
 
   const handleConfirmInactivate = async () => {
-    if (!inactivatingClient) return;
+    if (isClientMasterReadOnly || !hasFullOperationalAccess || !inactivatingClient) return;
     setActionBusy(true);
     try {
       await inactivateClient(inactivatingClient.id, resignDate);
@@ -620,6 +622,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   };
 
   const handleReactivate = async (c: ClientRecord) => {
+    if (isClientMasterReadOnly || !hasFullOperationalAccess) return;
     setActionBusy(true);
     try {
       await reactivateClient(c.id);
@@ -630,7 +633,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletingClient) return;
+    if (isClientMasterReadOnly || !hasFullOperationalAccess || !deletingClient) return;
     setActionBusy(true);
     try {
       await deleteClient(deletingClient.id);
@@ -827,7 +830,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
           </>
         }
         primaryAction={
-          !isReadOnly ? (
+          !isClientMasterReadOnly ? (
             <div className="flex items-center gap-2 shrink-0">
               {hasFullOperationalAccess && (
                 <button
@@ -912,7 +915,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                         ? 'Add your first Malaysian tax client to start managing LHDN compliance.'
                         : 'Try clearing or adjusting your active filters.'}
                     </p>
-                    {!isReadOnly && clients.length === 0 && (
+                    {!isClientMasterReadOnly && clients.length === 0 && (
                       <button
                         type="button"
                         onClick={() => openClientModal(null, 1)}
@@ -1094,7 +1097,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             const busy = togglingPaymentId === c.id;
                             return wrapTd(
                               'px-3 py-2 whitespace-nowrap',
-                              !isReadOnly ? (
+                              !isClientMasterReadOnly ? (
                                 <button
                                   type="button"
                                   disabled={busy}
@@ -1295,13 +1298,13 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                           <button
                             type="button"
                             onClick={() => openClientModal(c, 1)}
-                            title={isReadOnly ? 'View client details' : 'Edit client'}
+                            title={isClientMasterReadOnly ? 'View client details' : 'Edit client'}
                             className="font-medium text-teal-700 hover:text-teal-900 hover:underline"
                           >
-                            {isReadOnly ? 'View' : 'Edit'}
+                            {isClientMasterReadOnly ? 'View' : 'Edit'}
                           </button>
 
-                          {hasFullOperationalAccess && !isInactive && (
+                          {!isClientMasterReadOnly && hasFullOperationalAccess && !isInactive && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button
@@ -1318,7 +1321,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             </>
                           )}
 
-                          {hasFullOperationalAccess && isInactive && (
+                          {!isClientMasterReadOnly && hasFullOperationalAccess && isInactive && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button
@@ -1332,7 +1335,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                             </>
                           )}
 
-                          {hasFullOperationalAccess && (
+                          {!isClientMasterReadOnly && hasFullOperationalAccess && (
                             <>
                               <span className="text-slate-300">·</span>
                               <button
@@ -1361,7 +1364,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
         client={editingClient}
         defaultCategory={defaultModalCategory}
         initialSection={modalInitialSection}
-        readOnly={modalReadOnly}
+        readOnly={modalReadOnly || isClientMasterReadOnly}
         onClose={() => {
           setModalOpen(false);
           setModalInitialSection(1);
