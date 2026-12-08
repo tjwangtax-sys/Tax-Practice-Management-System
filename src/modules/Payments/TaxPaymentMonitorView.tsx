@@ -3,6 +3,7 @@ import {
   Plus,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -764,6 +765,26 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   // Sync Unpaid Form C preview checklist modal state
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncSelection, setSyncSelection] = useState<Record<string, boolean>>({});
+  const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const syncMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!syncMenuOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
+        setSyncMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSyncMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [syncMenuOpen]);
 
   const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
     const matched = findClientRecordForRow(clients, { clientId, clientName });
@@ -2803,48 +2824,137 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                   Delete Selected ({selectedDisplayedRecords.length})
                 </button>
               )}
-              {isManagerOrAdmin && autoSyncedFormCRecords.length > 0 && (
+
+              {/* Combined Sync Dropdown (CP204/CP500 Instalments + Unpaid Form C Balances) */}
+              <div className="relative" ref={syncMenuRef}>
                 <button
                   type="button"
-                  onClick={() => setCleanSyncedModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-md whitespace-nowrap"
-                  title="Clean up auto-synced Form C Balance Tax records"
+                  onClick={() => setSyncMenuOpen((o) => !o)}
+                  disabled={syncingInstalments || syncingFormC}
+                  aria-haspopup="menu"
+                  aria-expanded={syncMenuOpen}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 cursor-pointer ${
+                    syncMenuOpen
+                      ? 'bg-teal-50 text-teal-900 border-teal-300'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Sync CP204/CP500 instalments or unpaid Form C balances"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clean Auto-Synced ({autoSyncedFormCRecords.length})
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-teal-700 ${
+                      syncingInstalments || syncingFormC ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>Sync</span>
+                  {actionableInstalmentCandidates.length + actionableSyncCandidates.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[10px] font-mono font-semibold leading-tight">
+                      {actionableInstalmentCandidates.length + actionableSyncCandidates.length}
+                    </span>
+                  )}
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handleOpenInstalmentSyncModal}
-                disabled={syncingInstalments}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md whitespace-nowrap disabled:opacity-50"
-                title="Preview and sync CP204 (12 monthly) & CP500 (6 bi-monthly) instalments for clients with Tax Payment Service = Yes"
-              >
-                <CalendarClock
-                  className={`w-3.5 h-3.5 ${syncingInstalments ? 'animate-spin' : ''}`}
-                />
-                Sync Instalments
-                {actionableInstalmentCandidates.length > 0 && (
-                  <span className="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-mono font-semibold">
-                    {actionableInstalmentCandidates.length}
-                  </span>
+
+                {syncMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-lg shadow-lg z-40 py-1.5"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={syncingInstalments}
+                      onClick={() => {
+                        setSyncMenuOpen(false);
+                        handleOpenInstalmentSyncModal();
+                      }}
+                      className="w-full flex items-start justify-between gap-2.5 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <CalendarClock
+                          className={`w-4 h-4 text-indigo-600 shrink-0 mt-0.5 ${
+                            syncingInstalments ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-800">
+                            Sync Instalments (CP204 / CP500)
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Preview &amp; sync engaged client instalments
+                          </div>
+                        </div>
+                      </div>
+                      {actionableInstalmentCandidates.length > 0 && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-mono font-semibold">
+                          {actionableInstalmentCandidates.length}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={syncingFormC}
+                      onClick={() => {
+                        setSyncMenuOpen(false);
+                        handleOpenSyncModal();
+                      }}
+                      className="w-full flex items-start justify-between gap-2.5 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <RefreshCw
+                          className={`w-4 h-4 text-teal-700 shrink-0 mt-0.5 ${
+                            syncingFormC ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-800">
+                            Sync Unpaid Form C Balances
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Engaged Form C jobs with balance tax &gt; RM 0
+                          </div>
+                        </div>
+                      </div>
+                      {actionableSyncCandidates.length > 0 && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-mono font-semibold">
+                          {actionableSyncCandidates.length}
+                        </span>
+                      )}
+                    </button>
+
+                    {isManagerOrAdmin && autoSyncedFormCRecords.length > 0 && (
+                      <>
+                        <div className="my-1 border-t border-slate-100" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setSyncMenuOpen(false);
+                            setCleanSyncedModalOpen(true);
+                          }}
+                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-rose-50 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span className="text-xs font-medium text-rose-700">
+                              Clean Auto-Synced Form C
+                            </span>
+                          </div>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-semibold">
+                            {autoSyncedFormCRecords.length}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenSyncModal}
-                disabled={syncingFormC}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap disabled:opacity-50"
-                title="Preview and sync engaged Form C jobs with Final Tax Payable > 0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingFormC ? 'animate-spin' : ''}`} />
-                Sync Unpaid Form C Balances
-              </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => openPaymentModal(null)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Record Tax Payment
@@ -2922,21 +3032,21 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               ))}
             </select>
 
-            <div className="inline-flex items-center gap-1">
+            <div className="inline-flex items-center gap-1.5 sm:pl-2 sm:border-l sm:border-slate-200">
               <input
                 type="month"
                 value={monthFilter}
                 onChange={(e) => setMonthFilter(e.target.value)}
                 aria-label="Filter by Due Month"
                 title="Filter payments by Due Month"
-                className="px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
               />
               <button
                 type="button"
                 onClick={() =>
                   setMonthFilter((prev) => (prev === currentMonthStr ? '' : currentMonthStr))
                 }
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
                   monthFilter === currentMonthStr
                     ? 'bg-teal-700 text-white border-teal-700'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -2948,7 +3058,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               <button
                 type="button"
                 onClick={() => setOverdueOnlyFilter((prev) => !prev)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
                   overdueOnlyFilter
                     ? 'bg-rose-600 text-white border-rose-600'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
