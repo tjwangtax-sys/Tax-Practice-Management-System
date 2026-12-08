@@ -1,7 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Layers,
   X,
   Save,
   AlertCircle,
@@ -228,15 +233,27 @@ function getFollowUpSelectClasses(status: TaxPaymentFollowUpStatus): string {
 // =============================================================================
 // Record / Edit Tax Payment Modal
 // =============================================================================
+interface TaxPaymentModalPreset {
+  followUpStatus?: TaxPaymentFollowUpStatus;
+  verificationStatus?: TaxPaymentVerificationStatus;
+  amountPaid?: number;
+  paymentDate?: string;
+  focusReference?: boolean;
+  helperBanner?: string;
+}
+
 interface TaxPaymentModalProps {
   open: boolean;
   editing: TaxPaymentRecord | null;
+  preset?: TaxPaymentModalPreset | null;
   onClose: () => void;
 }
 
-const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClose }) => {
+const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, preset, onClose }) => {
   const { isReadOnly } = useAuth();
   const { clients, saveTaxPayment } = useData();
+  const paymentRefInputRef = useRef<HTMLInputElement | null>(null);
+  const modalTodayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const [clientId, setClientId] = useState('');
   const [clientName, setClientName] = useState('');
@@ -269,11 +286,17 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
       setReferenceCaseNo(editing.referenceCaseNo || '');
       setDueDate(editing.dueDate || '');
       setAmountDue(String(editing.amountDue ?? 0));
-      setAmountPaid(String(editing.amountPaid ?? 0));
-      setPaymentDate(editing.paymentDate || '');
+      setAmountPaid(
+        String(preset?.amountPaid !== undefined ? preset.amountPaid : (editing.amountPaid ?? 0))
+      );
+      setPaymentDate(
+        preset?.paymentDate !== undefined ? preset.paymentDate : editing.paymentDate || ''
+      );
       setPaymentReference(editing.paymentReference || '');
-      setVerificationStatus(editing.verificationStatus || 'Not Verified');
-      setFollowUpStatus(editing.followUpStatus || 'Pending');
+      setVerificationStatus(
+        preset?.verificationStatus || editing.verificationStatus || 'Not Verified'
+      );
+      setFollowUpStatus(preset?.followUpStatus || editing.followUpStatus || 'Pending');
       setPic(editing.pic || '');
       setRemarks(editing.remarks || '');
     } else {
@@ -292,7 +315,13 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
       setPic('');
       setRemarks('');
     }
-  }, [open, editing]);
+    if (preset?.focusReference) {
+      const timer = window.setTimeout(() => {
+        paymentRefInputRef.current?.focus();
+      }, 40);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, editing, preset]);
 
   if (!open) return null;
 
@@ -394,6 +423,13 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
 
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+          {preset?.helperBanner && !isReadOnly && (
+            <div className="flex items-start gap-2 p-2.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+              <span>{preset.helperBanner}</span>
+            </div>
+          )}
+
           {error && (
             <div className="flex items-start gap-2 p-2.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -546,12 +582,17 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
                 {verificationStatus === 'Verified' ? <span className="text-rose-600"> *</span> : null}
               </label>
               <input
+                ref={paymentRefInputRef}
                 maxLength={120}
                 disabled={isReadOnly}
                 value={paymentReference}
                 onChange={(e) => setPaymentReference(e.target.value)}
                 placeholder="e.g. FPX20260415982311"
-                className={`${inputCls} font-mono`}
+                className={`${inputCls} font-mono ${
+                  verificationStatus === 'Verified' && !paymentReference.trim()
+                    ? 'border-amber-400 ring-1 ring-amber-200'
+                    : ''
+                }`}
               />
             </div>
             <div>
@@ -559,9 +600,21 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
               <select
                 disabled={isReadOnly}
                 value={verificationStatus}
-                onChange={(e) =>
-                  setVerificationStatus(e.target.value as TaxPaymentVerificationStatus)
-                }
+                onChange={(e) => {
+                  const nextVer = e.target.value as TaxPaymentVerificationStatus;
+                  setVerificationStatus(nextVer);
+                  if (nextVer === 'Verified') {
+                    if (numPaid <= 0 && numDue > 0) setAmountPaid(String(numDue));
+                    if (!paymentDate.trim()) setPaymentDate(modalTodayStr);
+                    setFollowUpStatus('Verified Paid');
+                  } else if (followUpStatus === 'Verified Paid') {
+                    setFollowUpStatus(
+                      nextVer === 'Pending Verification'
+                        ? 'Paid - Pending Verification'
+                        : 'Pending'
+                    );
+                  }
+                }}
                 className={inputCls}
               >
                 {TAX_PAYMENT_VERIFICATION_STATUSES.map((st) => (
@@ -581,7 +634,25 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
               <select
                 disabled={isReadOnly}
                 value={followUpStatus}
-                onChange={(e) => setFollowUpStatus(e.target.value as TaxPaymentFollowUpStatus)}
+                onChange={(e) => {
+                  const nextFu = e.target.value as TaxPaymentFollowUpStatus;
+                  setFollowUpStatus(nextFu);
+                  if (nextFu === 'Paid - Pending Verification') {
+                    if (numPaid <= 0 && numDue > 0) setAmountPaid(String(numDue));
+                    if (!paymentDate.trim()) setPaymentDate(modalTodayStr);
+                    if (verificationStatus !== 'Pending Verification') {
+                      setVerificationStatus('Pending Verification');
+                    }
+                  } else if (nextFu === 'Verified Paid') {
+                    if (numPaid <= 0 && numDue > 0) setAmountPaid(String(numDue));
+                    if (!paymentDate.trim()) setPaymentDate(modalTodayStr);
+                    setVerificationStatus('Verified');
+                  } else if (verificationStatus === 'Verified') {
+                    setVerificationStatus(
+                      nextFu === 'Partially Paid' ? 'Pending Verification' : 'Not Verified'
+                    );
+                  }
+                }}
                 className={inputCls}
               >
                 {TAX_PAYMENT_FOLLOWUP_STATUSES.map((st) => (
@@ -622,7 +693,13 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
               >
                 <Save className="w-3.5 h-3.5" />
-                {saving ? 'Saving...' : editing ? 'Save Changes' : 'Record Payment'}
+                {saving
+                  ? 'Saving...'
+                  : preset?.verificationStatus === 'Verified'
+                  ? 'Confirm Paid to LHDN'
+                  : editing
+                  ? 'Save Changes'
+                  : 'Record Payment'}
               </button>
             )}
           </div>
@@ -635,6 +712,14 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, onClos
 // =============================================================================
 // Tax Payment Monitor Main View
 // =============================================================================
+type PaymentStageTab = 'collection' | 'lhdn_done' | 'all';
+
+function isPaidToLhdnDone(
+  p: Pick<TaxPaymentRecord, 'followUpStatus' | 'verificationStatus'>
+): boolean {
+  return p.followUpStatus === 'Verified Paid' || p.verificationStatus === 'Verified';
+}
+
 interface TaxPaymentMonitorViewProps {
   initialFilter?: NavigationFilterPreset | null;
 }
@@ -689,6 +774,10 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     }
   };
 
+  const [stageTab, setStageTab] = useState<PaymentStageTab>('collection');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [verificationFilter, setVerificationFilter] = useState('');
@@ -706,7 +795,30 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     setYaFilter(initialFilter.ya || '');
     setMonthFilter(initialFilter.dueMonth || '');
     setOverdueOnlyFilter(Boolean(initialFilter.overdueOnly));
+    if (initialFilter.followUpStatus === 'Verified Paid') {
+      setStageTab('lhdn_done');
+    } else if (initialFilter.overdueOnly) {
+      setStageTab('collection');
+    } else if (initialFilter.search) {
+      setStageTab('all');
+    } else {
+      setStageTab('collection');
+    }
+    setCurrentPage(1);
   }, [initialFilter?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleStageTabChange = (nextTab: PaymentStageTab) => {
+    setStageTab(nextTab);
+    setCurrentPage(1);
+    if (nextTab === 'collection') {
+      if (followUpFilter === 'Verified Paid') setFollowUpFilter('');
+      if (verificationFilter === 'Verified') setVerificationFilter('');
+    } else if (nextTab === 'lhdn_done') {
+      if (followUpFilter && followUpFilter !== 'Verified Paid') setFollowUpFilter('');
+      if (verificationFilter && verificationFilter !== 'Verified') setVerificationFilter('');
+      if (overdueOnlyFilter) setOverdueOnlyFilter(false);
+    }
+  };
 
   const {
     visibleColumns,
@@ -728,8 +840,18 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<TaxPaymentRecord | null>(null);
+  const [modalPreset, setModalPreset] = useState<TaxPaymentModalPreset | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const openPaymentModal = (
+    record: TaxPaymentRecord | null,
+    preset: TaxPaymentModalPreset | null = null
+  ) => {
+    setEditingRecord(record);
+    setModalPreset(preset);
+    setModalOpen(true);
+  };
 
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
@@ -743,7 +865,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [taxPayments]);
 
-  const filteredPayments = useMemo(() => {
+  const baseFilteredPayments = useMemo(() => {
     const q = search.trim().toLowerCase();
     return taxPayments.filter((p) => {
       if (typeFilter && p.paymentType !== typeFilter) return false;
@@ -754,7 +876,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       if (overdueOnlyFilter) {
         const isOverdueUnpaid =
           safeNum(p.outstandingAmount) > 0 &&
-          p.followUpStatus !== 'Verified Paid' &&
+          !isPaidToLhdnDone(p) &&
           Boolean(p.dueDate) &&
           p.dueDate < todayStr;
         if (!isOverdueUnpaid) return false;
@@ -776,6 +898,33 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     todayStr,
     search,
   ]);
+
+  const stageCounts = useMemo(() => {
+    let collection = 0;
+    let lhdnDone = 0;
+    for (const p of baseFilteredPayments) {
+      if (isPaidToLhdnDone(p)) {
+        lhdnDone += 1;
+      } else {
+        collection += 1;
+      }
+    }
+    return {
+      collection,
+      lhdn_done: lhdnDone,
+      all: baseFilteredPayments.length,
+    };
+  }, [baseFilteredPayments]);
+
+  const filteredPayments = useMemo(() => {
+    if (stageTab === 'collection') {
+      return baseFilteredPayments.filter((p) => !isPaidToLhdnDone(p));
+    }
+    if (stageTab === 'lhdn_done') {
+      return baseFilteredPayments.filter((p) => isPaidToLhdnDone(p));
+    }
+    return baseFilteredPayments;
+  }, [baseFilteredPayments, stageTab]);
 
   const paymentValueGetters = useMemo(
     () => ({
@@ -800,6 +949,34 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
 
   const excel = useExcelTableFilters(filteredPayments, paymentValueGetters);
   const displayedPayments = excel.rows;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    stageTab,
+    search,
+    typeFilter,
+    verificationFilter,
+    followUpFilter,
+    yaFilter,
+    monthFilter,
+    overdueOnlyFilter,
+    excel.columnFilters,
+    excel.sortState,
+  ]);
+
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(displayedPayments.length / pageSize)) : 1;
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedPayments = useMemo(() => {
+    if (pageSize <= 0) return displayedPayments;
+    const start = (safePage - 1) * pageSize;
+    return displayedPayments.slice(start, start + pageSize);
+  }, [displayedPayments, pageSize, safePage]);
+
+  const pageStartIndex =
+    displayedPayments.length === 0 ? 0 : pageSize > 0 ? (safePage - 1) * pageSize + 1 : 1;
+  const pageEndIndex =
+    pageSize > 0 ? Math.min(safePage * pageSize, displayedPayments.length) : displayedPayments.length;
 
   const totals = useMemo(() => {
     let totalDue = 0;
@@ -835,6 +1012,64 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     };
   }, [displayedPayments, todayStr, in14DaysStr]);
 
+  const stageTotals = useMemo(() => {
+    let totalDue = 0;
+    let pendingCollectionAmount = 0;
+    let pendingCollectionCount = 0;
+    let dueWithin14Amount = 0;
+    let dueWithin14Count = 0;
+    let overdueCount = 0;
+    let overdueAmount = 0;
+    let collectedPendingLhdnAmount = 0;
+    let collectedPendingLhdnCount = 0;
+    let paidToLhdnAmount = 0;
+    let paidToLhdnCount = 0;
+
+    for (const p of baseFilteredPayments) {
+      const due = safeNum(p.amountDue);
+      const paid = safeNum(p.amountPaid);
+      const out = safeNum(p.outstandingAmount);
+      totalDue += due;
+
+      if (isPaidToLhdnDone(p)) {
+        paidToLhdnCount += 1;
+        paidToLhdnAmount += paid > 0 ? paid : due;
+      } else {
+        if (paid > 0) {
+          collectedPendingLhdnCount += 1;
+          collectedPendingLhdnAmount += paid;
+        }
+        if (out > 0) {
+          pendingCollectionCount += 1;
+          pendingCollectionAmount += out;
+          if (p.dueDate) {
+            if (p.dueDate < todayStr) {
+              overdueCount += 1;
+              overdueAmount += out;
+            } else if (p.dueDate <= in14DaysStr) {
+              dueWithin14Count += 1;
+              dueWithin14Amount += out;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      totalDue,
+      pendingCollectionAmount,
+      pendingCollectionCount,
+      dueWithin14Amount,
+      dueWithin14Count,
+      overdueCount,
+      overdueAmount,
+      collectedPendingLhdnAmount,
+      collectedPendingLhdnCount,
+      paidToLhdnAmount,
+      paidToLhdnCount,
+    };
+  }, [baseFilteredPayments, todayStr, in14DaysStr]);
+
   const showMonthlySummaryStrip = Boolean(
     monthFilter || typeFilter === 'CP204 Instalment' || typeFilter === 'CP500 Instalment'
   );
@@ -842,12 +1077,12 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
 
   const monthlyStats = useMemo(() => {
     const scopeRows = monthFilter
-      ? displayedPayments
-      : displayedPayments.filter((p) => (p.dueDate || '').startsWith(currentMonthStr));
+      ? baseFilteredPayments
+      : baseFilteredPayments.filter((p) => (p.dueDate || '').startsWith(currentMonthStr));
     let dueCount = 0;
     let dueAmount = 0;
-    let collectedAmount = 0;
-    let verifiedAmount = 0;
+    let collectedPendingLhdnAmount = 0;
+    let paidToLhdnAmount = 0;
     let pendingCount = 0;
     let pendingAmount = 0;
     let reminderSentCount = 0;
@@ -859,19 +1094,22 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       dueAmount += safeNum(p.amountDue);
       const paid = safeNum(p.amountPaid);
       const out = safeNum(p.outstandingAmount);
-      collectedAmount += paid;
-      if (p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid') {
-        verifiedAmount += paid;
-      }
-      if (out > 0 && p.followUpStatus !== 'Verified Paid') {
-        pendingCount += 1;
-        pendingAmount += out;
-        if (p.followUpStatus === 'Reminder Sent') {
-          reminderSentCount += 1;
+      if (isPaidToLhdnDone(p)) {
+        paidToLhdnAmount += paid > 0 ? paid : safeNum(p.amountDue);
+      } else {
+        if (paid > 0) {
+          collectedPendingLhdnAmount += paid;
         }
-        if (p.dueDate && p.dueDate < todayStr) {
-          overdueCount += 1;
-          overdueAmount += out;
+        if (out > 0) {
+          pendingCount += 1;
+          pendingAmount += out;
+          if (p.followUpStatus === 'Reminder Sent') {
+            reminderSentCount += 1;
+          }
+          if (p.dueDate && p.dueDate < todayStr) {
+            overdueCount += 1;
+            overdueAmount += out;
+          }
         }
       }
     }
@@ -879,15 +1117,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     return {
       dueCount,
       dueAmount,
-      collectedAmount,
-      verifiedAmount,
+      collectedPendingLhdnAmount,
+      paidToLhdnAmount,
       pendingCount,
       pendingAmount,
       reminderSentCount,
       overdueCount,
       overdueAmount,
     };
-  }, [displayedPayments, monthFilter, currentMonthStr, todayStr]);
+  }, [baseFilteredPayments, monthFilter, currentMonthStr, todayStr]);
 
   // Prune stale selectedIds whenever taxPayments changes
   useEffect(() => {
@@ -1784,14 +2022,53 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     if (isReadOnly || updatingFollowUpId === record.id || nextStatus === record.followUpStatus) {
       return;
     }
-    if (nextStatus === 'Verified Paid' && safeNum(record.amountPaid) <= 0) {
-      showToast(
-        'Open Edit to enter Amount Paid, Payment Date, and Payment Reference before marking Verified Paid.',
-        'warning',
-        3800
-      );
+
+    const prevAmountPaid = safeNum(record.amountPaid);
+    const amountDue = safeNum(record.amountDue);
+    const existingPaymentDate = (record.paymentDate || '').trim();
+    const existingPaymentRef = (record.paymentReference || '').trim();
+
+    if (
+      nextStatus === 'Verified Paid' &&
+      (prevAmountPaid <= 0 || !existingPaymentDate || !existingPaymentRef)
+    ) {
+      const defaultedAmountPaid = prevAmountPaid > 0 ? prevAmountPaid : amountDue;
+      const defaultedPaymentDate = existingPaymentDate || todayStr;
+      openPaymentModal(record, {
+        followUpStatus: 'Verified Paid',
+        verificationStatus: 'Verified',
+        amountPaid: defaultedAmountPaid,
+        paymentDate: defaultedPaymentDate,
+        focusReference: !existingPaymentRef,
+        helperBanner:
+          'Confirm Amount Paid, Payment Date, and enter the FPX / ByrHASiL Receipt Reference to mark this payment as Paid to LHDN Done.',
+      });
       return;
     }
+
+    let nextAmountPaid = prevAmountPaid;
+    let nextPaymentDate = existingPaymentDate;
+    let nextVerificationStatus: TaxPaymentVerificationStatus = record.verificationStatus;
+    let autoFilledCollectionAmount = false;
+
+    if (nextStatus === 'Paid - Pending Verification') {
+      if (nextAmountPaid <= 0) {
+        nextAmountPaid = amountDue;
+        if (nextAmountPaid > 0) autoFilledCollectionAmount = true;
+      }
+      if (!nextPaymentDate) {
+        nextPaymentDate = todayStr;
+      }
+      if (nextVerificationStatus !== 'Pending Verification') {
+        nextVerificationStatus = 'Pending Verification';
+      }
+    } else if (nextStatus === 'Verified Paid') {
+      nextVerificationStatus = 'Verified';
+    } else if (record.verificationStatus === 'Verified') {
+      nextVerificationStatus =
+        nextStatus === 'Partially Paid' ? 'Pending Verification' : 'Not Verified';
+    }
+
     setUpdatingFollowUpId(record.id);
     try {
       await saveTaxPayment(
@@ -1804,18 +2081,28 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
           ya: record.ya,
           referenceCaseNo: record.referenceCaseNo,
           dueDate: record.dueDate,
-          amountDue: safeNum(record.amountDue),
-          amountPaid: safeNum(record.amountPaid),
-          paymentDate: record.paymentDate || '',
-          paymentReference: record.paymentReference || '',
-          verificationStatus: record.verificationStatus,
+          amountDue,
+          amountPaid: nextAmountPaid,
+          paymentDate: nextPaymentDate,
+          paymentReference: existingPaymentRef,
+          verificationStatus: nextVerificationStatus,
           followUpStatus: nextStatus,
           pic: record.pic || '',
           remarks: record.remarks || '',
         },
         record.id
       );
-      showToast(`Follow-Up updated to "${nextStatus}".`, 'success', 2200);
+      if (autoFilledCollectionAmount) {
+        showToast(
+          `Marked "Paid - Pending Verification" (Amount Paid set to ${formatCurrencyRM(nextAmountPaid)}).`,
+          'success',
+          2800
+        );
+      } else if (nextStatus === 'Verified Paid') {
+        showToast('Marked as Verified Paid (moved to Paid to LHDN Done).', 'success', 2600);
+      } else {
+        showToast(`Follow-Up updated to "${nextStatus}".`, 'success', 2200);
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to update Follow-Up status.',
@@ -2195,54 +2482,193 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </button>
       </div>
 
-      {/* Summary KPI Bar */}
+      {/* Stage Tab Switcher: Collection from Client vs Paid to LHDN Done */}
+      <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+        <div
+          role="tablist"
+          aria-label="Tax payment workflow stage"
+          className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stageTab === 'collection'}
+            onClick={() => handleStageTabChange('collection')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+              stageTab === 'collection'
+                ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+            title="Payments pending client collection, reminders, partial payments, or awaiting LHDN verification"
+          >
+            <Clock
+              className={`w-3.5 h-3.5 ${
+                stageTab === 'collection' ? 'text-amber-600' : 'text-slate-400'
+              }`}
+            />
+            <span>Collection from Client</span>
+            <span
+              className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold ${
+                stageTab === 'collection'
+                  ? 'bg-amber-100 text-amber-800'
+                  : 'bg-slate-200/80 text-slate-600'
+              }`}
+            >
+              {stageCounts.collection.toLocaleString()}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stageTab === 'lhdn_done'}
+            onClick={() => handleStageTabChange('lhdn_done')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+              stageTab === 'lhdn_done'
+                ? 'bg-white text-emerald-900 shadow-xs ring-1 ring-emerald-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+            title="Completed payments verified as paid to LHDN"
+          >
+            <CheckCircle2
+              className={`w-3.5 h-3.5 ${
+                stageTab === 'lhdn_done' ? 'text-emerald-600' : 'text-slate-400'
+              }`}
+            />
+            <span>Paid to LHDN Done</span>
+            <span
+              className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold ${
+                stageTab === 'lhdn_done'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-slate-200/80 text-slate-600'
+              }`}
+            >
+              {stageCounts.lhdn_done.toLocaleString()}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stageTab === 'all'}
+            onClick={() => handleStageTabChange('all')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+              stageTab === 'all'
+                ? 'bg-white text-teal-900 shadow-xs ring-1 ring-teal-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+            title="All matching tax payment records across both stages"
+          >
+            <Layers
+              className={`w-3.5 h-3.5 ${stageTab === 'all' ? 'text-teal-700' : 'text-slate-400'}`}
+            />
+            <span>All Records</span>
+            <span
+              className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold ${
+                stageTab === 'all'
+                  ? 'bg-teal-100 text-teal-800'
+                  : 'bg-slate-200/80 text-slate-600'
+              }`}
+            >
+              {stageCounts.all.toLocaleString()}
+            </span>
+          </button>
+        </div>
+
+        <span className="text-[11px] text-slate-500">
+          {stageTab === 'collection'
+            ? 'Showing pending client collections & payments awaiting LHDN verification'
+            : stageTab === 'lhdn_done'
+            ? 'Showing completed payments verified as Paid to LHDN'
+            : 'Showing all payment stages combined'}
+        </span>
+      </div>
+
+      {/* Summary KPI Bar (Separated: Client Collection vs Paid to LHDN Done) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Total Unpaid Tax (RM)</div>
+        <button
+          type="button"
+          onClick={() => handleStageTabChange('collection')}
+          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer ${
+            stageTab === 'collection'
+              ? 'border-amber-300 ring-1 ring-amber-200/60'
+              : 'border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-medium text-slate-500">
+            Pending Client Collection (RM)
+          </div>
           <div
             className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
-              totals.totalOutstanding > 0 ? 'text-rose-700' : 'text-emerald-700'
+              stageTotals.pendingCollectionAmount > 0 ? 'text-rose-700' : 'text-emerald-700'
             }`}
           >
-            {formatCurrencyRM(totals.totalOutstanding)}
+            {formatCurrencyRM(stageTotals.pendingCollectionAmount)}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            Total Due: {formatCurrencyRM(totals.totalDue)}
+            {stageTotals.pendingCollectionCount} unpaid · {stageTotals.overdueCount} overdue (
+            {formatCurrencyRM(stageTotals.overdueAmount)})
           </div>
-        </div>
+        </button>
+
         <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
           <div className="text-[11px] font-medium text-slate-500">Due Within 14 Days (RM)</div>
           <div
             className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
-              totals.dueWithin14Amount > 0 ? 'text-amber-700' : 'text-slate-800'
+              stageTotals.dueWithin14Amount > 0 ? 'text-amber-700' : 'text-slate-800'
             }`}
           >
-            {formatCurrencyRM(totals.dueWithin14Amount)}
+            {formatCurrencyRM(stageTotals.dueWithin14Amount)}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            {totals.dueWithin14Count} item{totals.dueWithin14Count === 1 ? '' : 's'} due ≤ 14 days
+            {stageTotals.dueWithin14Count} item{stageTotals.dueWithin14Count === 1 ? '' : 's'} due ≤
+            14 days
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Overdue Payments</div>
+
+        <button
+          type="button"
+          onClick={() => handleStageTabChange('collection')}
+          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer ${
+            stageTab === 'collection' && stageTotals.collectedPendingLhdnAmount > 0
+              ? 'border-sky-300 ring-1 ring-sky-200/60'
+              : 'border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-medium text-slate-500">
+            Collected from Client — Pending LHDN
+          </div>
           <div
             className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
-              totals.overdueCount > 0 ? 'text-rose-700' : 'text-slate-800'
+              stageTotals.collectedPendingLhdnAmount > 0 ? 'text-sky-700' : 'text-slate-800'
             }`}
           >
-            {totals.overdueCount.toLocaleString()}
+            {formatCurrencyRM(stageTotals.collectedPendingLhdnAmount)}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            {formatCurrencyRM(totals.overdueAmount)} past due
+            {stageTotals.collectedPendingLhdnCount} item
+            {stageTotals.collectedPendingLhdnCount === 1 ? '' : 's'} awaiting LHDN verification
           </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Settled / Paid (RM)</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleStageTabChange('lhdn_done')}
+          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer ${
+            stageTab === 'lhdn_done'
+              ? 'border-emerald-300 ring-1 ring-emerald-200/60'
+              : 'border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-medium text-slate-500">Paid to LHDN Done (RM)</div>
           <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-emerald-700">
-            {formatCurrencyRM(totals.totalPaid)}
+            {formatCurrencyRM(stageTotals.paidToLhdnAmount)}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">Filtered register total</div>
-        </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {stageTotals.paidToLhdnCount} verified · Total Due:{' '}
+            {formatCurrencyRM(stageTotals.totalDue)}
+          </div>
+        </button>
       </div>
 
       {/* Compact Monthly KPI Strip (when filtering by Due Month or viewing CP204 / CP500 instalments) */}
@@ -2291,14 +2717,14 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             </div>
             <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
               <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                Collected / Verified
+                Paid to LHDN Done
               </div>
               <div className="mt-0.5 flex items-baseline justify-between gap-2">
                 <span className="font-mono tabular-nums text-sm font-bold text-emerald-700">
-                  {formatCurrencyRM(monthlyStats.collectedAmount)}
+                  {formatCurrencyRM(monthlyStats.paidToLhdnAmount)}
                 </span>
-                <span className="text-[10px] font-mono text-emerald-600">
-                  Verified {formatCurrencyRM(monthlyStats.verifiedAmount)}
+                <span className="text-[10px] font-mono text-sky-700">
+                  Client Collected {formatCurrencyRM(monthlyStats.collectedPendingLhdnAmount)}
                 </span>
               </div>
             </div>
@@ -2417,10 +2843,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setEditingRecord(null);
-                  setModalOpen(true);
-                }}
+                onClick={() => openPaymentModal(null)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -2446,7 +2869,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
 
             <select
               value={verificationFilter}
-              onChange={(e) => setVerificationFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setVerificationFilter(next);
+                if (next === 'Verified' && stageTab === 'collection') {
+                  setStageTab('lhdn_done');
+                } else if (next && next !== 'Verified' && stageTab === 'lhdn_done') {
+                  setStageTab('collection');
+                }
+              }}
               className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
               <option value="">All Verification</option>
@@ -2459,7 +2890,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
 
             <select
               value={followUpFilter}
-              onChange={(e) => setFollowUpFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFollowUpFilter(next);
+                if (next === 'Verified Paid' && stageTab === 'collection') {
+                  setStageTab('lhdn_done');
+                } else if (next && next !== 'Verified Paid' && stageTab === 'lhdn_done') {
+                  setStageTab('collection');
+                }
+              }}
               className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
               <option value="">All Follow-Up Status</option>
@@ -2584,11 +3023,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                   >
                     {taxPayments.length === 0
                       ? 'No tax payments recorded yet. Click "+ Record Tax Payment" to log an entry.'
+                      : stageTab === 'collection'
+                      ? 'No payments pending client collection or LHDN verification match the current filters.'
+                      : stageTab === 'lhdn_done'
+                      ? 'No LHDN-verified payments match the current filters yet.'
                       : 'No tax payments match the current filters.'}
                   </td>
                 </tr>
               ) : (
-                displayedPayments.map((p) => {
+                paginatedPayments.map((p) => {
                   const isOverdue = p.outstandingAmount > 0 && Boolean(p.dueDate) && p.dueDate < todayStr;
                   const isSelected = Boolean(selectedIds[p.id]);
                   const stickyRowBg = isSelected
@@ -2600,8 +3043,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea'))
                           return;
-                        setEditingRecord(p);
-                        setModalOpen(true);
+                        openPaymentModal(p);
                       }}
                       className={`group align-top ${isSelected ? 'bg-teal-50/40 hover:bg-teal-50/70' : 'hover:bg-slate-50'}`}
                     >
@@ -2686,8 +3128,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setEditingRecord(p);
-                                    setModalOpen(true);
+                                    openPaymentModal(p);
                                   }}
                                   className="shrink-0 p-1 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors no-print"
                                   title={isReadOnly ? 'View Tax Payment' : 'Edit Tax Payment'}
@@ -2844,6 +3285,31 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            {!isReadOnly && !isPaidToLhdnDone(p) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleInlineFollowUpChange(p, 'Verified Paid');
+                                }}
+                                disabled={updatingFollowUpId === p.id}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                                  p.followUpStatus === 'Paid - Pending Verification' ||
+                                  safeNum(p.amountPaid) > 0
+                                    ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                                    : 'bg-emerald-50/80 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                }`}
+                                title={
+                                  p.followUpStatus === 'Paid - Pending Verification' ||
+                                  safeNum(p.amountPaid) > 0
+                                    ? 'Client collected — verify receipt and move to Paid to LHDN Done'
+                                    : 'Complete LHDN payment (opens pre-filled form for receipt reference)'
+                                }
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>LHDN Done</span>
+                              </button>
+                            )}
                             {safeNum(p.outstandingAmount) > 0 &&
                               p.followUpStatus !== 'Verified Paid' && (
                                 <button
@@ -2870,10 +3336,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                               )}
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditingRecord(p);
-                                setModalOpen(true);
-                              }}
+                              onClick={() => openPaymentModal(p)}
                               className="text-xs font-medium text-teal-700 hover:underline"
                             >
                               {isReadOnly ? 'View' : 'Edit'}
@@ -2902,10 +3365,76 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </table>
       </div>
 
+      {/* Pagination Bar */}
+      {displayedPayments.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs text-slate-600 no-print">
+          <div className="flex items-center gap-2">
+            <span>
+              Showing{' '}
+              <span className="font-mono font-semibold text-slate-800">
+                {pageStartIndex.toLocaleString()}–{pageEndIndex.toLocaleString()}
+              </span>{' '}
+              of{' '}
+              <span className="font-mono font-semibold text-slate-800">
+                {displayedPayments.length.toLocaleString()}
+              </span>{' '}
+              record{displayedPayments.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+              <span>Rows:</span>
+              <select
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+                className="px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-700"
+              >
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={250}>250</option>
+                <option value={0}>All</option>
+              </select>
+            </label>
+            {pageSize > 0 && totalPages > 1 && (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-0.5 px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                <span className="px-2 font-mono text-[11px] text-slate-700">
+                  Page {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-0.5 px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <TaxPaymentModal
         open={modalOpen}
         editing={editingRecord}
-        onClose={() => setModalOpen(false)}
+        preset={modalPreset}
+        onClose={() => {
+          setModalOpen(false);
+          setModalPreset(null);
+        }}
       />
 
       <ClientModal
