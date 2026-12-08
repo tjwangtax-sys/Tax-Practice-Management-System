@@ -116,6 +116,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const { user, staffProfile } = useAuth();
   const {
     clients,
+    settings,
     jobs,
     cp204Records,
     taxPayments,
@@ -178,17 +179,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     refreshAll();
   };
 
-  // Active Corporate clients for CP204 timeline (Active / blank and Re-appoint only)
+  // Active Corporate clients for CP204 timeline (Active / blank and Re-appoint only, or Settings override)
   const inScopeCp204Clients = useMemo(
     () => clients.filter((c) => isCp204InScopeCorporateClient(c.clientStatus, c.category)),
-    [clients]
+    [clients, settings]
   );
 
   // Inactive / excluded Corporate clients (Inactive, Strike-Off, Winding-Up, Resigned, etc.)
   const excludedCorporateClients = useMemo(
     () =>
-      clients.filter((c) => c.category === 'Corporate' && isClientInactive(c.clientStatus)),
-    [clients]
+      clients.filter((c) => c.category === 'Corporate' && isClientInactive(c.clientStatus, settings)),
+    [clients, settings]
   );
 
   // Normalized Client ID lookup matching JobsModuleView ("C 1085" === "C1085")

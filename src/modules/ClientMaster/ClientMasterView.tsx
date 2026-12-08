@@ -212,6 +212,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
   const { hasFullOperationalAccess, isReadOnly } = useAuth();
   const {
     clients,
+    settings,
     loading,
     getSettingsByGroup,
     saveClient,
@@ -322,7 +323,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       else if (c.category === 'Partnership') partnership += 1;
       else if (isSocietyCategory(c.category)) society += 1;
       else if (c.category === 'Other') other += 1;
-      if (!isClientInactive(c.clientStatus)) activeCount += 1;
+      if (!isClientInactive(c.clientStatus, settings)) activeCount += 1;
     }
     return {
       Corporate: corp,
@@ -334,7 +335,7 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
       Active: activeCount,
       Inactive: clients.length - activeCount,
     };
-  }, [clients]);
+  }, [clients, settings]);
 
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -924,10 +925,10 @@ export const ClientMasterView: React.FC<ClientMasterViewProps> = ({ initialFilte
                 </tr>
               ) : (
                 displayedClients.map((c) => {
-                  const isInactive = isClientInactive(c.clientStatus);
-                  const isWipAlert = isWipCancellationClientStatus(c.clientStatus);
-                  const isRedStatus = !isWipAlert && isRedFlagClientStatus(c.clientStatus);
-                  const attentionHint = getClientStatusAttentionHint(c.clientStatus);
+                  const isInactive = isClientInactive(c.clientStatus, settings);
+                  const isWipAlert = isWipCancellationClientStatus(c.clientStatus, settings);
+                  const isRedStatus = !isWipAlert && isRedFlagClientStatus(c.clientStatus, settings);
+                  const attentionHint = getClientStatusAttentionHint(c.clientStatus, settings);
                   return (
                     <tr
                       key={c.id}

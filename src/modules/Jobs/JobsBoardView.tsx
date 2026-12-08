@@ -433,7 +433,7 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
   loading,
   onSelectJob,
 }) => {
-  const { clients } = useData();
+  const { clients, settings } = useData();
   const [showCompleted, setShowCompleted] = useState(false);
   const [colLimits, setColLimits] = useState<Record<ColumnKey, number>>({
     overdue: INITIAL_COLUMN_CAP,
@@ -528,21 +528,33 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
         feeAmount,
         billedAmount,
         pendingAmount,
-        isRedFlagClient: isClientRedFlagByLookup(clients, {
-          clientDocId: job.clientDocId,
-          clientId: job.clientId,
-          clientName: job.clientName,
-        }),
-        isWipAlertClient: isClientWipAlertByLookup(clients, {
-          clientDocId: job.clientDocId,
-          clientId: job.clientId,
-          clientName: job.clientName,
-        }),
-        clientAttentionHint: getClientAttentionHintByLookup(clients, {
-          clientDocId: job.clientDocId,
-          clientId: job.clientId,
-          clientName: job.clientName,
-        }),
+        isRedFlagClient: isClientRedFlagByLookup(
+          clients,
+          {
+            clientDocId: job.clientDocId,
+            clientId: job.clientId,
+            clientName: job.clientName,
+          },
+          settings
+        ),
+        isWipAlertClient: isClientWipAlertByLookup(
+          clients,
+          {
+            clientDocId: job.clientDocId,
+            clientId: job.clientId,
+            clientName: job.clientName,
+          },
+          settings
+        ),
+        clientAttentionHint: getClientAttentionHintByLookup(
+          clients,
+          {
+            clientDocId: job.clientDocId,
+            clientId: job.clientId,
+            clientName: job.clientName,
+          },
+          settings
+        ),
       });
     }
 
@@ -584,7 +596,7 @@ export const JobsBoardView: React.FC<JobsBoardViewProps> = ({
         totalPending,
       },
     };
-  }, [jobs, clients, clientLookup, workDoneStatusByJobKey, todayStr, weekEndIso, nextWeekEndIso]);
+  }, [jobs, clients, settings, clientLookup, workDoneStatusByJobKey, todayStr, weekEndIso, nextWeekEndIso]);
 
   const columnConfigs = useMemo<ColumnConfig[]>(() => {
     const base: ColumnConfig[] = [

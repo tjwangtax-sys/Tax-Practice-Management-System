@@ -41,7 +41,9 @@ import {
   AuditLogWritePayload,
   CalendarEvent,
   clampStr,
+  ClientNameHighlightColor,
   ClientRecord,
+  ClientStatusInactiveBucket,
   CorrespondenceRecord,
   Cp204Record,
   Cp204Revision,
@@ -60,6 +62,7 @@ import {
   StaffMember,
   StoredColumnPrefsV2,
   SuggestionReviewStatus,
+  syncClientStatusSettings,
   TaxJob,
   TaxPaymentFollowUpStatus,
   TaxPaymentRecord,
@@ -847,6 +850,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<SettingValue, 'id'>) }))
           .sort((a, b) => a.group.localeCompare(b.group) || a.sortOrder - b.sortOrder);
+        syncClientStatusSettings(list);
         setSettings(list);
         markSettled();
       },
@@ -1610,7 +1614,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = sanitizeDocId(setting.id || `${normalizedGroup}_${setting.code}`);
       const ref = doc(db, 'settings', docId);
       const hex = /^#[0-9a-fA-F]{6}$/.test(setting.badgeColor) ? setting.badgeColor : '#475569';
-      const payload = {
+      const allowedHighlightColors: readonly ClientNameHighlightColor[] = ['default', 'red', 'amber'];
+      const allowedInactiveBuckets: readonly ClientStatusInactiveBucket[] = [
+        'auto',
+        'active',
+        'inactive',
+      ];
+      const payload: Record<string, unknown> = {
         group: clampStr(normalizedGroup, 64),
         code: clampStr(setting.code.toUpperCase(), 64),
         displayName: clampStr(setting.displayName, 120),
@@ -1620,17 +1630,32 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sortOrder: Math.max(0, Math.min(9999, Math.round(safeNum(setting.sortOrder)))),
         updatedAt: serverTimestamp(),
       };
+      if (normalizedGroup === 'CLIENT STATUS') {
+        payload.nameHighlightColor =
+          setting.nameHighlightColor &&
+          allowedHighlightColors.includes(setting.nameHighlightColor)
+            ? setting.nameHighlightColor
+            : 'default';
+        payload.inactiveBucket =
+          setting.inactiveBucket && allowedInactiveBuckets.includes(setting.inactiveBucket)
+            ? setting.inactiveBucket
+            : 'auto';
+      }
       try {
         if (isEdit) {
           await updateDoc(ref, payload);
         } else {
           await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
         }
+        const extraNote =
+          normalizedGroup === 'CLIENT STATUS'
+            ? `, Name Color: ${String(payload.nameHighlightColor)}, Count As: ${String(payload.inactiveBucket)}`
+            : '';
         void writeAuditLog({
           module: 'Controlled Values',
           action: isEdit ? 'Updated' : 'Created',
           recordId: docId,
-          details: `${isEdit ? 'Updated' : 'Created'} [${payload.group}] ${payload.displayName} (Code: ${payload.code}, Active: ${payload.active ? 'Yes' : 'No'})`,
+          details: `${isEdit ? 'Updated' : 'Created'} [${String(payload.group)}] ${String(payload.displayName)} (Code: ${String(payload.code)}, Active: ${payload.active ? 'Yes' : 'No'}${extraNote})`,
         });
       } catch (err) {
         handleFirestoreError(
@@ -1692,7 +1717,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const batch = writeBatch(db);
       for (const item of toCreate) {
         const ref = doc(db, 'settings', item.id);
-        batch.set(ref, {
+        const createDoc: Record<string, unknown> = {
           group: normalizeSettingGroup(item.group),
           code: item.code,
           displayName: item.displayName,
@@ -1702,11 +1727,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sortOrder: item.sortOrder,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (item.nameHighlightColor) createDoc.nameHighlightColor = item.nameHighlightColor;
+        if (item.inactiveBucket) createDoc.inactiveBucket = item.inactiveBucket;
+        batch.set(ref, createDoc);
       }
       for (const item of toUpgrade) {
         const ref = doc(db, 'settings', item.id);
-        batch.update(ref, {
+        const existingDoc = existingById.get(item.id);
+        const upgradeDoc: Record<string, unknown> = {
           group: normalizeSettingGroup(item.group),
           code: item.code,
           displayName: item.displayName,
@@ -1715,7 +1744,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           active: item.active,
           sortOrder: item.sortOrder,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (item.nameHighlightColor && !existingDoc?.nameHighlightColor) {
+          upgradeDoc.nameHighlightColor = item.nameHighlightColor;
+        }
+        if (item.inactiveBucket && !existingDoc?.inactiveBucket) {
+          upgradeDoc.inactiveBucket = item.inactiveBucket;
+        }
+        batch.update(ref, upgradeDoc);
       }
       await batch.commit();
       void writeAuditLog({

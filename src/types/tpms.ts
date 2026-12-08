@@ -200,20 +200,73 @@ export const CLIENT_STATUS_OPTIONS = [
   'Transfer T.Agent',
 ] as const;
 
+export type ClientNameHighlightColor = 'default' | 'red' | 'amber';
+export type ClientStatusInactiveBucket = 'auto' | 'active' | 'inactive';
+
 const ACTIVE_CLIENT_STATUSES = new Set(['', 'active', 're appoint', 'reappoint']);
+
+function normalizeClientStatusToken(status?: string | null): string {
+  return (status ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-–—_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSettingGroupToken(group?: string | null): string {
+  return (group ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+let cachedClientStatusSettings: SettingValue[] = [];
+
+/**
+ * Keeps an in-memory reference to the live CLIENT STATUS settings loaded by DataContext
+ * (zero extra Firestore queries) so shared helpers honor admin-configured status rules everywhere.
+ */
+export function syncClientStatusSettings(allSettings: SettingValue[]): void {
+  cachedClientStatusSettings = Array.isArray(allSettings)
+    ? allSettings.filter((s) => normalizeSettingGroupToken(s.group) === 'CLIENT STATUS')
+    : [];
+}
+
+/**
+ * Finds the matching CLIENT STATUS setting (from an explicit settings array or live DataContext cache)
+ * by normalized displayName or code.
+ */
+export function findClientStatusSetting(
+  status?: string | null,
+  settings?: SettingValue[]
+): SettingValue | undefined {
+  const target = normalizeClientStatusToken(status);
+  if (!target) return undefined;
+  const pool = settings
+    ? settings.filter((s) => normalizeSettingGroupToken(s.group) === 'CLIENT STATUS')
+    : cachedClientStatusSettings;
+  if (pool.length === 0) return undefined;
+  return pool.find(
+    (s) =>
+      normalizeClientStatusToken(s.displayName) === target ||
+      normalizeClientStatusToken(s.code) === target
+  );
+}
 
 /**
  * Shared helper across TPMS: returns true when a client status is Inactive,
  * Strike-Off, Winding-Up, Winding Up, Resigned, Struck Off, Wound Up,
  * Tax File Cancelled, Transfer T.Agent, or any non-Active / non-Re-appoint status.
- * Only "Active" (or blank default) and "Re-appoint" count as active clients.
+ * Checks any admin-configured CLIENT STATUS `inactiveBucket` override in Settings first
+ * before falling back to the built-in Active / Re-appoint rule.
  */
-export function isClientInactive(status?: string | null): boolean {
-  const normalized = (status ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ');
+export function isClientInactive(status?: string | null, settings?: SettingValue[]): boolean {
+  const matchedSetting = findClientStatusSetting(status, settings);
+  if (matchedSetting?.inactiveBucket === 'active') return false;
+  if (matchedSetting?.inactiveBucket === 'inactive') return true;
+  const normalized = normalizeClientStatusToken(status);
   return !ACTIVE_CLIENT_STATUSES.has(normalized);
 }
 
@@ -261,6 +314,8 @@ export interface SettingValue {
   badgeColor: string;
   active: boolean;
   sortOrder: number;
+  nameHighlightColor?: ClientNameHighlightColor;
+  inactiveBucket?: ClientStatusInactiveBucket;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

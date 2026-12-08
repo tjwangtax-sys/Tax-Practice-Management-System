@@ -1,3 +1,4 @@
+import { ClientNameHighlightColor, ClientStatusInactiveBucket } from '../types/tpms';
 import { normalizeSettingGroup } from './settingsDropdown';
 
 export interface SeedSettingTemplate {
@@ -9,6 +10,8 @@ export interface SeedSettingTemplate {
   badgeColor: string;
   active: boolean;
   sortOrder: number;
+  nameHighlightColor?: ClientNameHighlightColor;
+  inactiveBucket?: ClientStatusInactiveBucket;
 }
 
 export const SETTING_GROUPS = [
@@ -60,14 +63,14 @@ export const SETTING_MODULES = [
 
 const RAW_MALAYSIAN_TAX_SETTINGS: SeedSettingTemplate[] = [
   // CLIENT STATUS (Exact 8 statuses required)
-  { id: 'CS_ACTIVE', group: 'CLIENT STATUS', code: 'ACTIVE', displayName: 'Active', module: 'Client Master', badgeColor: '#15803D', active: true, sortOrder: 1 },
-  { id: 'CS_RESIGNED', group: 'CLIENT STATUS', code: 'RESIGNED', displayName: 'Resigned', module: 'Client Master', badgeColor: '#B91C1C', active: true, sortOrder: 2 },
-  { id: 'CS_WINDING_UP', group: 'CLIENT STATUS', code: 'WINDING_UP', displayName: 'Winding-Up', module: 'Client Master', badgeColor: '#C2410C', active: true, sortOrder: 3 },
-  { id: 'CS_STRIKE_OFF', group: 'CLIENT STATUS', code: 'STRIKE_OFF', displayName: 'Strike-Off', module: 'Client Master', badgeColor: '#64748B', active: true, sortOrder: 4 },
-  { id: 'CS_CANCELLED', group: 'CLIENT STATUS', code: 'TAX_FILE_CANCELLED', displayName: 'Tax File Cancelled', module: 'Client Master', badgeColor: '#475569', active: true, sortOrder: 5 },
-  { id: 'CS_ONE_OFF', group: 'CLIENT STATUS', code: 'ONE_OFF', displayName: 'One-Off', module: 'Client Master', badgeColor: '#0369A1', active: true, sortOrder: 6 },
-  { id: 'CS_REAPPOINT', group: 'CLIENT STATUS', code: 'RE_APPOINT', displayName: 'Re-appoint', module: 'Client Master', badgeColor: '#0F766E', active: true, sortOrder: 7 },
-  { id: 'CS_TRANSFER', group: 'CLIENT STATUS', code: 'TRANSFER_TAGENT', displayName: 'Transfer T.Agent', module: 'Client Master', badgeColor: '#7C3AED', active: true, sortOrder: 8 },
+  { id: 'CS_ACTIVE', group: 'CLIENT STATUS', code: 'ACTIVE', displayName: 'Active', module: 'Client Master', badgeColor: '#15803D', active: true, sortOrder: 1, nameHighlightColor: 'default', inactiveBucket: 'active' },
+  { id: 'CS_RESIGNED', group: 'CLIENT STATUS', code: 'RESIGNED', displayName: 'Resigned', module: 'Client Master', badgeColor: '#B91C1C', active: true, sortOrder: 2, nameHighlightColor: 'red', inactiveBucket: 'inactive' },
+  { id: 'CS_WINDING_UP', group: 'CLIENT STATUS', code: 'WINDING_UP', displayName: 'Winding-Up', module: 'Client Master', badgeColor: '#C2410C', active: true, sortOrder: 3, nameHighlightColor: 'red', inactiveBucket: 'inactive' },
+  { id: 'CS_STRIKE_OFF', group: 'CLIENT STATUS', code: 'STRIKE_OFF', displayName: 'Strike-Off', module: 'Client Master', badgeColor: '#64748B', active: true, sortOrder: 4, nameHighlightColor: 'red', inactiveBucket: 'inactive' },
+  { id: 'CS_CANCELLED', group: 'CLIENT STATUS', code: 'TAX_FILE_CANCELLED', displayName: 'Tax File Cancelled', module: 'Client Master', badgeColor: '#475569', active: true, sortOrder: 5, nameHighlightColor: 'red', inactiveBucket: 'inactive' },
+  { id: 'CS_ONE_OFF', group: 'CLIENT STATUS', code: 'ONE_OFF', displayName: 'One-Off', module: 'Client Master', badgeColor: '#0369A1', active: true, sortOrder: 6, nameHighlightColor: 'default', inactiveBucket: 'auto' },
+  { id: 'CS_REAPPOINT', group: 'CLIENT STATUS', code: 'RE_APPOINT', displayName: 'Re-appoint', module: 'Client Master', badgeColor: '#0F766E', active: true, sortOrder: 7, nameHighlightColor: 'default', inactiveBucket: 'active' },
+  { id: 'CS_TRANSFER', group: 'CLIENT STATUS', code: 'TRANSFER_TAGENT', displayName: 'Transfer T.Agent', module: 'Client Master', badgeColor: '#7C3AED', active: true, sortOrder: 8, nameHighlightColor: 'default', inactiveBucket: 'inactive' },
 
   // CLIENT CATEGORY
   { id: 'CAT_CORP', group: 'CLIENT CATEGORY', code: 'CORPORATE', displayName: 'Corporate', module: 'Client Master', badgeColor: '#1E40AF', active: true, sortOrder: 1 },

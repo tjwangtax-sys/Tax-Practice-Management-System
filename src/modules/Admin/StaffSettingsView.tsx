@@ -16,6 +16,8 @@ import {
   History,
 } from 'lucide-react';
 import {
+  ClientNameHighlightColor,
+  ClientStatusInactiveBucket,
   ColumnDef,
   NavigationFilterPreset,
   NavRoute,
@@ -25,6 +27,7 @@ import {
 } from '../../types/tpms';
 import { SETTING_GROUPS, SETTING_MODULES } from '../../lib/defaultSettings';
 import { normalizeSettingGroup } from '../../lib/settingsDropdown';
+import { getBuiltInClientNameHighlightColor } from '../../lib/jobUtils';
 import { db } from '../../lib/firebase';
 import { showToast } from '../../lib/toast';
 import { useAuth } from '../../context/AuthContext';
@@ -132,7 +135,18 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
   const NEW_GROUP_SENTINEL = '__NEW_GROUP__';
   const [isCustomGroup, setIsCustomGroup] = useState(false);
   const [customGroupInput, setCustomGroupInput] = useState('');
-  const [settingForm, setSettingForm] = useState({
+  const [settingForm, setSettingForm] = useState<{
+    id: string;
+    group: string;
+    code: string;
+    displayName: string;
+    module: string;
+    badgeColor: string;
+    active: boolean;
+    sortOrder: number;
+    nameHighlightColor: ClientNameHighlightColor;
+    inactiveBucket: ClientStatusInactiveBucket;
+  }>({
     id: '',
     group: 'CLIENT CATEGORY',
     code: '',
@@ -141,6 +155,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
     badgeColor: '#0F766E',
     active: true,
     sortOrder: 1,
+    nameHighlightColor: 'default',
+    inactiveBucket: 'auto',
   });
 
   const [busy, setBusy] = useState(false);
@@ -396,6 +412,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       badgeColor: '#0F766E',
       active: true,
       sortOrder: settings.filter((s) => normalizeSettingGroup(s.group) === defaultGroup).length + 1,
+      nameHighlightColor: 'default',
+      inactiveBucket: 'auto',
     });
     setSettingModalOpen(true);
   };
@@ -415,6 +433,12 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       badgeColor: s.badgeColor,
       active: s.active,
       sortOrder: s.sortOrder,
+      nameHighlightColor:
+        s.nameHighlightColor ||
+        (normGroup === 'CLIENT STATUS'
+          ? getBuiltInClientNameHighlightColor(s.displayName)
+          : 'default'),
+      inactiveBucket: s.inactiveBucket || 'auto',
     });
     setSettingModalOpen(true);
   };
@@ -1231,8 +1255,56 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                         </td>
                       )}
                       {settingColVis.visibleColumns.displayName && (
-                        <td className="px-3 py-2 text-xs font-medium text-slate-900 whitespace-nowrap">
-                          {s.displayName}
+                        <td className="px-3 py-2 text-xs font-medium whitespace-nowrap">
+                          {(() => {
+                            const isClientStatusGroup =
+                              normalizeSettingGroup(s.group) === 'CLIENT STATUS';
+                            const effectiveHighlight: ClientNameHighlightColor = isClientStatusGroup
+                              ? s.nameHighlightColor ||
+                                getBuiltInClientNameHighlightColor(s.displayName)
+                              : 'default';
+                            const nameColorCls =
+                              effectiveHighlight === 'red'
+                                ? 'text-rose-600'
+                                : effectiveHighlight === 'amber'
+                                ? 'text-amber-700'
+                                : 'text-slate-900';
+                            return (
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className={nameColorCls}>{s.displayName}</span>
+                                {isClientStatusGroup && effectiveHighlight === 'red' && (
+                                  <span
+                                    title="Client Name highlighted Red across TPMS"
+                                    className="px-1.5 py-0.2 rounded bg-rose-50 border border-rose-200 text-[10px] font-medium text-rose-700"
+                                  >
+                                    Red Name
+                                  </span>
+                                )}
+                                {isClientStatusGroup && effectiveHighlight === 'amber' && (
+                                  <span
+                                    title="Client Name highlighted Amber (WIP alert) across TPMS"
+                                    className="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-[10px] font-medium text-amber-800"
+                                  >
+                                    Amber WIP
+                                  </span>
+                                )}
+                                {isClientStatusGroup &&
+                                  s.inactiveBucket &&
+                                  s.inactiveBucket !== 'auto' && (
+                                    <span
+                                      title={`Counts as ${s.inactiveBucket === 'active' ? 'Active' : 'Inactive'} client`}
+                                      className={`px-1.5 py-0.2 rounded border text-[10px] font-medium ${
+                                        s.inactiveBucket === 'active'
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                          : 'bg-slate-100 border-slate-200 text-slate-600'
+                                      }`}
+                                    >
+                                      {s.inactiveBucket === 'active' ? 'Active' : 'Inactive'}
+                                    </span>
+                                  )}
+                              </div>
+                            );
+                          })()}
                         </td>
                       )}
                         {settingColVis.visibleColumns.module && (
@@ -1681,6 +1753,70 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                   />
                 </div>
               </div>
+              {normalizeSettingGroup(
+                isCustomGroup ? customGroupInput : settingForm.group
+              ) === 'CLIENT STATUS' && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="text-[11px] font-semibold text-slate-700">
+                    Client Status Behavior Across TPMS
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Client Name Color
+                      </label>
+                      <select
+                        value={settingForm.nameHighlightColor}
+                        onChange={(e) =>
+                          setSettingForm({
+                            ...settingForm,
+                            nameHighlightColor: e.target.value as ClientNameHighlightColor,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-800"
+                      >
+                        <option value="default">Default (Normal Dark Text)</option>
+                        <option value="red">Red (Closed / Cancelled)</option>
+                        <option value="amber">Amber (WIP Alert)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Count As
+                      </label>
+                      <select
+                        value={settingForm.inactiveBucket}
+                        onChange={(e) =>
+                          setSettingForm({
+                            ...settingForm,
+                            inactiveBucket: e.target.value as ClientStatusInactiveBucket,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-800"
+                      >
+                        <option value="auto">Auto (Built-in Rule)</option>
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                    <span>Table Name Preview:</span>
+                    <span
+                      className={`font-semibold ${
+                        settingForm.nameHighlightColor === 'red'
+                          ? 'text-rose-600'
+                          : settingForm.nameHighlightColor === 'amber'
+                          ? 'text-amber-700'
+                          : 'text-slate-900'
+                      }`}
+                    >
+                      ABC Trading Sdn Bhd
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
