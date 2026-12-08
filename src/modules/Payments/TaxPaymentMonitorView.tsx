@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Layers,
   X,
@@ -18,6 +19,7 @@ import {
   Calendar,
   CalendarClock,
   Copy,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -767,16 +769,24 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   const [syncSelection, setSyncSelection] = useState<Record<string, boolean>>({});
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const syncMenuRef = useRef<HTMLDivElement>(null);
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const moreFiltersRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!syncMenuOpen) return;
+    if (!syncMenuOpen && !moreFiltersOpen) return;
     const onDocMouseDown = (e: MouseEvent) => {
       if (syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
         setSyncMenuOpen(false);
       }
+      if (moreFiltersRef.current && !moreFiltersRef.current.contains(e.target as Node)) {
+        setMoreFiltersOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSyncMenuOpen(false);
+      if (e.key === 'Escape') {
+        setSyncMenuOpen(false);
+        setMoreFiltersOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocMouseDown);
     document.addEventListener('keydown', onKeyDown);
@@ -784,7 +794,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       document.removeEventListener('mousedown', onDocMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [syncMenuOpen]);
+  }, [syncMenuOpen, moreFiltersOpen]);
 
   const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
     const matched = findClientRecordForRow(clients, { clientId, clientName });
@@ -796,6 +806,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   };
 
   const [stageTab, setStageTab] = useState<PaymentStageTab>('collection');
+  const [monthlySummaryExpanded, setMonthlySummaryExpanded] = useState<boolean>(false);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(50);
 
@@ -2481,15 +2492,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   };
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-2.5">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-display font-bold text-lg text-slate-900 tracking-tight">
+          <h1 className="font-display font-bold text-lg text-slate-900 tracking-tight leading-tight">
             Tax Payment Monitor
           </h1>
           <p className="text-xs text-slate-500">
-            Track CP204 instalments, Form C balances, audit settlements, penalties, receipts, and LHDN payment verification
+            Track instalments, tax balances, receipts, and LHDN verification.
           </p>
         </div>
         <button
@@ -2515,7 +2526,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             role="tab"
             aria-selected={stageTab === 'collection'}
             onClick={() => handleStageTabChange('collection')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
               stageTab === 'collection'
                 ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
@@ -2544,7 +2555,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             role="tab"
             aria-selected={stageTab === 'lhdn_done'}
             onClick={() => handleStageTabChange('lhdn_done')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
               stageTab === 'lhdn_done'
                 ? 'bg-white text-emerald-900 shadow-xs ring-1 ring-emerald-200/80'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
@@ -2573,7 +2584,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             role="tab"
             aria-selected={stageTab === 'all'}
             onClick={() => handleStageTabChange('all')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
               stageTab === 'all'
                 ? 'bg-white text-teal-900 shadow-xs ring-1 ring-teal-200/80'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
@@ -2605,43 +2616,45 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </span>
       </div>
 
-      {/* Summary KPI Bar (Separated: Client Collection vs Paid to LHDN Done) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Compact Summary KPI Bar (Separated: Client Collection vs Paid to LHDN Done) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
           type="button"
           onClick={() => handleStageTabChange('collection')}
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-lg px-3 py-2 transition-colors cursor-pointer ${
             stageTab === 'collection'
               ? 'border-amber-300 ring-1 ring-amber-200/60'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
-          <div className="text-[11px] font-medium text-slate-500">
+          <div className="text-[11px] font-medium text-slate-500 leading-tight">
             Pending Client Collection (RM)
           </div>
           <div
-            className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
+            className={`mt-0.5 font-mono tabular-nums text-[15px] font-bold leading-snug ${
               stageTotals.pendingCollectionAmount > 0 ? 'text-rose-700' : 'text-emerald-700'
             }`}
           >
             {formatCurrencyRM(stageTotals.pendingCollectionAmount)}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
+          <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
             {stageTotals.pendingCollectionCount} unpaid · {stageTotals.overdueCount} overdue (
             {formatCurrencyRM(stageTotals.overdueAmount)})
           </div>
         </button>
 
-        <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-slate-500">Due Within 14 Days (RM)</div>
+        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+          <div className="text-[11px] font-medium text-slate-500 leading-tight">
+            Due Within 14 Days (RM)
+          </div>
           <div
-            className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
+            className={`mt-0.5 font-mono tabular-nums text-[15px] font-bold leading-snug ${
               stageTotals.dueWithin14Amount > 0 ? 'text-amber-700' : 'text-slate-800'
             }`}
           >
             {formatCurrencyRM(stageTotals.dueWithin14Amount)}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
+          <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
             {stageTotals.dueWithin14Count} item{stageTotals.dueWithin14Count === 1 ? '' : 's'} due ≤
             14 days
           </div>
@@ -2650,23 +2663,23 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         <button
           type="button"
           onClick={() => handleStageTabChange('collection')}
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-lg px-3 py-2 transition-colors cursor-pointer ${
             stageTab === 'collection' && stageTotals.collectedPendingLhdnAmount > 0
               ? 'border-sky-300 ring-1 ring-sky-200/60'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
-          <div className="text-[11px] font-medium text-slate-500">
+          <div className="text-[11px] font-medium text-slate-500 leading-tight">
             Collected from Client — Pending LHDN
           </div>
           <div
-            className={`mt-0.5 font-mono tabular-nums text-base font-bold ${
+            className={`mt-0.5 font-mono tabular-nums text-[15px] font-bold leading-snug ${
               stageTotals.collectedPendingLhdnAmount > 0 ? 'text-sky-700' : 'text-slate-800'
             }`}
           >
             {formatCurrencyRM(stageTotals.collectedPendingLhdnAmount)}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
+          <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
             {stageTotals.collectedPendingLhdnCount} item
             {stageTotals.collectedPendingLhdnCount === 1 ? '' : 's'} awaiting LHDN verification
           </div>
@@ -2675,118 +2688,178 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         <button
           type="button"
           onClick={() => handleStageTabChange('lhdn_done')}
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-lg px-3 py-2 transition-colors cursor-pointer ${
             stageTab === 'lhdn_done'
               ? 'border-emerald-300 ring-1 ring-emerald-200/60'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
-          <div className="text-[11px] font-medium text-slate-500">Paid to LHDN Done (RM)</div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-emerald-700">
+          <div className="text-[11px] font-medium text-slate-500 leading-tight">
+            Paid to LHDN Done (RM)
+          </div>
+          <div className="mt-0.5 font-mono tabular-nums text-[15px] font-bold leading-snug text-emerald-700">
             {formatCurrencyRM(stageTotals.paidToLhdnAmount)}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
+          <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
             {stageTotals.paidToLhdnCount} verified · Total Due:{' '}
             {formatCurrencyRM(stageTotals.totalDue)}
           </div>
         </button>
       </div>
 
-      {/* Compact Monthly KPI Strip (when filtering by Due Month or viewing CP204 / CP500 instalments) */}
+      {/* Collapsible Compact Monthly Instalment Summary Strip */}
       {showMonthlySummaryStrip && (
-        <div className="bg-teal-50/40 border border-teal-200/80 rounded-lg px-3.5 py-2.5 space-y-2">
+        <div className="bg-teal-50/40 border border-teal-200/80 rounded-lg px-3 py-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-teal-900">
-              <Calendar className="w-3.5 h-3.5 text-teal-700" />
-              <span>
-                Monthly Instalment Summary —{' '}
-                {activeSummaryMonth === currentMonthStr
-                  ? `This Month (${formatMonthLabel(activeSummaryMonth)})`
-                  : formatMonthLabel(activeSummaryMonth)}
-              </span>
-              {typeFilter && (
-                <span className="px-1.5 py-0.5 rounded bg-white border border-teal-200 text-[10px] font-medium text-teal-800">
-                  {typeFilter}
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-900">
+                <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span>
+                  Monthly Instalment Summary —{' '}
+                  {activeSummaryMonth === currentMonthStr
+                    ? `This Month (${formatMonthLabel(activeSummaryMonth)})`
+                    : formatMonthLabel(activeSummaryMonth)}
                 </span>
+                {typeFilter && (
+                  <span className="px-1.5 py-0.2 rounded bg-white border border-teal-200 text-[10px] font-medium text-teal-800">
+                    {typeFilter}
+                  </span>
+                )}
+              </div>
+
+              {!monthlySummaryExpanded && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-600">
+                  <span>
+                    Due:{' '}
+                    <strong className="text-slate-900">
+                      {formatCurrencyRM(monthlyStats.dueAmount)}
+                    </strong>{' '}
+                    ({monthlyStats.dueCount})
+                  </span>
+                  <span>
+                    LHDN Done:{' '}
+                    <strong className="text-emerald-700">
+                      {formatCurrencyRM(monthlyStats.paidToLhdnAmount)}
+                    </strong>
+                  </span>
+                  <span>
+                    Pending:{' '}
+                    <strong
+                      className={
+                        monthlyStats.pendingAmount > 0 ? 'text-amber-700' : 'text-slate-700'
+                      }
+                    >
+                      {formatCurrencyRM(monthlyStats.pendingAmount)}
+                    </strong>
+                  </span>
+                  {monthlyStats.overdueCount > 0 && (
+                    <span>
+                      Overdue:{' '}
+                      <strong className="text-rose-700">
+                        {formatCurrencyRM(monthlyStats.overdueAmount)}
+                      </strong>{' '}
+                      ({monthlyStats.overdueCount})
+                    </span>
+                  )}
+                </div>
               )}
             </div>
-            {!monthFilter && (
+
+            <div className="inline-flex items-center gap-2.5 shrink-0 no-print">
+              {!monthFilter && (
+                <button
+                  type="button"
+                  onClick={() => setMonthFilter(currentMonthStr)}
+                  className="text-[11px] font-medium text-teal-700 hover:text-teal-900 hover:underline cursor-pointer"
+                >
+                  Filter to {formatMonthLabel(currentMonthStr)} →
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setMonthFilter(currentMonthStr)}
-                className="text-[11px] font-medium text-teal-700 hover:text-teal-900 hover:underline no-print"
+                onClick={() => setMonthlySummaryExpanded((v) => !v)}
+                aria-expanded={monthlySummaryExpanded}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 hover:bg-teal-50 rounded transition-colors cursor-pointer"
               >
-                Filter table to {formatMonthLabel(currentMonthStr)} →
+                <span>{monthlySummaryExpanded ? 'Collapse' : 'Breakdown'}</span>
+                {monthlySummaryExpanded ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
               </button>
-            )}
-          </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                {activeSummaryMonth === currentMonthStr
-                  ? 'Due This Month'
-                  : `Due in ${formatMonthLabel(activeSummaryMonth)}`}
-              </div>
-              <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <span className="font-mono tabular-nums text-sm font-bold text-slate-900">
-                  {formatCurrencyRM(monthlyStats.dueAmount)}
-                </span>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {monthlyStats.dueCount} item{monthlyStats.dueCount === 1 ? '' : 's'}
-                </span>
-              </div>
-            </div>
-            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                Paid to LHDN Done
-              </div>
-              <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <span className="font-mono tabular-nums text-sm font-bold text-emerald-700">
-                  {formatCurrencyRM(monthlyStats.paidToLhdnAmount)}
-                </span>
-                <span className="text-[10px] font-mono text-sky-700">
-                  Client Collected {formatCurrencyRM(monthlyStats.collectedPendingLhdnAmount)}
-                </span>
-              </div>
-            </div>
-            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                Pending Follow-Up
-              </div>
-              <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <span
-                  className={`font-mono tabular-nums text-sm font-bold ${
-                    monthlyStats.pendingAmount > 0 ? 'text-amber-700' : 'text-slate-700'
-                  }`}
-                >
-                  {formatCurrencyRM(monthlyStats.pendingAmount)}
-                </span>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {monthlyStats.pendingCount} item{monthlyStats.pendingCount === 1 ? '' : 's'}
-                  {monthlyStats.reminderSentCount > 0
-                    ? ` (${monthlyStats.reminderSentCount} sent)`
-                    : ''}
-                </span>
-              </div>
-            </div>
-            <div className="bg-white border border-teal-100 rounded-md px-3 py-2">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                Overdue
-              </div>
-              <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <span
-                  className={`font-mono tabular-nums text-sm font-bold ${
-                    monthlyStats.overdueAmount > 0 ? 'text-rose-700' : 'text-slate-700'
-                  }`}
-                >
-                  {formatCurrencyRM(monthlyStats.overdueAmount)}
-                </span>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {monthlyStats.overdueCount} item{monthlyStats.overdueCount === 1 ? '' : 's'}
-                </span>
-              </div>
             </div>
           </div>
+
+          {monthlySummaryExpanded && (
+            <div className="mt-2 pt-2 border-t border-teal-200/60 grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="bg-white border border-teal-100 rounded-md px-2.5 py-1.5">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  {activeSummaryMonth === currentMonthStr
+                    ? 'Due This Month'
+                    : `Due in ${formatMonthLabel(activeSummaryMonth)}`}
+                </div>
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span className="font-mono tabular-nums text-xs font-bold text-slate-900">
+                    {formatCurrencyRM(monthlyStats.dueAmount)}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {monthlyStats.dueCount} item{monthlyStats.dueCount === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </div>
+              <div className="bg-white border border-teal-100 rounded-md px-2.5 py-1.5">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  Paid to LHDN Done
+                </div>
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span className="font-mono tabular-nums text-xs font-bold text-emerald-700">
+                    {formatCurrencyRM(monthlyStats.paidToLhdnAmount)}
+                  </span>
+                  <span className="text-[10px] font-mono text-sky-700">
+                    Collected {formatCurrencyRM(monthlyStats.collectedPendingLhdnAmount)}
+                  </span>
+                </div>
+              </div>
+              <div className="bg-white border border-teal-100 rounded-md px-2.5 py-1.5">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  Pending Follow-Up
+                </div>
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span
+                    className={`font-mono tabular-nums text-xs font-bold ${
+                      monthlyStats.pendingAmount > 0 ? 'text-amber-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {formatCurrencyRM(monthlyStats.pendingAmount)}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {monthlyStats.pendingCount} item{monthlyStats.pendingCount === 1 ? '' : 's'}
+                    {monthlyStats.reminderSentCount > 0
+                      ? ` (${monthlyStats.reminderSentCount} sent)`
+                      : ''}
+                  </span>
+                </div>
+              </div>
+              <div className="bg-white border border-teal-100 rounded-md px-2.5 py-1.5">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  Overdue
+                </div>
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span
+                    className={`font-mono tabular-nums text-xs font-bold ${
+                      monthlyStats.overdueAmount > 0 ? 'text-rose-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {formatCurrencyRM(monthlyStats.overdueAmount)}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {monthlyStats.overdueCount} item{monthlyStats.overdueCount === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2794,7 +2867,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       <RegisterToolbar
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search Payment ID, client, PIC, reference/case no., FPX receipt, or remarks..."
+        searchPlaceholder="Search client, PIC, YA, or receipt no."
         hasActiveFilters={hasActiveFilters}
         onResetFilters={handleResetFilters}
         columns={orderedColumns}
@@ -2967,33 +3040,13 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             <select
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              aria-label="Filter by Payment Type"
+              className="h-[30px] px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
-              <option value="">All Payment Types</option>
+              <option value="">All Types</option>
               {TAX_PAYMENT_TYPES.map((t) => (
                 <option key={t} value={t}>
                   {t}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={verificationFilter}
-              onChange={(e) => {
-                const next = e.target.value;
-                setVerificationFilter(next);
-                if (next === 'Verified' && stageTab === 'collection') {
-                  setStageTab('lhdn_done');
-                } else if (next && next !== 'Verified' && stageTab === 'lhdn_done') {
-                  setStageTab('collection');
-                }
-              }}
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-            >
-              <option value="">All Verification</option>
-              {TAX_PAYMENT_VERIFICATION_STATUSES.map((st) => (
-                <option key={st} value={st}>
-                  {st}
                 </option>
               ))}
             </select>
@@ -3009,9 +3062,10 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                   setStageTab('collection');
                 }
               }}
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              aria-label="Filter by Follow-Up Status"
+              className="h-[30px] px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
-              <option value="">All Follow-Up Status</option>
+              <option value="">All Follow-Up</option>
               {TAX_PAYMENT_FOLLOWUP_STATUSES.map((st) => (
                 <option key={st} value={st}>
                   {st}
@@ -3022,7 +3076,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             <select
               value={yaFilter}
               onChange={(e) => setYaFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              aria-label="Filter by Year of Assessment"
+              className="h-[30px] px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
               <option value="">All YA</option>
               {distinctYas.map((y) => (
@@ -3039,14 +3094,14 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                 onChange={(e) => setMonthFilter(e.target.value)}
                 aria-label="Filter by Due Month"
                 title="Filter payments by Due Month"
-                className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                className="h-[30px] px-2 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
               />
               <button
                 type="button"
                 onClick={() =>
                   setMonthFilter((prev) => (prev === currentMonthStr ? '' : currentMonthStr))
                 }
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-[30px] px-2.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
                   monthFilter === currentMonthStr
                     ? 'bg-teal-700 text-white border-teal-700'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -3058,7 +3113,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               <button
                 type="button"
                 onClick={() => setOverdueOnlyFilter((prev) => !prev)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-[30px] px-2.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
                   overdueOnlyFilter
                     ? 'bg-rose-600 text-white border-rose-600'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -3067,6 +3122,73 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               >
                 Overdue
               </button>
+
+              {/* Compact More Filters Popover (Verification Status) */}
+              <div className="relative" ref={moreFiltersRef}>
+                <button
+                  type="button"
+                  onClick={() => setMoreFiltersOpen((o) => !o)}
+                  aria-haspopup="dialog"
+                  aria-expanded={moreFiltersOpen}
+                  className={`h-[30px] inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
+                    verificationFilter || moreFiltersOpen
+                      ? 'bg-teal-50 text-teal-800 border-teal-300'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Additional filters (Verification Status)"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>More</span>
+                  {verificationFilter && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-teal-700 text-white text-[10px] font-mono font-semibold leading-tight">
+                      1
+                    </span>
+                  )}
+                </button>
+
+                {moreFiltersOpen && (
+                  <div className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-lg shadow-lg z-40 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="tax-payment-verification-filter"
+                        className="text-[11px] font-semibold text-slate-700"
+                      >
+                        Verification Status
+                      </label>
+                      {verificationFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setVerificationFilter('')}
+                          className="text-[11px] font-medium text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      id="tax-payment-verification-filter"
+                      value={verificationFilter}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setVerificationFilter(next);
+                        if (next === 'Verified' && stageTab === 'collection') {
+                          setStageTab('lhdn_done');
+                        } else if (next && next !== 'Verified' && stageTab === 'lhdn_done') {
+                          setStageTab('collection');
+                        }
+                      }}
+                      className="w-full h-[30px] px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+                    >
+                      <option value="">All Verification</option>
+                      {TAX_PAYMENT_VERIFICATION_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
             </div>
           </>
         }
