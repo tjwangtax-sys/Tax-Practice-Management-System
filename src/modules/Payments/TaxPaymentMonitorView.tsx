@@ -2482,7 +2482,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </button>
       </div>
 
-      {/* Stage Tab Switcher: Collection from Client vs Paid to LHDN Done */}
+      {/* Stage Tab Switcher: Pending Collection & LHDN Remittance vs Paid to LHDN Done */}
       <div className="flex flex-wrap items-center justify-between gap-2 no-print">
         <div
           role="tablist"
@@ -2506,7 +2506,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                 stageTab === 'collection' ? 'text-amber-600' : 'text-slate-400'
               }`}
             />
-            <span>Collection from Client</span>
+            <span>Pending Collection &amp; LHDN Remittance</span>
             <span
               className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold ${
                 stageTab === 'collection'
