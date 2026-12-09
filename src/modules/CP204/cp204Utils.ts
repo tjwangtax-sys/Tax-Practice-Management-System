@@ -973,99 +973,510 @@ export function buildCp204ReminderContext(
   };
 }
 
+// =============================================================================
+// Versioned CP204 / CP204A Reminder Letter & Email Template Configuration
+// =============================================================================
+export interface Cp204SignBackOptionTemplate {
+  en: string;
+  zh?: string;
+  highlight?: boolean;
+}
+
+export interface Cp204ReminderTypeTemplate {
+  coverTitle: string;
+  salutation: string;
+  paragraphs: string[];
+  bulletPoints: string[];
+  penaltyTitle: string;
+  penaltyText: string;
+  closingSalutation: string;
+  firmSignoff: string;
+  picSignoff: string;
+  enclosureNote: string;
+  signBackToFirm: string;
+  signBackToSub: string;
+  signBackSubjectLines: string[];
+  signBackIntro: string;
+  signBackOptions: Cp204SignBackOptionTemplate[];
+  signBackFooterTitle: string;
+  signBackFooterNote: string;
+  signBackFooterNoteZh?: string;
+  signBackOnBehalf: string;
+  signBackSignatureCaption: string;
+  emailSubject: string;
+  emailBody: string;
+}
+
+export interface Cp204ReminderTemplateConfig {
+  schemaVersion: 1;
+  version: string;
+  updatedAt?: string;
+  notes?: string;
+  letterheadDataUrl?: string | null;
+  availablePlaceholders?: string[];
+  templates: Record<Cp204ReminderType, Cp204ReminderTypeTemplate>;
+}
+
+export const CP204_TEMPLATE_PLACEHOLDERS: string[] = [
+  '{{clientName}}',
+  '{{clientCode}}',
+  '{{ssmNo}}',
+  '{{tinNo}}',
+  '{{ourRef}}',
+  '{{letterDate}}',
+  '{{ya}}',
+  '{{fye}}',
+  '{{basisPeriodStart}}',
+  '{{basisPeriodEnd}}',
+  '{{statutoryCp204DueDate}}',
+  '{{replyDeadline15th}}',
+  '{{priorYaLabel}}',
+  '{{priorYaEstimate}}',
+  '{{min85Threshold}}',
+  '{{currentEffectiveEstimate}}',
+  '{{rev6DueDate}}',
+  '{{rev9DueDate}}',
+  '{{rev11DueDate}}',
+  '{{accountsPeriod}}',
+  '{{pic}}',
+  '{{contactPerson}}',
+  '{{originalEstimate}}',
+  '{{accountsMonthsCount}}',
+  '{{activeDueDate}}',
+];
+
+function buildDefaultCp204aTypeTemplate(
+  revType: 'rev6' | 'rev9' | 'rev11'
+): Cp204ReminderTypeTemplate {
+  const revOrdinal = revType === 'rev6' ? '6TH' : revType === 'rev9' ? '9TH' : '11TH';
+  const revTitle =
+    revType === 'rev6' ? '6th Month' : revType === 'rev9' ? '9th Month' : '11th Month';
+  const activeDueToken =
+    revType === 'rev6'
+      ? '{{rev6DueDate}}'
+      : revType === 'rev9'
+      ? '{{rev9DueDate}}'
+      : '{{rev11DueDate}}';
+
+  return {
+    coverTitle: `RE: REVISION OF ESTIMATE OF TAX PAYABLE (FORM CP204A — ${revOrdinal} MONTH) FOR YEAR OF ASSESSMENT {{ya}}`,
+    salutation: 'Dear Sir / Madam,',
+    paragraphs: [
+      'Pursuant to Section 107C(7) of the Income Tax Act 1967 ("ITA 1967"), a company may revise its Estimate of Tax Payable (Form CP204A) in the 6th month, 9th month, and/or 11th month of the basis period for the Year of Assessment.',
+      `As your company is approaching the ${revTitle} CP204A revision deadline (${activeDueToken}), please furnish us with the following documents on or before {{replyDeadline15th}} to evaluate whether an upward or downward revision is required:`,
+    ],
+    bulletPoints: [
+      'Management Profit & Loss Statement for the {{accountsMonthsCount}}-month period from {{accountsPeriod}};',
+      'Fixed Asset Listing (additions and disposals with acquisition dates & costs) for the period {{accountsPeriod}}; and',
+      'Projected income / profit forecast for the remaining months up to {{basisPeriodEnd}}.',
+    ],
+    penaltyTitle:
+      'Important Statutory Notice — 30% Variance & 10% Tax Increase (Section 107C(9)/(10) ITA 1967)',
+    penaltyText:
+      'Where the actual tax payable for YA {{ya}} exceeds the estimated or revised tax payable by more than 30%, a 10% tax increase (penalty) will be imposed by LHDN on the difference exceeding 30% of the actual tax payable. Timely review and revision under Form CP204A helps mitigate exposure to underestimate penalties.',
+    closingSalutation: 'Yours faithfully,',
+    firmSignoff: 'For and on behalf of WANG & PARTNERS PLT',
+    picSignoff: 'Tax Compliance Team (PIC: {{pic}})',
+    enclosureNote:
+      'Encl.: Client Sign-Back / Confirmation Sheet (Page 2) — kindly complete, sign, and return on or before {{replyDeadline15th}}.',
+    signBackToFirm: 'WANG & PARTNERS PLT',
+    signBackToSub: 'Tax Compliance Division',
+    signBackSubjectLines: [
+      'Submission of Variation of Estimates - CP204A',
+      'Year of Assessment {{ya}} (Financial Year Ending {{fye}})',
+    ],
+    signBackIntro:
+      'We confirm our instruction to Wang & Partners PLT regarding the variation of estimated tax payable (Form CP204A) for YA {{ya}} (Current Effective Estimate: {{currentEffectiveEstimate}}). Please tick (✓) the applicable option below and return on or before {{replyDeadline15th}}:',
+    signBackOptions: [
+      {
+        en: '6th Month Instalment Revision (Statutory Due: {{rev6DueDate}}) — Revise our estimated tax payable for YA {{ya}} to: RM ___________________________',
+        highlight: revType === 'rev6',
+      },
+      {
+        en: '9th Month Instalment Revision (Statutory Due: {{rev9DueDate}}) — Revise our estimated tax payable for YA {{ya}} to: RM ___________________________',
+        highlight: revType === 'rev9',
+      },
+      {
+        en: '11th Month Instalment Revision (Statutory Due: {{rev11DueDate}}) — Revise our estimated tax payable for YA {{ya}} to: RM ___________________________',
+        highlight: revType === 'rev11',
+      },
+      {
+        en: 'No amendments are required — Maintain current effective estimate of {{currentEffectiveEstimate}} for YA {{ya}}.',
+        highlight: false,
+      },
+    ],
+    signBackFooterTitle:
+      'Important Statutory Notice — 30% Variance & 10% Tax Increase (Section 107C(9)/(10) ITA 1967)',
+    signBackFooterNote:
+      'Where the actual tax payable for YA {{ya}} exceeds the estimated or revised tax payable by more than 30%, a 10% tax increase (penalty) will be imposed by LHDN on the difference exceeding 30% of the actual tax payable.',
+    signBackFooterNoteZh: '',
+    signBackOnBehalf: 'For and on behalf of the Company,',
+    signBackSignatureCaption: 'Authorised Signatory & Company Stamp',
+    emailSubject: `{{clientName}} — Reminder: ${revTitle} Revision of Form CP204A for YA {{ya}} [Ref: {{ourRef}}]`,
+    emailBody: [
+      'Dear {{contactPerson}},',
+      '',
+      'Our Ref: {{ourRef}}',
+      'Company: {{clientName}} (SSM No.: {{ssmNo}} | Tax File No.: {{tinNo}})',
+      'Year of Assessment: YA {{ya}} (Basis Period: {{basisPeriodStart}} to {{basisPeriodEnd}})',
+      '',
+      `Please be reminded that the ${revTitle} revision window for Form CP204A (Revision of Estimate of Tax Payable) for Year of Assessment {{ya}} closes on ${activeDueToken}.`,
+      '',
+      'For your reference:',
+      '• Current Effective Tax Estimate (YA {{ya}}): {{currentEffectiveEstimate}}',
+      '• Statutory Revision Deadlines: 6th Month ({{rev6DueDate}}) | 9th Month ({{rev9DueDate}}) | 11th Month ({{rev11DueDate}})',
+      '• Management Accounts / P&L & Fixed Asset Listing Period Required: {{accountsPeriod}} ({{accountsMonthsCount}} months actual) together with projected results up to {{basisPeriodEnd}}',
+      '',
+      'Kindly forward the above management Profit & Loss statement and Fixed Asset listing (additions/disposals) and confirm whether a revision is required on or before {{replyDeadline15th}}.',
+      '',
+      'Please note that under Section 107C(9)/(10) of the Income Tax Act 1967, where the actual tax payable exceeds the estimated/revised tax payable by more than 30%, a 10% tax increase will be imposed on the difference exceeding 30% of the actual tax payable.',
+      '',
+      'Should you have any queries, please do not hesitate to contact us.',
+      '',
+      'Best regards,',
+      'Tax Compliance Team ({{pic}})',
+      'Wang & Partners PLT',
+    ].join('\n'),
+  };
+}
+
+export const DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG: Cp204ReminderTemplateConfig = {
+  schemaVersion: 1,
+  version: 'v2026-12',
+  updatedAt: '2026-12-01',
+  notes: 'Wang & Partners PLT standard CP204 / CP204A reminder letter & covering email template.',
+  letterheadDataUrl: null,
+  availablePlaceholders: CP204_TEMPLATE_PLACEHOLDERS,
+  templates: {
+    initial: {
+      coverTitle:
+        'RE: SUBMISSION OF ESTIMATE OF TAX PAYABLE (FORM CP204) FOR YEAR OF ASSESSMENT {{ya}}',
+      salutation: 'Dear Sir / Madam,',
+      paragraphs: [
+        'Pursuant to Section 107C(2) of the Income Tax Act 1967 ("ITA 1967"), every company is required to submit its Estimate of Tax Payable (Form CP204) via e-Filing to the Inland Revenue Board of Malaysia (LHDN) not later than 30 days before the beginning of the basis period for a Year of Assessment.',
+        'Under Section 107C(3) of the ITA 1967, the estimate of tax payable for YA {{ya}} shall not be less than 85% of the revised estimate (or original estimate if no revision was made) of tax payable for the immediately preceding Year of Assessment ({{priorYaLabel}}), unless the company qualifies for statutory SME exemption for newly commenced operations.',
+        'To enable us to prepare and submit Form CP204 before the statutory deadline of {{statutoryCp204DueDate}}, kindly review the particulars above and return the signed Client Confirmation Sheet (Page 2) on or before {{replyDeadline15th}}.',
+      ],
+      bulletPoints: [],
+      penaltyTitle:
+        'Important Statutory Notice — 30% Variance & 10% Tax Increase (Section 107C(9)/(10) ITA 1967)',
+      penaltyText:
+        'Where the actual tax payable for YA {{ya}} exceeds the estimated or revised tax payable by more than 30%, a 10% tax increase (penalty) will be imposed by LHDN on the difference exceeding 30% of the actual tax payable. Timely review and revision under Form CP204A helps mitigate exposure to underestimate penalties.',
+      closingSalutation: 'Yours faithfully,',
+      firmSignoff: 'For and on behalf of WANG & PARTNERS PLT',
+      picSignoff: 'Tax Compliance Team (PIC: {{pic}})',
+      enclosureNote:
+        'Encl.: Client Sign-Back / Confirmation Sheet (Page 2) — kindly complete, sign, and return on or before {{replyDeadline15th}}.',
+      signBackToFirm: 'WANG & PARTNERS PLT',
+      signBackToSub: 'Tax Compliance Division',
+      signBackSubjectLines: [
+        'Submission of Estimate of Tax Payable - CP204',
+        'Year of Assessment (YA) {{ya}}',
+      ],
+      signBackIntro:
+        'We confirm our instruction to Wang & Partners PLT to submit Form CP204 for YA {{ya}} based on the option ticked (✓) below (please return on or before {{replyDeadline15th}}):',
+      signBackOptions: [
+        {
+          en: '100% of the prior Year of Assessment ({{priorYaLabel}}) estimate / revised estimate ({{priorYaEstimate}}), i.e. RM ________________________',
+          zh: '依照上年度 ({{priorYaLabel}}) 100% 的预估税额 / 修订预估税额',
+        },
+        {
+          en: 'Not less than 85% (≥ 85%) of the prior Year of Assessment ({{priorYaLabel}}) estimate / revised estimate (minimum {{min85Threshold}}), i.e. RM ________________________',
+          zh: '不少于上年度 ({{priorYaLabel}}) 预估税额 / 修订预估税额的 85%（≥ 85%）',
+        },
+        {
+          en: 'Higher than the prior Year of Assessment ({{priorYaLabel}}) estimate / revised estimate, i.e. RM ________________________',
+          zh: '高于上年度 ({{priorYaLabel}}) 的预估税额 / 修订预估税额',
+        },
+        {
+          en: 'Less than 85% (< 85%) of the prior Year of Assessment ({{priorYaLabel}}) estimate / revised estimate — appeal/application to LHDN with supporting documents (management accounts, financial projection & explanation), i.e. RM ________________________',
+          zh: '低于上年度 ({{priorYaLabel}}) 预估税额的 85%（< 85%）— 须向内陆税收局提出上诉/申请并附上证明文件（管理账目、财务预测及原因说明）',
+        },
+      ],
+      signBackFooterTitle:
+        'Important Statutory Notice — 30% Variance & 10% Tax Increase (Section 107C(9)/(10) ITA 1967)',
+      signBackFooterNote:
+        'Where the actual tax payable for YA {{ya}} exceeds the estimated or revised tax payable by more than 30%, a 10% tax increase (penalty) will be imposed by LHDN on the difference exceeding 30% of the actual tax payable.',
+      signBackFooterNoteZh:
+        '注：根据1967年所得税法令第107C(9)/(10)条文，若实际应缴税额超出预估或修订预估税额超过30%，内陆税收局将对超出实际应缴税额30%的差额征收10%的附加税（罚款）。',
+      signBackOnBehalf: 'For and on behalf of the Company,',
+      signBackSignatureCaption: 'Authorised Signatory & Company Stamp',
+      emailSubject:
+        '{{clientName}} — Reminder: Submission of Form CP204 (Estimate of Tax Payable) for YA {{ya}} [Ref: {{ourRef}}]',
+      emailBody: [
+        'Dear {{contactPerson}},',
+        '',
+        'Our Ref: {{ourRef}}',
+        'Company: {{clientName}} (SSM No.: {{ssmNo}} | Tax File No.: {{tinNo}})',
+        'Year of Assessment: YA {{ya}} (Basis Period: {{basisPeriodStart}} to {{basisPeriodEnd}})',
+        '',
+        'Please be reminded that the submission of Form CP204 (Estimate of Tax Payable) for Year of Assessment {{ya}} is due to the Inland Revenue Board of Malaysia (LHDN) on or before {{statutoryCp204DueDate}}.',
+        '',
+        'For your reference:',
+        '• Prior Year of Assessment ({{priorYaLabel}}) Estimate / Revised Estimate: {{priorYaEstimate}}',
+        '• Statutory 85% Minimum Estimate (s.107C(3) ITA 1967): {{min85Threshold}}',
+        '',
+        'Kindly review the attached formal letter and revert with your signed Client Confirmation Sheet (Page 2) confirming your estimated tax payable for YA {{ya}} on or before {{replyDeadline15th}} to enable us to complete the e-CP204 submission before the statutory deadline.',
+        '',
+        'Please note that under Section 107C(9)/(10) of the Income Tax Act 1967, where the actual tax payable exceeds the estimated/revised tax payable by more than 30%, a 10% tax increase will be imposed on the difference exceeding 30% of the actual tax payable.',
+        '',
+        'Should you have any queries, please do not hesitate to contact us.',
+        '',
+        'Best regards,',
+        'Tax Compliance Team ({{pic}})',
+        'Wang & Partners PLT',
+      ].join('\n'),
+    },
+    rev6: buildDefaultCp204aTypeTemplate('rev6'),
+    rev9: buildDefaultCp204aTypeTemplate('rev9'),
+    rev11: buildDefaultCp204aTypeTemplate('rev11'),
+  },
+};
+
+export function cloneDefaultCp204TemplateConfig(): Cp204ReminderTemplateConfig {
+  return JSON.parse(
+    JSON.stringify(DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG)
+  ) as Cp204ReminderTemplateConfig;
+}
+
 /**
- * Generates the pre-filled covering email text (Subject + Body) for a CP204 / CP204A reminder.
+ * Builds the complete placeholder lookup map for a CP204 / CP204A reminder context.
  */
-export function buildCp204ReminderEmailText(ctx: Cp204ReminderContext): {
+export function buildCp204PlaceholderMap(ctx: Cp204ReminderContext): Record<string, string> {
+  const rmFmt = (n: number) =>
+    `RM ${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fyeLong = ctx.basisPeriodEnd
+    ? formatIsoDateLong(ctx.basisPeriodEnd)
+    : ctx.record.fye || ctx.client?.fye || '—';
+  const priorYaLabel = /^\d{4}$/.test(ctx.priorYa) ? `YA ${ctx.priorYa}` : ctx.priorYa || 'Prior YA';
+  const accountsPeriod =
+    ctx.accountsPeriodStart && ctx.accountsPeriodEnd
+      ? `${formatIsoDateLong(ctx.accountsPeriodStart)} to ${formatIsoDateLong(
+          ctx.accountsPeriodEnd
+        )}`
+      : '—';
+
+  return {
+    clientName: ctx.clientName,
+    clientNameUpper: ctx.clientName.toUpperCase(),
+    clientCode: ctx.clientCode,
+    ssmNo: ctx.ssmNo,
+    tinNo: ctx.tinNo,
+    ourRef: ctx.ourRef,
+    letterDate: formatIsoDateLong(ctx.letterDateIso),
+    ya: ctx.ya,
+    fye: fyeLong,
+    basisPeriodStart: formatIsoDateLong(ctx.basisPeriodStart),
+    basisPeriodEnd: formatIsoDateLong(ctx.basisPeriodEnd),
+    statutoryCp204DueDate: formatIsoDateLong(ctx.statutoryCp204DueDate),
+    replyDeadline15th: formatIsoDateLong(ctx.replyDeadlineIso),
+    priorYaLabel,
+    priorYaEstimate:
+      ctx.priorYaEstimate !== null
+        ? rmFmt(ctx.priorYaEstimate)
+        : 'N/A (No prior YA CP204 record)',
+    min85Threshold:
+      ctx.priorYaMinimum85 !== null
+        ? rmFmt(ctx.priorYaMinimum85)
+        : 'Subject to SME exemption / prior YA assessment',
+    currentEffectiveEstimate: rmFmt(ctx.currentEstimatedTax),
+    originalEstimate: rmFmt(ctx.originalEstimatedTax),
+    rev6DueDate: formatIsoDateLong(ctx.rev6DueDate),
+    rev9DueDate: formatIsoDateLong(ctx.rev9DueDate),
+    rev11DueDate: formatIsoDateLong(ctx.rev11DueDate),
+    activeDueDate: formatIsoDateLong(ctx.activeDueDate),
+    accountsPeriod,
+    accountsMonthsCount: String(ctx.accountsMonthsCount),
+    pic: ctx.pic || 'Tax Department',
+    contactPerson: ctx.contactPerson || 'Sir / Madam',
+  };
+}
+
+/**
+ * Replaces `{{placeholder}}` tokens in a template string with resolved values.
+ */
+export function interpolateCp204Template(
+  template: string,
+  vars: Record<string, string>
+): string {
+  if (!template) return '';
+  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) =>
+    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : match
+  );
+}
+
+function normalizeStringField(val: unknown, fallback: string, maxLen = 4000): string {
+  if (typeof val !== 'string') return fallback;
+  return val.slice(0, maxLen);
+}
+
+function normalizeStringArrayField(val: unknown, fallback: string[], maxItems = 24): string[] {
+  if (!Array.isArray(val)) return [...fallback];
+  return val
+    .filter((item): item is string => typeof item === 'string')
+    .slice(0, maxItems)
+    .map((s) => s.slice(0, 2000));
+}
+
+function normalizeSignBackOptionsField(
+  val: unknown,
+  fallback: Cp204SignBackOptionTemplate[]
+): Cp204SignBackOptionTemplate[] {
+  if (!Array.isArray(val)) return fallback.map((o) => ({ ...o }));
+  const cleaned: Cp204SignBackOptionTemplate[] = [];
+  for (const item of val.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.en !== 'string' || !obj.en.trim()) continue;
+    cleaned.push({
+      en: obj.en.slice(0, 1000),
+      zh: typeof obj.zh === 'string' && obj.zh.trim() ? obj.zh.slice(0, 1000) : undefined,
+      highlight: Boolean(obj.highlight),
+    });
+  }
+  return cleaned.length > 0 ? cleaned : fallback.map((o) => ({ ...o }));
+}
+
+function normalizeSingleTypeTemplate(
+  raw: unknown,
+  fallback: Cp204ReminderTypeTemplate
+): Cp204ReminderTypeTemplate {
+  if (!raw || typeof raw !== 'object') {
+    return JSON.parse(JSON.stringify(fallback)) as Cp204ReminderTypeTemplate;
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    coverTitle: normalizeStringField(obj.coverTitle, fallback.coverTitle, 500),
+    salutation: normalizeStringField(obj.salutation, fallback.salutation, 200),
+    paragraphs: normalizeStringArrayField(obj.paragraphs, fallback.paragraphs),
+    bulletPoints: normalizeStringArrayField(obj.bulletPoints, fallback.bulletPoints),
+    penaltyTitle: normalizeStringField(obj.penaltyTitle, fallback.penaltyTitle, 400),
+    penaltyText: normalizeStringField(obj.penaltyText, fallback.penaltyText, 2000),
+    closingSalutation: normalizeStringField(obj.closingSalutation, fallback.closingSalutation, 200),
+    firmSignoff: normalizeStringField(obj.firmSignoff, fallback.firmSignoff, 300),
+    picSignoff: normalizeStringField(obj.picSignoff, fallback.picSignoff, 300),
+    enclosureNote: normalizeStringField(obj.enclosureNote, fallback.enclosureNote, 600),
+    signBackToFirm: normalizeStringField(obj.signBackToFirm, fallback.signBackToFirm, 300),
+    signBackToSub: normalizeStringField(obj.signBackToSub, fallback.signBackToSub, 300),
+    signBackSubjectLines: normalizeStringArrayField(
+      obj.signBackSubjectLines,
+      fallback.signBackSubjectLines,
+      6
+    ),
+    signBackIntro: normalizeStringField(obj.signBackIntro, fallback.signBackIntro, 1500),
+    signBackOptions: normalizeSignBackOptionsField(obj.signBackOptions, fallback.signBackOptions),
+    signBackFooterTitle: normalizeStringField(
+      obj.signBackFooterTitle,
+      fallback.signBackFooterTitle,
+      400
+    ),
+    signBackFooterNote: normalizeStringField(
+      obj.signBackFooterNote,
+      fallback.signBackFooterNote,
+      2000
+    ),
+    signBackFooterNoteZh:
+      typeof obj.signBackFooterNoteZh === 'string'
+        ? obj.signBackFooterNoteZh.slice(0, 1500)
+        : fallback.signBackFooterNoteZh || '',
+    signBackOnBehalf: normalizeStringField(obj.signBackOnBehalf, fallback.signBackOnBehalf, 250),
+    signBackSignatureCaption: normalizeStringField(
+      obj.signBackSignatureCaption,
+      fallback.signBackSignatureCaption,
+      250
+    ),
+    emailSubject: normalizeStringField(obj.emailSubject, fallback.emailSubject, 500),
+    emailBody: normalizeStringField(obj.emailBody, fallback.emailBody, 8000),
+  };
+}
+
+/**
+ * Validates and normalizes an uploaded CP204 reminder template JSON payload, merging any
+ * omitted sections/fields safely with the built-in default template.
+ */
+export function parseAndValidateCp204TemplateConfig(raw: unknown): {
+  config?: Cp204ReminderTemplateConfig;
+  error?: string;
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'Template JSON must be an object with "version" and "templates".' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const versionRaw = typeof obj.version === 'string' ? obj.version.trim() : '';
+  if (!versionRaw) {
+    return { error: 'Template JSON is missing a non-empty "version" label (e.g. "v2027-01").' };
+  }
+
+  const rawTemplates = obj.templates;
+  if (!rawTemplates || typeof rawTemplates !== 'object' || Array.isArray(rawTemplates)) {
+    return {
+      error:
+        'Template JSON must include a "templates" object containing initial, rev6, rev9, and/or rev11 sections.',
+    };
+  }
+  const tMap = rawTemplates as Record<string, unknown>;
+  const hasAnySection = (['initial', 'rev6', 'rev9', 'rev11'] as Cp204ReminderType[]).some(
+    (k) => tMap[k] && typeof tMap[k] === 'object'
+  );
+  if (!hasAnySection) {
+    return {
+      error:
+        'Template JSON "templates" must define at least one of: initial, rev6, rev9, or rev11.',
+    };
+  }
+
+  let letterheadDataUrl: string | null = null;
+  if (obj.letterheadDataUrl !== undefined && obj.letterheadDataUrl !== null && obj.letterheadDataUrl !== '') {
+    if (typeof obj.letterheadDataUrl !== 'string' || !obj.letterheadDataUrl.startsWith('data:image/')) {
+      return {
+        error: 'Optional "letterheadDataUrl" must be a valid image Data URL (data:image/...) or null.',
+      };
+    }
+    letterheadDataUrl = obj.letterheadDataUrl;
+  }
+
+  const defaults = DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG;
+  const config: Cp204ReminderTemplateConfig = {
+    schemaVersion: 1,
+    version: versionRaw.slice(0, 40),
+    updatedAt:
+      typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
+        ? obj.updatedAt.trim().slice(0, 32)
+        : new Date().toISOString().slice(0, 10),
+    notes: typeof obj.notes === 'string' ? obj.notes.trim().slice(0, 500) : undefined,
+    letterheadDataUrl,
+    availablePlaceholders: CP204_TEMPLATE_PLACEHOLDERS,
+    templates: {
+      initial: normalizeSingleTypeTemplate(tMap.initial, defaults.templates.initial),
+      rev6: normalizeSingleTypeTemplate(tMap.rev6, defaults.templates.rev6),
+      rev9: normalizeSingleTypeTemplate(tMap.rev9, defaults.templates.rev9),
+      rev11: normalizeSingleTypeTemplate(tMap.rev11, defaults.templates.rev11),
+    },
+  };
+
+  return { config };
+}
+
+/**
+ * Generates the pre-filled covering email text (Subject + Body) for a CP204 / CP204A reminder
+ * using the active versioned template configuration.
+ */
+export function buildCp204ReminderEmailText(
+  ctx: Cp204ReminderContext,
+  templateConfig: Cp204ReminderTemplateConfig = DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG
+): {
   subject: string;
   body: string;
   fullCopyText: string;
 } {
-  const rmFmt = (n: number) =>
-    `RM ${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const greetingName = ctx.contactPerson || 'Sir / Madam';
-  const basisRange = `${formatIsoDateLong(ctx.basisPeriodStart)} to ${formatIsoDateLong(
-    ctx.basisPeriodEnd
-  )}`;
-  const dueDateLong = formatIsoDateLong(ctx.activeDueDate);
-  const replyByLong = formatIsoDateLong(ctx.replyDeadlineIso);
+  const vars = buildCp204PlaceholderMap(ctx);
+  const tpl =
+    templateConfig.templates?.[ctx.reminderType] ||
+    DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG.templates[ctx.reminderType];
 
-  const isInitial = ctx.reminderType === 'initial';
-  const revLabel =
-    ctx.reminderType === 'rev6'
-      ? '6th Month'
-      : ctx.reminderType === 'rev9'
-      ? '9th Month'
-      : '11th Month';
+  const subject = interpolateCp204Template(tpl.emailSubject, vars);
+  const body = interpolateCp204Template(tpl.emailBody, vars);
 
-  const subject = isInitial
-    ? `${ctx.clientName} — Reminder: Submission of Form CP204 (Estimate of Tax Payable) for YA ${ctx.ya} [Ref: ${ctx.ourRef}]`
-    : `${ctx.clientName} — Reminder: ${revLabel} Revision of Form CP204A for YA ${ctx.ya} [Ref: ${ctx.ourRef}]`;
-
-  const bodyLines: string[] = [
-    `Dear ${greetingName},`,
-    '',
-    `Our Ref: ${ctx.ourRef}`,
-    `Company: ${ctx.clientName} (SSM No.: ${ctx.ssmNo} | Tax File No.: ${ctx.tinNo})`,
-    `Year of Assessment: YA ${ctx.ya} (Basis Period: ${basisRange})`,
-    '',
-  ];
-
-  if (isInitial) {
-    bodyLines.push(
-      `Please be reminded that the submission of Form CP204 (Estimate of Tax Payable) for Year of Assessment ${ctx.ya} is due to the Inland Revenue Board of Malaysia (LHDN) on or before ${dueDateLong}.`,
-      ''
-    );
-    if (ctx.priorYaEstimate !== null && ctx.priorYaMinimum85 !== null) {
-      bodyLines.push(
-        `For your reference:`,
-        `• Prior YA (${ctx.priorYa}) Estimate / Revised Estimate: ${rmFmt(ctx.priorYaEstimate)}`,
-        `• Statutory 85% Minimum Estimate (s.107C(3) ITA 1967): ${rmFmt(ctx.priorYaMinimum85)}`,
-        ''
-      );
-    } else {
-      bodyLines.push(
-        `Note: Under Section 107C(3) of the Income Tax Act 1967, the tax estimate for YA ${ctx.ya} shall not be less than 85% of the revised estimate (or original estimate, if no revision) for YA ${ctx.priorYa}, unless statutory SME exemption applies.`,
-        ''
-      );
-    }
-    bodyLines.push(
-      `Kindly review the attached formal letter and revert with your confirmed estimated tax payable for YA ${ctx.ya} on or before ${replyByLong} to enable us to complete the e-CP204 submission before the statutory deadline.`
-    );
-  } else {
-    const accountsRange = `${formatIsoDateLong(ctx.accountsPeriodStart)} to ${formatIsoDateLong(
-      ctx.accountsPeriodEnd
-    )}`;
-    bodyLines.push(
-      `Please be reminded that the ${revLabel} revision window for Form CP204A (Revision of Estimate of Tax Payable) for Year of Assessment ${ctx.ya} closes on ${dueDateLong}.`,
-      '',
-      `For your reference:`,
-      `• Current Effective Tax Estimate (YA ${ctx.ya}): ${rmFmt(ctx.currentEstimatedTax)}`,
-      `• Statutory Revision Deadlines: 6th Month (${formatIsoDateLong(
-        ctx.rev6DueDate
-      )}) | 9th Month (${formatIsoDateLong(ctx.rev9DueDate)}) | 11th Month (${formatIsoDateLong(
-        ctx.rev11DueDate
-      )})`,
-      `• Management Accounts / P&L & Fixed Asset Listing Period Required: ${accountsRange} (${ctx.accountsMonthsCount} months actual) together with projected results up to ${formatIsoDateLong(
-        ctx.basisPeriodEnd
-      )}`,
-      '',
-      `Kindly forward the above management Profit & Loss statement and Fixed Asset listing (additions/disposals) and confirm whether a revision is required on or before ${replyByLong}.`
-    );
-  }
-
-  bodyLines.push(
-    '',
-    `Please note that under Section 107C(9)/(10) of the Income Tax Act 1967, where the actual tax payable exceeds the estimated/revised tax payable by more than 30%, a 10% tax increase will be imposed on the difference exceeding 30% of the actual tax payable.`,
-    '',
-    `Should you have any queries, please do not hesitate to contact us.`,
-    '',
-    `Best regards,`,
-    `Tax Compliance Team (${ctx.pic || 'Tax Department'})`,
-    `Wang & Partners PLT`
-  );
-
-  const body = bodyLines.join('\n');
   const headerLines: string[] = [];
   if (ctx.clientEmail) headerLines.push(`To: ${ctx.clientEmail}`);
   if (ctx.clientCcEmail) headerLines.push(`CC: ${ctx.clientCcEmail}`);
@@ -1077,4 +1488,5 @@ export function buildCp204ReminderEmailText(ctx: Cp204ReminderContext): {
     fullCopyText: `${headerLines.join('\n')}${body}`,
   };
 }
+
 

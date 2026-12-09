@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import {
   X,
@@ -8,9 +8,13 @@ import {
   Mail,
   FileText,
   Download,
+  Upload,
   Calendar,
   Search,
   AlertCircle,
+  ImagePlus,
+  RotateCcw,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -18,6 +22,7 @@ import {
   formatCurrencyRM,
   safeNum,
 } from '../../types/tpms';
+import { useAuth } from '../../context/AuthContext';
 import { printHtml, triggerBlobDownload } from '../../lib/exportUtils';
 import { showToast } from '../../lib/toast';
 import { extractFyeMonth, extractYaYear } from '../../lib/deadlineUtils';
@@ -26,16 +31,23 @@ import {
   isCp204InScopeCorporateClient,
 } from '../../lib/jobUtils';
 import {
+  buildCp204PlaceholderMap,
   buildCp204ReminderContext,
   buildCp204ReminderEmailText,
+  cloneDefaultCp204TemplateConfig,
   computeCp204MonthlyTimelineTargets,
   CP204_REMINDER_TYPE_OPTIONS,
+  CP204_TEMPLATE_PLACEHOLDERS,
   Cp204ReminderContext,
+  Cp204ReminderTemplateConfig,
   Cp204ReminderType,
+  DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG,
   detectDefaultReminderType,
   formatIsoDateLong,
   getRevisionForMonth,
+  interpolateCp204Template,
   isEffectiveRevisionStatus,
+  parseAndValidateCp204TemplateConfig,
   resolveCp204ReminderDeadlines,
 } from './cp204Utils';
 
@@ -120,10 +132,424 @@ function getReminderTypeBadgeCls(type: Cp204ReminderType): string {
   }
 }
 
-function buildLetterFragmentHtml(ctx: Cp204ReminderContext, isLast: boolean): string {
+const LETTERHEAD_STORAGE_KEY = 'tpms_wp_cp204_letterhead_data_url';
+const TEMPLATE_CONFIG_STORAGE_KEY = 'tpms_wp_cp204_reminder_template_v1';
+
+function loadStoredLetterhead(): string | null {
+  try {
+    const val = window.localStorage.getItem(LETTERHEAD_STORAGE_KEY);
+    if (val && val.startsWith('data:image/')) return val;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredLetterhead(dataUrl: string): boolean {
+  try {
+    window.localStorage.setItem(LETTERHEAD_STORAGE_KEY, dataUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearStoredLetterhead(): void {
+  try {
+    window.localStorage.removeItem(LETTERHEAD_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadStoredTemplateConfig(): {
+  config: Cp204ReminderTemplateConfig;
+  isCustom: boolean;
+} {
+  try {
+    const raw = window.localStorage.getItem(TEMPLATE_CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      const validated = parseAndValidateCp204TemplateConfig(parsed);
+      if (validated.config) {
+        return { config: validated.config, isCustom: true };
+      }
+    }
+  } catch {
+    // Fallback to built-in default template below
+  }
+
+  const fallback = cloneDefaultCp204TemplateConfig();
+  const legacyLetterhead = loadStoredLetterhead();
+  if (legacyLetterhead) {
+    fallback.letterheadDataUrl = legacyLetterhead;
+    return { config: fallback, isCustom: true };
+  }
+  return { config: fallback, isCustom: false };
+}
+
+function saveStoredTemplateConfig(config: Cp204ReminderTemplateConfig): boolean {
+  try {
+    window.localStorage.setItem(TEMPLATE_CONFIG_STORAGE_KEY, JSON.stringify(config));
+    if (config.letterheadDataUrl) {
+      saveStoredLetterhead(config.letterheadDataUrl);
+    } else {
+      clearStoredLetterhead();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearStoredTemplateConfig(): void {
+  try {
+    window.localStorage.removeItem(TEMPLATE_CONFIG_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  clearStoredLetterhead();
+}
+
+function loadImageMetrics(dataUrl: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      } else {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function readAndNormalizeLetterheadFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl.startsWith('data:image/')) {
+        reject(new Error('Unsupported image format. Please select a PNG, JPG, or WebP file.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Could not decode selected letterhead image.'));
+      img.onload = () => {
+        const maxWidth = 1800;
+        const needsConvert = file.type === 'image/webp' || rawDataUrl.startsWith('data:image/webp');
+        const needsResize = img.naturalWidth > maxWidth;
+        if (!needsConvert && !needsResize && rawDataUrl.length < 1_800_000) {
+          resolve(rawDataUrl);
+          return;
+        }
+        const scale = needsResize ? maxWidth / img.naturalWidth : 1;
+        const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
+        const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx2d = canvas.getContext('2d');
+        if (!ctx2d) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx2d.drawImage(img, 0, 0, targetW, targetH);
+        const pngUrl = canvas.toDataURL('image/png');
+        if (pngUrl.length < 2_400_000) {
+          resolve(pngUrl);
+          return;
+        }
+        // Fallback to high-quality JPEG if PNG is too large for localStorage
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, targetW, targetH);
+        ctx2d.drawImage(img, 0, 0, targetW, targetH);
+        resolve(canvas.toDataURL('image/jpeg', 0.9));
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function getJsPdfImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
+  if (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) return 'JPEG';
+  if (dataUrl.startsWith('data:image/webp')) return 'WEBP';
+  return 'PNG';
+}
+
+function sanitizePdfWinAnsi(text: string): string {
+  return text
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/✓/g, 'tick')
+    .replace(/•/g, '-')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'");
+}
+
+/**
+ * Renders a Unicode/Mandarin text line onto a crisp high-DPI offscreen canvas PNG so jsPDF
+ * displays Mandarin characters cleanly without requiring a multi-megabyte embedded CJK font.
+ */
+function renderUnicodeTextToCanvasPng(
+  text: string,
+  maxWidthMm: number,
+  fontSizePt = 8.4,
+  colorHex = '#334155'
+): { dataUrl: string; widthMm: number; heightMm: number } | null {
+  try {
+    const dpiScale = 3;
+    const pxPerMm = 3.7795275591 * dpiScale;
+    const maxWidthPx = Math.max(40, Math.floor(maxWidthMm * pxPerMm));
+    const fontPx = Math.round(((fontSizePt * 25.4) / 72) * pxPerMm);
+    const lineHeightPx = Math.round(fontPx * 1.42);
+    const fontStack = `${fontPx}px "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Heiti SC", "Hiragino Sans GB", sans-serif`;
+
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (!mCtx) return null;
+    mCtx.font = fontStack;
+
+    // Character-level wrapping works cleanly for both Mandarin & mixed English tokens
+    const lines: string[] = [];
+    let current = '';
+    for (const ch of Array.from(text)) {
+      const next = current + ch;
+      if (current && mCtx.measureText(next).width > maxWidthPx) {
+        lines.push(current);
+        current = ch === ' ' ? '' : ch;
+      } else {
+        current = next;
+      }
+    }
+    if (current) lines.push(current);
+    if (lines.length === 0) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = maxWidthPx;
+    canvas.height = Math.max(lineHeightPx, lines.length * lineHeightPx + Math.round(fontPx * 0.25));
+    const ctx2d = canvas.getContext('2d');
+    if (!ctx2d) return null;
+
+    ctx2d.font = fontStack;
+    ctx2d.fillStyle = colorHex;
+    ctx2d.textBaseline = 'top';
+    lines.forEach((line, idx) => {
+      ctx2d.fillText(line, 0, idx * lineHeightPx);
+    });
+
+    return {
+      dataUrl: canvas.toDataURL('image/png'),
+      widthMm: canvas.width / pxPerMm,
+      heightMm: canvas.height / pxPerMm,
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface ResolvedSignBackOption {
+  en: string;
+  zh?: string;
+  highlight?: boolean;
+}
+
+interface ResolvedReminderContent {
+  coverTitle: string;
+  salutation: string;
+  paragraphs: string[];
+  bulletPoints: string[];
+  penaltyTitle: string;
+  penaltyText: string;
+  closingSalutation: string;
+  firmSignoff: string;
+  picSignoff: string;
+  enclosureNote: string;
+  signBackToFirm: string;
+  signBackToSub: string;
+  signBackSubjectLines: string[];
+  signBackIntro: string;
+  signBackOptions: ResolvedSignBackOption[];
+  signBackFooterTitle: string;
+  signBackFooterNote: string;
+  signBackFooterNoteZh: string;
+  signBackOnBehalf: string;
+  signBackSignatureCaption: string;
+}
+
+function resolveReminderContent(
+  ctx: Cp204ReminderContext,
+  templateConfig: Cp204ReminderTemplateConfig
+): ResolvedReminderContent {
+  const vars = buildCp204PlaceholderMap(ctx);
+  const tpl =
+    templateConfig.templates?.[ctx.reminderType] ||
+    DEFAULT_CP204_REMINDER_TEMPLATE_CONFIG.templates[ctx.reminderType];
+  const interp = (s?: string) => interpolateCp204Template(s || '', vars);
+
+  return {
+    coverTitle: interp(tpl.coverTitle),
+    salutation: interp(tpl.salutation),
+    paragraphs: (tpl.paragraphs || []).map((p) => interp(p)).filter((p) => p.trim().length > 0),
+    bulletPoints: (tpl.bulletPoints || []).map((b) => interp(b)).filter((b) => b.trim().length > 0),
+    penaltyTitle: interp(tpl.penaltyTitle),
+    penaltyText: interp(tpl.penaltyText),
+    closingSalutation: interp(tpl.closingSalutation),
+    firmSignoff: interp(tpl.firmSignoff),
+    picSignoff: interp(tpl.picSignoff),
+    enclosureNote: interp(tpl.enclosureNote),
+    signBackToFirm: interp(tpl.signBackToFirm),
+    signBackToSub: interp(tpl.signBackToSub),
+    signBackSubjectLines: (tpl.signBackSubjectLines || [])
+      .map((l) => interp(l))
+      .filter((l) => l.trim().length > 0),
+    signBackIntro: interp(tpl.signBackIntro),
+    signBackOptions: (tpl.signBackOptions || []).map((opt) => ({
+      en: interp(opt.en),
+      zh: opt.zh ? interp(opt.zh) : undefined,
+      highlight: Boolean(opt.highlight),
+    })),
+    signBackFooterTitle: interp(tpl.signBackFooterTitle),
+    signBackFooterNote: interp(tpl.signBackFooterNote),
+    signBackFooterNoteZh: tpl.signBackFooterNoteZh ? interp(tpl.signBackFooterNoteZh) : '',
+    signBackOnBehalf: interp(tpl.signBackOnBehalf),
+    signBackSignatureCaption: interp(tpl.signBackSignatureCaption),
+  };
+}
+
+function buildSignBackPageHtml(
+  ctx: Cp204ReminderContext,
+  resolved: ResolvedReminderContent,
+  isLast: boolean
+): string {
+  const replyByLong = formatIsoDateLong(ctx.replyDeadlineIso);
+
+  const subjectHtml = `
+    <div class="sb-subject">
+      ${resolved.signBackSubjectLines.map((line) => `<div>${escapeHtml(line)}</div>`).join('')}
+    </div>
+  `;
+
+  const optionsHtml = `
+    <div class="sb-intro">${escapeHtml(resolved.signBackIntro)}</div>
+    <div class="sb-options">
+      ${resolved.signBackOptions
+        .map(
+          (opt) => `
+        <div class="sb-option${opt.highlight ? ' sb-option-active' : ''}">
+          <div class="sb-box">&#9744;</div>
+          <div class="sb-opt-text">
+            <div class="sb-en">${escapeHtml(opt.en)}</div>
+            ${opt.zh ? `<div class="sb-zh">${escapeHtml(opt.zh)}</div>` : ''}
+          </div>
+        </div>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+
+  const penaltyZhHtml = resolved.signBackFooterNoteZh
+    ? `<div class="sb-zh" style="margin-top:4px;color:#92400e;">${escapeHtml(
+        resolved.signBackFooterNoteZh
+      )}</div>`
+    : '';
+
+  return `
+    <div class="signback-page${isLast ? '' : ' page-break'}">
+      <div class="sb-top-row">
+        <div>
+          <div class="sb-to-label">To:</div>
+          <div class="sb-firm">${escapeHtml(resolved.signBackToFirm)}</div>
+          ${
+            resolved.signBackToSub
+              ? `<div class="sb-firm-sub">${escapeHtml(resolved.signBackToSub)}</div>`
+              : ''
+          }
+        </div>
+        <div class="sb-ref-box">
+          <div><strong>Your Ref:</strong> <span class="mono">${escapeHtml(ctx.ourRef)}</span></div>
+          <div><strong>Reply By:</strong> ${escapeHtml(replyByLong)}</div>
+        </div>
+      </div>
+
+      <table class="summary-table" style="margin-bottom:12px;">
+        <tbody>
+          <tr>
+            <td class="lbl">Client Name &amp; SSM No.</td>
+            <td class="val"><strong>${escapeHtml(ctx.clientName)}</strong> (${escapeHtml(ctx.ssmNo)})</td>
+          </tr>
+          <tr>
+            <td class="lbl">Income Tax File No.</td>
+            <td class="val mono"><strong>${escapeHtml(ctx.tinNo)}</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      ${subjectHtml}
+      ${optionsHtml}
+
+      ${
+        resolved.signBackFooterTitle || resolved.signBackFooterNote
+          ? `
+      <div class="penalty-box" style="margin-top:12px;">
+        ${
+          resolved.signBackFooterTitle
+            ? `<div class="penalty-title">${escapeHtml(resolved.signBackFooterTitle)}</div>`
+            : ''
+        }
+        ${resolved.signBackFooterNote ? `<div>${escapeHtml(resolved.signBackFooterNote)}</div>` : ''}
+        ${penaltyZhHtml}
+      </div>
+      `
+          : ''
+      }
+
+      <div class="sb-sig-block">
+        <div class="sb-on-behalf">${escapeHtml(resolved.signBackOnBehalf)}</div>
+        <div class="sb-company-name">${escapeHtml(ctx.clientName.toUpperCase())} (${escapeHtml(
+          ctx.ssmNo
+        )})</div>
+
+        <div class="sb-sig-area">
+          <div class="sb-auth-line"></div>
+          <div class="sig-cap">${escapeHtml(resolved.signBackSignatureCaption)}</div>
+        </div>
+
+        <div class="sb-field-rows">
+          <div class="sb-field-row">
+            <span class="sb-field-lbl">Name</span>
+            <span class="sb-field-colon">:</span>
+            <span class="sb-field-line"></span>
+          </div>
+          <div class="sb-field-row">
+            <span class="sb-field-lbl">Contact No.</span>
+            <span class="sb-field-colon">:</span>
+            <span class="sb-field-line"></span>
+          </div>
+          <div class="sb-field-row">
+            <span class="sb-field-lbl">Date</span>
+            <span class="sb-field-colon">:</span>
+            <span class="sb-field-line"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function buildLetterFragmentHtml(
+  ctx: Cp204ReminderContext,
+  templateConfig: Cp204ReminderTemplateConfig,
+  isLast: boolean
+): string {
+  const resolved = resolveReminderContent(ctx, templateConfig);
+  const letterheadDataUrl = templateConfig.letterheadDataUrl || null;
   const isInitial = ctx.reminderType === 'initial';
-  const revOrdinal =
-    ctx.reminderType === 'rev6' ? '6TH' : ctx.reminderType === 'rev9' ? '9TH' : '11TH';
   const revTitle =
     ctx.reminderType === 'rev6'
       ? '6th Month'
@@ -135,7 +561,6 @@ function buildLetterFragmentHtml(ctx: Cp204ReminderContext, isLast: boolean): st
     ctx.basisPeriodEnd
   )}`;
   const activeDueLong = formatIsoDateLong(ctx.activeDueDate);
-  const replyByLong = formatIsoDateLong(ctx.replyDeadlineIso);
   const letterDateLong = formatIsoDateLong(ctx.letterDateIso);
   const accountsRange = `${formatIsoDateLong(ctx.accountsPeriodStart)} to ${formatIsoDateLong(
     ctx.accountsPeriodEnd
@@ -225,54 +650,24 @@ function buildLetterFragmentHtml(ctx: Cp204ReminderContext, isLast: boolean): st
       </tr>
     `;
 
-  const bodyParagraphsHtml = isInitial
+  const bodyParagraphsHtml = `
+    ${resolved.paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('')}
+    ${
+      resolved.bulletPoints.length > 0
+        ? `<ul class="doc-list">${resolved.bulletPoints
+            .map((b) => `<li>${escapeHtml(b)}</li>`)
+            .join('')}</ul>`
+        : ''
+    }
+  `;
+
+  const letterheadHtml = letterheadDataUrl
     ? `
-      <p>Pursuant to Section 107C(2) of the Income Tax Act 1967 ("ITA 1967"), every company is required to submit its Estimate of Tax Payable (<strong>Form CP204</strong>) via e-Filing to the Inland Revenue Board of Malaysia (LHDN) not later than <strong>30 days before the beginning of the basis period</strong> for a Year of Assessment.</p>
-      <p>Under Section 107C(3) of the ITA 1967, the estimate of tax payable for YA ${escapeHtml(
-        ctx.ya
-      )} shall not be less than <strong>85%</strong> of the revised estimate (or original estimate if no revision was made) of tax payable for the immediately preceding Year of Assessment (${escapeHtml(
-        ctx.priorYa
-      )}), unless the company qualifies for statutory SME exemption for newly commenced operations.</p>
-      <p>To enable us to prepare and submit Form CP204 before the statutory deadline of <strong>${escapeHtml(
-        activeDueLong
-      )}</strong>, kindly review the particulars above and return the confirmation slip below on or before <strong>${escapeHtml(
-        replyByLong
-      )}</strong>.</p>
+      <div class="letterhead-img-wrap">
+        <img src="${escapeHtml(letterheadDataUrl)}" alt="Wang &amp; Partners PLT Letterhead" class="letterhead-img" />
+      </div>
     `
     : `
-      <p>Pursuant to Section 107C(7) of the Income Tax Act 1967 ("ITA 1967"), a company may revise its Estimate of Tax Payable (<strong>Form CP204A</strong>) in the <strong>6th month</strong>, <strong>9th month</strong>, and/or <strong>11th month</strong> of the basis period for the Year of Assessment.</p>
-      <p>As your company is approaching the <strong>${escapeHtml(
-        revTitle
-      )} CP204A revision deadline (${escapeHtml(
-        activeDueLong
-      )})</strong>, please furnish us with the following documents on or before <strong>${escapeHtml(
-        replyByLong
-      )}</strong> to evaluate whether an upward or downward revision is required:</p>
-      <ul class="doc-list">
-        <li>Management Profit &amp; Loss Statement for the ${
-          ctx.accountsMonthsCount
-        }-month period from <strong>${escapeHtml(accountsRange)}</strong>;</li>
-        <li>Fixed Asset Listing (additions and disposals with acquisition dates &amp; costs) for the period <strong>${escapeHtml(
-          accountsRange
-        )}</strong>; and</li>
-        <li>Projected income / profit forecast for the remaining months up to <strong>${escapeHtml(
-          formatIsoDateLong(ctx.basisPeriodEnd)
-        )}</strong>.</li>
-      </ul>
-    `;
-
-  const replySlipOptionHtml = isInitial
-    ? `<div class="slip-line">Confirmed Estimate of Tax Payable for YA ${escapeHtml(
-        ctx.ya
-      )}: <strong>RM ___________________________</strong></div>`
-    : `<div class="slip-line">&#9744; Retain current effective estimate of <strong>${escapeHtml(
-        formatCurrencyRM(ctx.currentEstimatedTax)
-      )}</strong> &nbsp;&nbsp;&nbsp; &#9744; Revise estimate for YA ${escapeHtml(
-        ctx.ya
-      )} to: <strong>RM ______________________</strong></div>`;
-
-  return `
-    <div class="letter-page${isLast ? '' : ' page-break'}">
       <div class="letterhead">
         <div class="lh-left">
           <div class="firm-name">WANG &amp; PARTNERS PLT</div>
@@ -283,6 +678,11 @@ function buildLetterFragmentHtml(ctx: Cp204ReminderContext, isLast: boolean): st
           <div>Malaysia Income Tax Practice</div>
         </div>
       </div>
+    `;
+
+  const coveringLetterHtml = `
+    <div class="letter-page page-break">
+      ${letterheadHtml}
 
       <div class="meta-grid">
         <div><strong>Our Ref:</strong> <span class="mono">${escapeHtml(ctx.ourRef)}</span></div>
@@ -304,18 +704,10 @@ function buildLetterFragmentHtml(ctx: Cp204ReminderContext, isLast: boolean): st
         </div>
       </div>
 
-      <div class="salutation">Dear Sir / Madam,</div>
+      <div class="salutation">${escapeHtml(resolved.salutation)}</div>
 
       <div class="subject-line">
-        ${
-          isInitial
-            ? `RE: SUBMISSION OF ESTIMATE OF TAX PAYABLE (FORM CP204) FOR YEAR OF ASSESSMENT ${escapeHtml(
-                ctx.ya
-              )}`
-            : `RE: REVISION OF ESTIMATE OF TAX PAYABLE (FORM CP204A — ${escapeHtml(
-                revOrdinal
-              )} MONTH) FOR YEAR OF ASSESSMENT ${escapeHtml(ctx.ya)}`
-        }
+        ${escapeHtml(resolved.coverTitle)}
       </div>
 
       <table class="summary-table">
@@ -328,53 +720,46 @@ function buildLetterFragmentHtml(ctx: Cp204ReminderContext, isLast: boolean): st
         ${bodyParagraphsHtml}
       </div>
 
+      ${
+        resolved.penaltyTitle || resolved.penaltyText
+          ? `
       <div class="penalty-box">
-        <div class="penalty-title">Important Statutory Notice — 30% Variance &amp; 10% Tax Increase (Section 107C(9)/(10) ITA 1967)</div>
-        <div>Where the actual tax payable for YA ${escapeHtml(
-          ctx.ya
-        )} exceeds the estimated or revised tax payable by more than <strong>30%</strong>, a <strong>10% tax increase (penalty)</strong> will be imposed by LHDN on the difference exceeding 30% of the actual tax payable. Timely review and revision under Form CP204A helps mitigate exposure to underestimate penalties.</div>
+        ${resolved.penaltyTitle ? `<div class="penalty-title">${escapeHtml(resolved.penaltyTitle)}</div>` : ''}
+        ${resolved.penaltyText ? `<div>${escapeHtml(resolved.penaltyText)}</div>` : ''}
       </div>
+      `
+          : ''
+      }
 
       <div class="signoff-block">
-        <div>Yours faithfully,</div>
-        <div class="firm-sign">For and on behalf of WANG &amp; PARTNERS PLT</div>
-        <div class="pic-sign">Tax Compliance Team (PIC: ${escapeHtml(ctx.pic || 'Tax Department')})</div>
-        <div class="computer-note">This is a computer-generated reminder letter from Wang &amp; Partners PLT Tax Practice Management System.</div>
-      </div>
-
-      <div class="reply-slip">
-        <div class="slip-title">CLIENT CONFIRMATION &amp; AUTHORISED SIGNATORY</div>
-        <div class="slip-meta">To: Wang &amp; Partners PLT &nbsp;|&nbsp; Ref: <span class="mono">${escapeHtml(
-          ctx.ourRef
-        )}</span> &nbsp;|&nbsp; Please return by <strong>${escapeHtml(replyByLong)}</strong></div>
-        ${replySlipOptionHtml}
-        <div class="sig-grid">
-          <div>
-            <div class="sig-line"></div>
-            <div class="sig-cap">Authorised Signatory &amp; Company Stamp</div>
-          </div>
-          <div>
-            <div class="sig-line"></div>
-            <div class="sig-cap">Name &amp; Designation</div>
-          </div>
-          <div>
-            <div class="sig-line"></div>
-            <div class="sig-cap">Date</div>
-          </div>
-        </div>
+        <div>${escapeHtml(resolved.closingSalutation)}</div>
+        <div class="firm-sign">${escapeHtml(resolved.firmSignoff)}</div>
+        <div class="pic-sign">${escapeHtml(resolved.picSignoff)}</div>
+        ${
+          resolved.enclosureNote
+            ? `<div class="computer-note">${escapeHtml(resolved.enclosureNote)}</div>`
+            : ''
+        }
       </div>
     </div>
   `;
+
+  return `${coveringLetterHtml}\n${buildSignBackPageHtml(ctx, resolved, isLast)}`;
 }
 
-function buildPrintableLettersDocument(contexts: Cp204ReminderContext[]): string {
+function buildPrintableLettersDocument(
+  contexts: Cp204ReminderContext[],
+  templateConfig: Cp204ReminderTemplateConfig
+): string {
   const title =
     contexts.length === 1
       ? `${contexts[0].clientName} — ${getReminderTypeLabel(contexts[0].reminderType)} Reminder (YA ${contexts[0].ya})`
       : `Wang & Partners PLT — CP204 Monthly Reminder Letters (${contexts.length})`;
 
   const bodyHtml = contexts
-    .map((ctx, idx) => buildLetterFragmentHtml(ctx, idx === contexts.length - 1))
+    .map((ctx, idx) =>
+      buildLetterFragmentHtml(ctx, templateConfig, idx === contexts.length - 1)
+    )
     .join('\n');
 
   return `<!doctype html>
@@ -399,6 +784,19 @@ function buildPrintableLettersDocument(contexts: Cp204ReminderContext[]): string
     .page-break {
       page-break-after: always;
       break-after: page;
+    }
+    .letterhead-img-wrap {
+      margin-bottom: 10px;
+      padding-bottom: 6px;
+      border-bottom: 1.5px solid #cbd5e1;
+    }
+    .letterhead-img {
+      display: block;
+      max-width: 100%;
+      max-height: 36mm;
+      width: auto;
+      height: auto;
+      object-fit: contain;
     }
     .letterhead {
       display: flex;
@@ -578,6 +976,144 @@ function buildPrintableLettersDocument(contexts: Cp204ReminderContext[]): string
       font-size: 8.5px;
       color: #475569;
     }
+    .signback-page {
+      width: 100%;
+      padding-top: 2px;
+    }
+    .sb-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+    .sb-to-label {
+      font-size: 9.5px;
+      color: #475569;
+      font-weight: 600;
+    }
+    .sb-firm {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      color: #0f172a;
+    }
+    .sb-firm-sub {
+      font-size: 9px;
+      color: #0f766e;
+      font-weight: 600;
+    }
+    .sb-ref-box {
+      text-align: right;
+      font-size: 9.5px;
+      color: #1e293b;
+      line-height: 1.5;
+    }
+    .sb-subject {
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      border-bottom: 1.5px solid #334155;
+      padding-bottom: 6px;
+      margin-bottom: 10px;
+      line-height: 1.45;
+    }
+    .sb-intro {
+      font-size: 10px;
+      color: #1e293b;
+      margin-bottom: 10px;
+    }
+    .sb-options {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sb-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      background: #ffffff;
+    }
+    .sb-option-active {
+      border-color: #0f766e;
+      background: #f0fdfa;
+    }
+    .sb-box {
+      font-size: 14px;
+      line-height: 1.1;
+      color: #0f172a;
+      flex-shrink: 0;
+    }
+    .sb-opt-text {
+      flex: 1;
+    }
+    .sb-en {
+      font-size: 9.8px;
+      color: #0f172a;
+      line-height: 1.45;
+    }
+    .sb-zh {
+      font-size: 9.2px;
+      color: #334155;
+      margin-top: 2px;
+      line-height: 1.4;
+    }
+    .sb-sig-block {
+      margin-top: 16px;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 12px 14px;
+      background: #f8fafc;
+      page-break-inside: avoid;
+    }
+    .sb-on-behalf {
+      font-size: 10px;
+      color: #334155;
+    }
+    .sb-company-name {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #0f172a;
+      margin-top: 2px;
+    }
+    .sb-sig-area {
+      margin-top: 26px;
+      max-width: 260px;
+    }
+    .sb-auth-line {
+      border-bottom: 1px solid #0f172a;
+      height: 18px;
+      margin-bottom: 3px;
+    }
+    .sb-field-rows {
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      max-width: 380px;
+    }
+    .sb-field-row {
+      display: flex;
+      align-items: flex-end;
+      font-size: 9.8px;
+      color: #1e293b;
+    }
+    .sb-field-lbl {
+      width: 78px;
+      font-weight: 600;
+    }
+    .sb-field-colon {
+      width: 12px;
+    }
+    .sb-field-line {
+      flex: 1;
+      border-bottom: 1px solid #475569;
+      height: 14px;
+    }
   </style>
 </head>
 <body>
@@ -586,13 +1122,18 @@ function buildPrintableLettersDocument(contexts: Cp204ReminderContext[]): string
 </html>`;
 }
 
-function downloadReminderLetterPdf(ctx: Cp204ReminderContext): void {
+async function downloadReminderLetterPdf(
+  ctx: Cp204ReminderContext,
+  templateConfig: Cp204ReminderTemplateConfig
+): Promise<void> {
   try {
+    const resolved = resolveReminderContent(ctx, templateConfig);
+    const letterheadDataUrl = templateConfig.letterheadDataUrl || null;
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageW = 210;
     const marginX = 16;
     const contentW = pageW - marginX * 2;
-    let y = 16;
+    let y = 14;
 
     const isInitial = ctx.reminderType === 'initial';
     const revTitle =
@@ -606,32 +1147,73 @@ function downloadReminderLetterPdf(ctx: Cp204ReminderContext): void {
     )}`;
     const activeDueLong = formatIsoDateLong(ctx.activeDueDate);
     const replyByLong = formatIsoDateLong(ctx.replyDeadlineIso);
+    const fyeLong = formatIsoDateLong(ctx.basisPeriodEnd);
     const accountsRange = `${formatIsoDateLong(ctx.accountsPeriodStart)} to ${formatIsoDateLong(
       ctx.accountsPeriodEnd
     )}`;
 
-    // Letterhead
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(15);
-    doc.setTextColor(15, 23, 42);
-    doc.text('WANG & PARTNERS PLT', marginX, y);
+    const ensurePageSpace = (neededMm: number) => {
+      if (y + neededMm > 282) {
+        doc.addPage();
+        y = 16;
+      }
+    };
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(15, 118, 110);
-    doc.text('TAX COMPLIANCE DIVISION', pageW - marginX, y, { align: 'right' });
+    // =========================================================================
+    // PAGE 1 — COVERING LETTER
+    // =========================================================================
+    let renderedImageLetterhead = false;
+    if (letterheadDataUrl) {
+      const metrics = await loadImageMetrics(letterheadDataUrl);
+      if (metrics) {
+        const maxH = 34;
+        let drawW = contentW;
+        let drawH = (contentW * metrics.height) / metrics.width;
+        if (drawH > maxH) {
+          drawH = maxH;
+          drawW = (drawH * metrics.width) / metrics.height;
+        }
+        doc.addImage(
+          letterheadDataUrl,
+          getJsPdfImageFormat(letterheadDataUrl),
+          marginX,
+          y,
+          drawW,
+          drawH
+        );
+        y += drawH + 3;
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.35);
+        doc.line(marginX, y, pageW - marginX, y);
+        y += 6;
+        renderedImageLetterhead = true;
+      }
+    }
 
-    y += 4.5;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Chartered Accountants  |  Licensed Tax Agents  |  Tax Advisory & Compliance', marginX, y);
-    y += 3;
+    if (!renderedImageLetterhead) {
+      y = 16;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(15);
+      doc.setTextColor(15, 23, 42);
+      doc.text('WANG & PARTNERS PLT', marginX, y);
 
-    doc.setDrawColor(15, 118, 110);
-    doc.setLineWidth(0.7);
-    doc.line(marginX, y, pageW - marginX, y);
-    y += 6.5;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(15, 118, 110);
+      doc.text('TAX COMPLIANCE DIVISION', pageW - marginX, y, { align: 'right' });
+
+      y += 4.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Chartered Accountants  |  Licensed Tax Agents  |  Tax Advisory & Compliance', marginX, y);
+      y += 3;
+
+      doc.setDrawColor(15, 118, 110);
+      doc.setLineWidth(0.7);
+      doc.line(marginX, y, pageW - marginX, y);
+      y += 6.5;
+    }
 
     // Ref & Date
     doc.setFontSize(9.5);
@@ -675,16 +1257,13 @@ function downloadReminderLetterPdf(ctx: Cp204ReminderContext): void {
     doc.text(`SSM / Company No.: ${ctx.ssmNo}    |    Income Tax File No. (TIN): ${ctx.tinNo}`, marginX, y);
     y += 7;
 
-    doc.text('Dear Sir / Madam,', marginX, y);
+    doc.text(sanitizePdfWinAnsi(resolved.salutation || 'Dear Sir / Madam,'), marginX, y);
     y += 6;
 
     // Subject
-    const subjectText = isInitial
-      ? `RE: SUBMISSION OF ESTIMATE OF TAX PAYABLE (FORM CP204) FOR YEAR OF ASSESSMENT ${ctx.ya}`
-      : `RE: REVISION OF ESTIMATE OF TAX PAYABLE (FORM CP204A — ${revTitle.toUpperCase()}) FOR YEAR OF ASSESSMENT ${ctx.ya}`;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
-    const subjLines = doc.splitTextToSize(subjectText, contentW) as string[];
+    const subjLines = doc.splitTextToSize(sanitizePdfWinAnsi(resolved.coverTitle), contentW) as string[];
     doc.text(subjLines, marginX, y);
     y += subjLines.length * 4.5 + 1;
     doc.setDrawColor(203, 213, 225);
@@ -729,9 +1308,7 @@ function downloadReminderLetterPdf(ctx: Cp204ReminderContext): void {
           [`Active ${revTitle} Deadline`, activeDueLong],
           [
             'Required P&L & Fixed Asset Period',
-            `${accountsRange} (${ctx.accountsMonthsCount} months actual + projection to ${formatIsoDateLong(
-              ctx.basisPeriodEnd
-            )})`,
+            `${accountsRange} (${ctx.accountsMonthsCount} months actual + projection to ${fyeLong})`,
           ],
         ];
 
@@ -760,106 +1337,315 @@ function downloadReminderLetterPdf(ctx: Cp204ReminderContext): void {
 
     y += 5;
 
-    // Body paragraphs
+    // Body paragraphs & optional bullet points from active template
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.2);
     doc.setTextColor(15, 23, 42);
-    const paras = isInitial
-      ? [
-          `Pursuant to Section 107C(2) of the Income Tax Act 1967 ("ITA 1967"), every company is required to submit its Estimate of Tax Payable (Form CP204) via e-Filing to LHDN not later than 30 days before the beginning of the basis period.`,
-          `Under Section 107C(3) of the ITA 1967, the estimate of tax payable for YA ${ctx.ya} shall not be less than 85% of the revised estimate (or original estimate if no revision) for YA ${ctx.priorYa}, unless statutory SME exemption applies.`,
-          `Kindly confirm your estimated tax payable for YA ${ctx.ya} and return the confirmation slip below on or before ${replyByLong} to enable timely submission by ${activeDueLong}.`,
-        ]
-      : [
-          `Pursuant to Section 107C(7) of the Income Tax Act 1967 ("ITA 1967"), a company may revise its Estimate of Tax Payable (Form CP204A) in the 6th, 9th, and/or 11th month of its basis period.`,
-          `Ahead of the ${revTitle} CP204A deadline (${activeDueLong}), please provide your management Profit & Loss statement and Fixed Asset listing (additions/disposals) for ${accountsRange} (${ctx.accountsMonthsCount} months actual), together with projected results up to ${formatIsoDateLong(
-            ctx.basisPeriodEnd
-          )}, on or before ${replyByLong}.`,
-        ];
-
-    for (const p of paras) {
-      const lines = doc.splitTextToSize(p, contentW) as string[];
+    for (const p of resolved.paragraphs) {
+      const lines = doc.splitTextToSize(sanitizePdfWinAnsi(p), contentW) as string[];
+      ensurePageSpace(lines.length * 4.3 + 3);
       doc.text(lines, marginX, y);
       y += lines.length * 4.3 + 2.5;
     }
 
-    // 30% Variance / 10% Penalty Clause Box
-    const penaltyText = `Where actual tax payable for YA ${ctx.ya} exceeds the estimated or revised tax payable by more than 30%, a 10% tax increase (penalty) will be imposed by LHDN on the difference exceeding 30% of the actual tax payable (Section 107C(9)/(10) ITA 1967).`;
-    const penLines = doc.splitTextToSize(penaltyText, contentW - 8) as string[];
-    const penBoxH = penLines.length * 4.1 + 9;
-    doc.setFillColor(255, 251, 235);
-    doc.setDrawColor(217, 119, 6);
-    doc.setLineWidth(0.35);
-    doc.rect(marginX, y, contentW, penBoxH, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.8);
-    doc.setTextColor(146, 64, 14);
-    doc.text(
-      'Important Statutory Notice — 30% Variance & 10% Tax Increase (s.107C(9)/(10) ITA 1967)',
-      marginX + 4,
-      y + 5
-    );
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(120, 53, 15);
-    doc.text(penLines, marginX + 4, y + 9.5);
-    y += penBoxH + 6;
+    if (resolved.bulletPoints.length > 0) {
+      doc.setFontSize(9);
+      for (const b of resolved.bulletPoints) {
+        const bLines = doc.splitTextToSize(`- ${sanitizePdfWinAnsi(b)}`, contentW - 5) as string[];
+        ensurePageSpace(bLines.length * 4.2 + 2);
+        doc.text(bLines, marginX + 4, y);
+        y += bLines.length * 4.2 + 1.5;
+      }
+      y += 2;
+    }
+
+    // Statutory Penalty Clause Box
+    if (resolved.penaltyTitle || resolved.penaltyText) {
+      const penTitleLines = resolved.penaltyTitle
+        ? (doc.splitTextToSize(sanitizePdfWinAnsi(resolved.penaltyTitle), contentW - 8) as string[])
+        : [];
+      const penLines = resolved.penaltyText
+        ? (doc.splitTextToSize(sanitizePdfWinAnsi(resolved.penaltyText), contentW - 8) as string[])
+        : [];
+      const penBoxH =
+        Math.max(1, penTitleLines.length) * 4.1 + penLines.length * 4.0 + 6.5;
+      ensurePageSpace(penBoxH + 5);
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(217, 119, 6);
+      doc.setLineWidth(0.35);
+      doc.rect(marginX, y, contentW, penBoxH, 'FD');
+
+      let py = y + 4.8;
+      if (penTitleLines.length > 0) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.6);
+        doc.setTextColor(146, 64, 14);
+        doc.text(penTitleLines, marginX + 4, py);
+        py += penTitleLines.length * 4.1 + 0.8;
+      }
+      if (penLines.length > 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(120, 53, 15);
+        doc.text(penLines, marginX + 4, py);
+      }
+      y += penBoxH + 6.5;
+    }
 
     // Firm Sign-off
+    ensurePageSpace(24);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.2);
     doc.setTextColor(15, 23, 42);
-    doc.text('Yours faithfully,', marginX, y);
-    y += 5;
+    doc.text(sanitizePdfWinAnsi(resolved.closingSalutation), marginX, y);
+    y += 5.5;
     doc.setFont('helvetica', 'bold');
-    doc.text('For and on behalf of WANG & PARTNERS PLT', marginX, y);
-    y += 4.5;
+    doc.text(sanitizePdfWinAnsi(resolved.firmSignoff), marginX, y);
+    y += 4.8;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.8);
     doc.setTextColor(51, 65, 85);
-    doc.text(`Tax Compliance Team (PIC: ${ctx.pic || 'Tax Department'})`, marginX, y);
-    y += 8;
+    doc.text(sanitizePdfWinAnsi(resolved.picSignoff), marginX, y);
+    if (resolved.enclosureNote) {
+      y += 5.2;
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      const enclLines = doc.splitTextToSize(
+        sanitizePdfWinAnsi(resolved.enclosureNote),
+        contentW
+      ) as string[];
+      doc.text(enclLines, marginX, y);
+    }
 
-    // Authorised Signatory Confirmation Slip
-    const slipH = 38;
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(148, 163, 184);
-    doc.setLineWidth(0.3);
-    doc.rect(marginX, y, contentW, slipH, 'FD');
+    // =========================================================================
+    // PAGE 2 — CLIENT SIGN-BACK / CONFIRMATION SHEET
+    // =========================================================================
+    doc.addPage();
+    y = 16;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text('To:', marginX, y);
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    doc.text(sanitizePdfWinAnsi(resolved.signBackToFirm), marginX, y + 5.5);
+    if (resolved.signBackToSub) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 118, 110);
+      doc.text(sanitizePdfWinAnsi(resolved.signBackToSub), marginX, y + 9.8);
+    }
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(15, 23, 42);
-    doc.text('CLIENT CONFIRMATION & AUTHORISED SIGNATORY', marginX + 4, y + 5.5);
+    doc.text(`Your Ref: ${ctx.ourRef}`, pageW - marginX, y + 3, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Reply By: ${replyByLong}`, pageW - marginX, y + 8, { align: 'right' });
+
+    y += 12.5;
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.6);
+    doc.line(marginX, y, pageW - marginX, y);
+    y += 5.5;
+
+    // Client Particulars Box
+    const sbParticulars: Array<[string, string]> = [
+      ['Client Name & SSM No.', `${ctx.clientName} (${ctx.ssmNo})`],
+      ['Income Tax File No.', ctx.tinNo],
+    ];
+    doc.setFontSize(8.8);
+    for (const [lbl, val] of sbParticulars) {
+      const vLines = doc.splitTextToSize(val, col2W - 4) as string[];
+      const rowH = Math.max(1, vLines.length) * 4.2 + 3.2;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.3);
+      doc.rect(marginX, y, col1W, rowH, 'FD');
+      doc.rect(marginX + col1W, y, col2W, rowH, 'S');
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(51, 65, 85);
+      doc.text(lbl, marginX + 2, y + 4.4);
+      doc.setTextColor(15, 23, 42);
+      doc.text(vLines, marginX + col1W + 2, y + 4.4);
+      y += rowH;
+    }
+
+    y += 6;
+
+    // Sign-Back Subject Heading
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    resolved.signBackSubjectLines.forEach((line, idx) => {
+      const sLines = doc.splitTextToSize(sanitizePdfWinAnsi(line), contentW) as string[];
+      doc.text(sLines, marginX, y);
+      y += sLines.length * 4.5 + (idx === resolved.signBackSubjectLines.length - 1 ? 1.5 : 0.4);
+    });
+    doc.setDrawColor(51, 65, 85);
+    doc.setLineWidth(0.45);
+    doc.line(marginX, y, pageW - marginX, y);
+    y += 5.5;
+
+    // Intro instruction
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    doc.setTextColor(30, 41, 59);
+    const sbIntroLines = doc.splitTextToSize(
+      sanitizePdfWinAnsi(resolved.signBackIntro),
+      contentW
+    ) as string[];
+    doc.text(sbIntroLines, marginX, y);
+    y += sbIntroLines.length * 4 + 3.5;
+
+    // Option Boxes (rendered dynamically from active template config)
+    for (const opt of resolved.signBackOptions) {
+      const pdfEn = sanitizePdfWinAnsi(opt.en);
+      const enLines = doc.splitTextToSize(pdfEn, contentW - 13) as string[];
+      const zhImg = opt.zh
+        ? renderUnicodeTextToCanvasPng(opt.zh, contentW - 13, 8.2, '#334155')
+        : null;
+      const enH = enLines.length * 4.1;
+      const zhH = zhImg ? zhImg.heightMm + 1.2 : 0;
+      const boxH = Math.max(11, enH + zhH + 5.2);
+
+      ensurePageSpace(boxH + 3);
+
+      if (opt.highlight) {
+        doc.setFillColor(240, 253, 250);
+        doc.setDrawColor(15, 118, 110);
+      } else {
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(203, 213, 225);
+      }
+      doc.setLineWidth(0.32);
+      doc.rect(marginX, y, contentW, boxH, 'FD');
+
+      // Checkbox square
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.35);
+      doc.rect(marginX + 3.5, y + 3.2, 4, 4, 'S');
+
+      doc.setFont('helvetica', opt.highlight ? 'bold' : 'normal');
+      doc.setFontSize(8.6);
+      doc.setTextColor(15, 23, 42);
+      doc.text(enLines, marginX + 10.5, y + 5.9);
+
+      if (zhImg) {
+        doc.addImage(
+          zhImg.dataUrl,
+          'PNG',
+          marginX + 10.5,
+          y + 3.2 + enH + 0.8,
+          zhImg.widthMm,
+          zhImg.heightMm
+        );
+      }
+
+      y += boxH + 2.6;
+    }
+
+    y += 1.8;
+
+    // Statutory Notice on Page 2
+    if (resolved.signBackFooterTitle || resolved.signBackFooterNote || resolved.signBackFooterNoteZh) {
+      const sbPenTitleLines = resolved.signBackFooterTitle
+        ? (doc.splitTextToSize(
+            sanitizePdfWinAnsi(resolved.signBackFooterTitle),
+            contentW - 8
+          ) as string[])
+        : [];
+      const sbPenLines = resolved.signBackFooterNote
+        ? (doc.splitTextToSize(
+            sanitizePdfWinAnsi(resolved.signBackFooterNote),
+            contentW - 8
+          ) as string[])
+        : [];
+      const sbPenZhImg = resolved.signBackFooterNoteZh
+        ? renderUnicodeTextToCanvasPng(resolved.signBackFooterNoteZh, contentW - 8, 7.8, '#92400e')
+        : null;
+      const sbPenBoxH =
+        sbPenTitleLines.length * 4.0 +
+        sbPenLines.length * 3.9 +
+        5.5 +
+        (sbPenZhImg ? sbPenZhImg.heightMm + 1.5 : 0);
+
+      ensurePageSpace(sbPenBoxH + 5);
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(217, 119, 6);
+      doc.setLineWidth(0.35);
+      doc.rect(marginX, y, contentW, sbPenBoxH, 'FD');
+
+      let spy = y + 4.6;
+      if (sbPenTitleLines.length > 0) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.3);
+        doc.setTextColor(146, 64, 14);
+        doc.text(sbPenTitleLines, marginX + 4, spy);
+        spy += sbPenTitleLines.length * 4.0 + 0.4;
+      }
+      if (sbPenLines.length > 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.1);
+        doc.setTextColor(120, 53, 15);
+        doc.text(sbPenLines, marginX + 4, spy);
+        spy += sbPenLines.length * 3.9;
+      }
+      if (sbPenZhImg) {
+        doc.addImage(
+          sbPenZhImg.dataUrl,
+          'PNG',
+          marginX + 4,
+          spy + 0.4,
+          sbPenZhImg.widthMm,
+          sbPenZhImg.heightMm
+        );
+      }
+      y += sbPenBoxH + 5.5;
+    }
+
+    // "For and on behalf of the Company" Signatory Block
+    const sigBoxH = 56;
+    ensurePageSpace(sigBoxH + 4);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.rect(marginX, y, contentW, sigBoxH, 'FD');
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
-    doc.setTextColor(71, 85, 105);
-    doc.text(
-      `To: Wang & Partners PLT  |  Ref: ${ctx.ourRef}  |  Please reply by ${replyByLong}`,
-      marginX + 4,
-      y + 10.2
-    );
-
     doc.setFontSize(9);
+    doc.setTextColor(51, 65, 85);
+    doc.text(sanitizePdfWinAnsi(resolved.signBackOnBehalf), marginX + 5, y + 6.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
-    const slipLine = isInitial
-      ? `Confirmed Estimate of Tax Payable for YA ${ctx.ya}:  RM ____________________________`
-      : `[  ] Retain current estimate (${formatCurrencyRM(
-          ctx.currentEstimatedTax
-        )})    [  ] Revise YA ${ctx.ya} estimate to: RM ___________________`;
-    doc.text(slipLine, marginX + 4, y + 17.5);
+    doc.text(`${ctx.clientName.toUpperCase()} (${ctx.ssmNo})`, marginX + 5, y + 11.5);
 
-    const sigY = y + 30;
-    doc.setDrawColor(51, 65, 85);
-    doc.line(marginX + 4, sigY, marginX + 68, sigY);
-    doc.line(marginX + 76, sigY, marginX + 132, sigY);
-    doc.line(marginX + 140, sigY, marginX + contentW - 4, sigY);
-
-    doc.setFontSize(7.8);
+    // Authorised Signatory line
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.35);
+    doc.line(marginX + 5, y + 27, marginX + 82, y + 27);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
-    doc.text('Authorised Signatory & Company Stamp', marginX + 4, sigY + 4);
-    doc.text('Name & Designation', marginX + 76, sigY + 4);
-    doc.text('Date', marginX + 140, sigY + 4);
+    doc.text(sanitizePdfWinAnsi(resolved.signBackSignatureCaption), marginX + 5, y + 31);
+
+    // Name / Contact No / Date rows
+    const sigFields = ['Name', 'Contact No.', 'Date'];
+    let fy = y + 38;
+    doc.setFontSize(8.8);
+    for (const fieldLbl of sigFields) {
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      doc.text(fieldLbl, marginX + 5, fy);
+      doc.text(':', marginX + 27, fy);
+      doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.28);
+      doc.line(marginX + 30, fy + 0.6, marginX + 112, fy + 0.6);
+      fy += 6.5;
+    }
 
     const safeCode = ctx.clientCode.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'Client';
     const filename = `WP_CP204_Reminder_${safeCode}_YA${ctx.ya}_${ctx.reminderType}.pdf`;
@@ -884,12 +1670,26 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
   defaultDueMonth,
   onClose,
 }) => {
+  const { isAdmin } = useAuth();
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const currentYm = useMemo(() => todayIso.slice(0, 7), [todayIso]);
 
   const [letterDateIso, setLetterDateIso] = useState(todayIso);
   const [previewTab, setPreviewTab] = useState<'letter' | 'email'>('letter');
   const [copiedEmail, setCopiedEmail] = useState(false);
+
+  // Versioned template config & optional covering letterhead image (persisted in localStorage)
+  const initialStoredTemplate = useMemo(() => loadStoredTemplateConfig(), []);
+  const [templateConfig, setTemplateConfig] = useState<Cp204ReminderTemplateConfig>(
+    initialStoredTemplate.config
+  );
+  const [isCustomTemplate, setIsCustomTemplate] = useState<boolean>(
+    initialStoredTemplate.isCustom
+  );
+  const letterheadInputRef = useRef<HTMLInputElement | null>(null);
+  const templateJsonInputRef = useRef<HTMLInputElement | null>(null);
+
+  const letterheadDataUrl = templateConfig.letterheadDataUrl || null;
 
   // Single-mode reminder type selector
   const [singleReminderType, setSingleReminderType] = useState<Cp204ReminderType>('initial');
@@ -911,6 +1711,11 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
     setPreviewTab('letter');
     setCopiedEmail(false);
     setManualPriorOverride('');
+
+    // Re-read latest stored template config whenever modal opens
+    const latest = loadStoredTemplateConfig();
+    setTemplateConfig(latest.config);
+    setIsCustomTemplate(latest.isCustom);
 
     if (mode === 'single' && singleRecord) {
       const matchedClient =
@@ -1182,16 +1987,133 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
     manualPriorOverride,
   ]);
 
+  const activeResolved = useMemo(
+    () => (activeContext ? resolveReminderContent(activeContext, templateConfig) : null),
+    [activeContext, templateConfig]
+  );
+
   const emailData = useMemo(
-    () => (activeContext ? buildCp204ReminderEmailText(activeContext) : null),
-    [activeContext]
+    () => (activeContext ? buildCp204ReminderEmailText(activeContext, templateConfig) : null),
+    [activeContext, templateConfig]
   );
 
   if (!open) return null;
 
+  const handleLetterheadUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isAdmin) return;
+    const validType =
+      ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
+      /\.(png|jpe?g|webp)$/i.test(file.name);
+    if (!validType) {
+      showToast('Please upload a PNG, JPG, or WebP letterhead image.', 'warning', 3200);
+      return;
+    }
+    try {
+      const normalizedDataUrl = await readAndNormalizeLetterheadFile(file);
+      const nextConfig: Cp204ReminderTemplateConfig = {
+        ...templateConfig,
+        letterheadDataUrl: normalizedDataUrl,
+        updatedAt: todayIso,
+      };
+      const saved = saveStoredTemplateConfig(nextConfig);
+      setTemplateConfig(nextConfig);
+      setIsCustomTemplate(true);
+      if (saved) {
+        showToast('Covering letterhead saved to active template.', 'success', 2600);
+      } else {
+        showToast(
+          'Letterhead loaded for this session (browser storage quota exceeded for persistence).',
+          'warning',
+          3600
+        );
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to load letterhead image.',
+        'error',
+        3400
+      );
+    }
+  };
+
+  const handleClearLetterheadOnly = () => {
+    if (!isAdmin) return;
+    const nextConfig: Cp204ReminderTemplateConfig = {
+      ...templateConfig,
+      letterheadDataUrl: null,
+      updatedAt: todayIso,
+    };
+    saveStoredTemplateConfig(nextConfig);
+    setTemplateConfig(nextConfig);
+    showToast('Cleared covering letterhead image (using default text header).', 'info', 2400);
+  };
+
+  const handleExportTemplateJson = () => {
+    if (!isAdmin) return;
+    const exportPayload: Cp204ReminderTemplateConfig = {
+      ...templateConfig,
+      schemaVersion: 1,
+      availablePlaceholders: CP204_TEMPLATE_PLACEHOLDERS,
+    };
+    const jsonStr = JSON.stringify(exportPayload, null, 2);
+    const safeVer = (templateConfig.version || 'v2026-12').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const filename = `WP_CP204_Reminder_Template_${safeVer}.json`;
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    triggerBlobDownload(blob, filename);
+    showToast(`Exported ${filename}`, 'success', 2800);
+  };
+
+  const handleUploadTemplateJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isAdmin) return;
+    if (!file.name.toLowerCase().endsWith('.json') && file.type !== 'application/json') {
+      showToast('Please select a valid .json template file.', 'warning', 3200);
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const { config, error } = parseAndValidateCp204TemplateConfig(parsed);
+      if (!config || error) {
+        showToast(error || 'Invalid template JSON structure.', 'error', 4200);
+        return;
+      }
+      const saved = saveStoredTemplateConfig(config);
+      setTemplateConfig(config);
+      setIsCustomTemplate(true);
+      if (saved) {
+        showToast(`Active template updated to ${config.version}.`, 'success', 3000);
+      } else {
+        showToast(
+          `Loaded template ${config.version} for this session (browser storage quota exceeded).`,
+          'warning',
+          4000
+        );
+      }
+    } catch (err) {
+      showToast(
+        `Failed to parse template JSON: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+        4200
+      );
+    }
+  };
+
+  const handleResetDefaultTemplate = () => {
+    if (!isAdmin) return;
+    clearStoredTemplateConfig();
+    const freshDefault = cloneDefaultCp204TemplateConfig();
+    setTemplateConfig(freshDefault);
+    setIsCustomTemplate(false);
+    showToast(`Reset to built-in default template (${freshDefault.version}).`, 'info', 2800);
+  };
+
   const handlePrintActive = () => {
     if (!activeContext) return;
-    printHtml(buildPrintableLettersDocument([activeContext]));
+    printHtml(buildPrintableLettersDocument([activeContext], templateConfig));
   };
 
   const handlePrintAllMatched = () => {
@@ -1205,7 +2127,7 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
         letterDateIso
       )
     );
-    printHtml(buildPrintableLettersDocument(allContexts));
+    printHtml(buildPrintableLettersDocument(allContexts, templateConfig));
   };
 
   const handleCopyEmail = async () => {
@@ -1221,12 +2143,6 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
   };
 
   const isInitial = activeContext?.reminderType === 'initial';
-  const revTitle =
-    activeContext?.reminderType === 'rev6'
-      ? '6th Month'
-      : activeContext?.reminderType === 'rev9'
-      ? '9th Month'
-      : '11th Month';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 no-print">
@@ -1234,11 +2150,27 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
         {/* Modal Header */}
         <div className="shrink-0 px-5 py-3 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display font-bold text-sm text-slate-900 flex items-center gap-2">
+            <h3 className="font-display font-bold text-sm text-slate-900 flex flex-wrap items-center gap-2">
               <Mail className="w-4 h-4 text-teal-700" />
-              {mode === 'single'
-                ? 'CP204 / CP204A Reminder Letter & Email Generator'
-                : 'Generate Monthly CP204 / CP204A Reminders'}
+              <span>
+                {mode === 'single'
+                  ? 'CP204 / CP204A Reminder Letter & Email Generator'
+                  : 'Generate Monthly CP204 / CP204A Reminders'}
+              </span>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                  isCustomTemplate
+                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                    : 'bg-teal-50 text-teal-800 border-teal-200'
+                }`}
+                title={
+                  templateConfig.notes ||
+                  `Active reminder letter template version (${templateConfig.version})`
+                }
+              >
+                Template {templateConfig.version}
+                {isCustomTemplate ? ' · Custom' : ''}
+              </span>
             </h3>
             <p className="text-[11px] text-slate-500">
               Wang &amp; Partners PLT formal letterhead &amp; covering email auto-filled from Client Master and CP204 records
@@ -1265,9 +2197,9 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => downloadReminderLetterPdf(activeContext)}
+                  onClick={() => void downloadReminderLetterPdf(activeContext, templateConfig)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md cursor-pointer"
-                  title="Download current letter as an A4 PDF file"
+                  title="Download current letter + sign-back confirmation as an A4 PDF file"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Save PDF
@@ -1303,6 +2235,86 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Admin-Only Template Version & Letterhead Management Strip */}
+        {isAdmin && (
+          <div className="shrink-0 px-5 py-1.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 text-slate-600">
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+              <span className="font-semibold text-slate-700">Admin Template Control:</span>
+              <span className="text-slate-500 hidden sm:inline">
+                Export JSON to update clauses or version label, then upload to apply immediately.
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                ref={letterheadInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => void handleLetterheadUpload(e)}
+                className="hidden"
+              />
+              <input
+                ref={templateJsonInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleUploadTemplateJson(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => letterheadInputRef.current?.click()}
+                className={`inline-flex items-center gap-1 h-[26px] px-2 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                  letterheadDataUrl
+                    ? 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+                title="Upload Wang & Partners PLT covering letterhead image (PNG, JPG, or WebP)"
+              >
+                <ImagePlus className="w-3 h-3" />
+                {letterheadDataUrl ? 'Change Letterhead' : 'Upload Letterhead'}
+              </button>
+              {letterheadDataUrl && (
+                <button
+                  type="button"
+                  onClick={handleClearLetterheadOnly}
+                  className="inline-flex items-center gap-1 h-[26px] px-2 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
+                  title="Remove uploaded letterhead image"
+                >
+                  Clear Image
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportTemplateJson}
+                className="inline-flex items-center gap-1 h-[26px] px-2.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
+                title="Export the current CP204 / CP204A template configuration as a versioned JSON file"
+              >
+                <Download className="w-3 h-3 text-teal-700" />
+                Export Template JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => templateJsonInputRef.current?.click()}
+                className="inline-flex items-center gap-1 h-[26px] px-2.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded cursor-pointer"
+                title="Upload a new CP204 / CP204A template JSON version"
+              >
+                <Upload className="w-3 h-3" />
+                Upload Template JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleResetDefaultTemplate}
+                disabled={!isCustomTemplate && !letterheadDataUrl}
+                className="inline-flex items-center gap-1 h-[26px] px-2 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed rounded cursor-pointer"
+                title="Reset to built-in default template (v2026-12)"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Default
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Controls Bar (Monthly Filters OR Single Mode Type Switcher) */}
         <div className="shrink-0 px-5 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2.5 text-xs">
@@ -1388,7 +2400,7 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
           )}
 
           {/* Letter Date & Preview Mode Switcher */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
               <span>Letter Date:</span>
               <input
@@ -1545,7 +2557,7 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
 
           {/* Right Preview Area */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
-            {!activeContext || !emailData ? (
+            {!activeContext || !activeResolved || !emailData ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-500">
                 Select a CP204 record from the list to preview its reminder letter and covering email.
               </div>
@@ -1580,23 +2592,33 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
                   </div>
                 )}
 
-                {/* Formal A4 Paper Letterhead Preview */}
+                {/* Page 1: Formal A4 Paper Covering Letter Preview */}
                 <div className="bg-white border border-slate-200 rounded-lg shadow-sm p-6 sm:p-8 text-xs text-slate-900 space-y-4">
-                  {/* Wang & Partners PLT Letterhead */}
-                  <div className="flex flex-wrap items-end justify-between gap-2 pb-3 border-b-2 border-teal-700">
-                    <div>
-                      <div className="font-display font-extrabold text-base tracking-wide text-slate-900">
-                        WANG &amp; PARTNERS PLT
+                  {/* Wang & Partners PLT Letterhead (Uploaded Image or Default Text) */}
+                  {letterheadDataUrl ? (
+                    <div className="pb-2.5 border-b border-slate-200">
+                      <img
+                        src={letterheadDataUrl}
+                        alt="Wang & Partners PLT Letterhead"
+                        className="max-w-full max-h-36 w-auto h-auto object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-end justify-between gap-2 pb-3 border-b-2 border-teal-700">
+                      <div>
+                        <div className="font-display font-extrabold text-base tracking-wide text-slate-900">
+                          WANG &amp; PARTNERS PLT
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          Chartered Accountants &bull; Licensed Tax Agents &bull; Tax Advisory &amp; Compliance
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        Chartered Accountants &bull; Licensed Tax Agents &bull; Tax Advisory &amp; Compliance
+                      <div className="text-right text-[10px] font-semibold text-teal-800">
+                        <div>TAX COMPLIANCE DIVISION</div>
+                        <div className="font-normal text-slate-500">Malaysia Income Tax Practice</div>
                       </div>
                     </div>
-                    <div className="text-right text-[10px] font-semibold text-teal-800">
-                      <div>TAX COMPLIANCE DIVISION</div>
-                      <div className="font-normal text-slate-500">Malaysia Income Tax Practice</div>
-                    </div>
-                  </div>
+                  )}
 
                   {/* Ref & Date */}
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1638,13 +2660,11 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
                     </div>
                   </div>
 
-                  <div>Dear Sir / Madam,</div>
+                  <div>{activeResolved.salutation}</div>
 
                   {/* Subject */}
                   <div className="font-bold text-xs uppercase text-slate-900 pb-1.5 border-b border-slate-200">
-                    {isInitial
-                      ? `RE: SUBMISSION OF ESTIMATE OF TAX PAYABLE (FORM CP204) FOR YEAR OF ASSESSMENT ${activeContext.ya}`
-                      : `RE: REVISION OF ESTIMATE OF TAX PAYABLE (FORM CP204A — ${revTitle.toUpperCase()}) FOR YEAR OF ASSESSMENT ${activeContext.ya}`}
+                    {activeResolved.coverTitle}
                   </div>
 
                   {/* Key Particulars Table */}
@@ -1772,137 +2792,204 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
                     </table>
                   </div>
 
-                  {/* Narrative Body */}
-                  {isInitial ? (
-                    <div className="space-y-2 leading-relaxed text-[11.5px] text-slate-800">
-                      <p>
-                        Pursuant to Section 107C(2) of the Income Tax Act 1967 (&ldquo;ITA 1967&rdquo;),
-                        every company is required to submit its Estimate of Tax Payable (
-                        <strong>Form CP204</strong>) via e-Filing to the Inland Revenue Board of
-                        Malaysia (LHDN) not later than <strong>30 days before the beginning of the
-                        basis period</strong>.
-                      </p>
-                      <p>
-                        Under Section 107C(3) of the ITA 1967, the estimate of tax payable for YA{' '}
-                        {activeContext.ya} shall not be less than <strong>85%</strong> of the revised
-                        estimate (or original estimate if no revision was made) for YA{' '}
-                        {activeContext.priorYa}, unless statutory SME exemption applies.
-                      </p>
-                      <p>
-                        Kindly confirm your estimated tax payable for YA {activeContext.ya} and return
-                        the confirmation slip below on or before{' '}
-                        <strong className="text-teal-900">
-                          {formatIsoDateLong(activeContext.replyDeadlineIso)}
-                        </strong>{' '}
-                        to enable timely filing before{' '}
-                        <strong>{formatIsoDateLong(activeContext.activeDueDate)}</strong>.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2 leading-relaxed text-[11.5px] text-slate-800">
-                      <p>
-                        Pursuant to Section 107C(7) of the Income Tax Act 1967 (&ldquo;ITA 1967&rdquo;),
-                        a company may revise its Estimate of Tax Payable (<strong>Form CP204A</strong>
-                        ) in the 6th, 9th, and/or 11th month of its basis period.
-                      </p>
-                      <p>
-                        Ahead of your <strong>{revTitle} CP204A deadline</strong> (
-                        <strong>{formatIsoDateLong(activeContext.activeDueDate)}</strong>), please
-                        furnish the following documents on or before{' '}
-                        <strong className="text-teal-900">
-                          {formatIsoDateLong(activeContext.replyDeadlineIso)}
-                        </strong>
-                        :
-                      </p>
+                  {/* Narrative Body (driven by active template version) */}
+                  <div className="space-y-2 leading-relaxed text-[11.5px] text-slate-800">
+                    {activeResolved.paragraphs.map((p, idx) => (
+                      <p key={idx}>{p}</p>
+                    ))}
+                    {activeResolved.bulletPoints.length > 0 && (
                       <ul className="list-disc pl-5 space-y-1">
-                        <li>
-                          Management Profit &amp; Loss Statement for the{' '}
-                          {activeContext.accountsMonthsCount}-month period from{' '}
-                          <strong>
-                            {formatIsoDateLong(activeContext.accountsPeriodStart)} to{' '}
-                            {formatIsoDateLong(activeContext.accountsPeriodEnd)}
-                          </strong>
-                          ;
-                        </li>
-                        <li>
-                          Fixed Asset Listing (additions and disposals with dates &amp; costs) for
-                          the same period; and
-                        </li>
-                        <li>
-                          Projected financial results for the remaining months up to{' '}
-                          <strong>{formatIsoDateLong(activeContext.basisPeriodEnd)}</strong>.
-                        </li>
+                        {activeResolved.bulletPoints.map((b, idx) => (
+                          <li key={idx}>{b}</li>
+                        ))}
                       </ul>
+                    )}
+                  </div>
+
+                  {/* Statutory Penalty Clause */}
+                  {(activeResolved.penaltyTitle || activeResolved.penaltyText) && (
+                    <div className="p-3 rounded-md bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 text-[11px] text-amber-950 space-y-1">
+                      {activeResolved.penaltyTitle && (
+                        <div className="font-bold text-amber-900">{activeResolved.penaltyTitle}</div>
+                      )}
+                      {activeResolved.penaltyText && (
+                        <p className="leading-relaxed">{activeResolved.penaltyText}</p>
+                      )}
                     </div>
                   )}
 
-                  {/* 30% Variance / 10% Tax Increase Clause */}
-                  <div className="p-3 rounded-md bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 text-[11px] text-amber-950 space-y-1">
-                    <div className="font-bold text-amber-900">
-                      Important Statutory Notice — 30% Variance &amp; 10% Tax Increase (Section
-                      107C(9)/(10) ITA 1967)
-                    </div>
-                    <p className="leading-relaxed">
-                      Where the actual tax payable for YA {activeContext.ya} exceeds the estimated or
-                      revised tax payable by more than <strong>30%</strong>, a{' '}
-                      <strong>10% tax increase (penalty)</strong> will be imposed by LHDN on the
-                      difference exceeding 30% of the actual tax payable.
-                    </p>
-                  </div>
-
                   {/* Firm Sign-off */}
                   <div className="pt-2 space-y-1 text-[11.5px]">
-                    <div>Yours faithfully,</div>
+                    <div>{activeResolved.closingSalutation}</div>
                     <div className="font-bold text-slate-900 pt-1">
-                      For and on behalf of WANG &amp; PARTNERS PLT
+                      {activeResolved.firmSignoff}
                     </div>
-                    <div className="text-slate-600">
-                      Tax Compliance Team (PIC: {activeContext.pic || 'Tax Department'})
+                    <div className="text-slate-600">{activeResolved.picSignoff}</div>
+                    {activeResolved.enclosureNote && (
+                      <div className="pt-1 text-[10.5px] italic text-slate-500">
+                        {activeResolved.enclosureNote}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Page Divider */}
+                <div className="flex items-center gap-2 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <div className="flex-1 h-px bg-slate-300" />
+                  <span>Page 2 — Client Sign-Back / Confirmation Sheet</span>
+                  <div className="flex-1 h-px bg-slate-300" />
+                </div>
+
+                {/* Page 2: Client Sign-Back / Confirmation Page Preview */}
+                <div className="bg-white border border-slate-200 rounded-lg shadow-sm p-6 sm:p-8 text-xs text-slate-900 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b-2 border-slate-900">
+                    <div>
+                      <div className="text-[10.5px] font-semibold text-slate-500">To:</div>
+                      <div className="font-display font-extrabold text-sm tracking-wide text-slate-900">
+                        {activeResolved.signBackToFirm}
+                      </div>
+                      {activeResolved.signBackToSub && (
+                        <div className="text-[10px] font-semibold text-teal-800">
+                          {activeResolved.signBackToSub}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right text-[11px] space-y-0.5">
+                      <div>
+                        <span className="font-semibold text-slate-600">Your Ref:</span>{' '}
+                        <span className="font-mono font-semibold text-slate-900">
+                          {activeContext.ourRef}
+                        </span>
+                      </div>
+                      <div className="text-slate-600">
+                        <span className="font-semibold">Reply By:</span>{' '}
+                        {formatIsoDateLong(activeContext.replyDeadlineIso)}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Authorised Signatory Reply Slip */}
-                  <div className="mt-4 p-4 rounded-md border border-dashed border-slate-400 bg-slate-50/70 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-900">
-                        Client Confirmation &amp; Authorised Signatory
-                      </div>
-                      <div className="text-[10px] text-slate-500">
-                        Ref: <span className="font-mono">{activeContext.ourRef}</span> &middot; Reply
-                        by <strong>{formatIsoDateLong(activeContext.replyDeadlineIso)}</strong>
-                      </div>
+                  {/* Client Particulars */}
+                  <div className="border border-slate-200 rounded-md overflow-hidden">
+                    <table className="w-full text-[11px] border-collapse">
+                      <tbody className="divide-y divide-slate-200">
+                        <tr>
+                          <td className="w-[38%] px-3 py-1.5 bg-slate-50 font-semibold text-slate-700">
+                            Client Name &amp; SSM No.
+                          </td>
+                          <td className="px-3 py-1.5 text-slate-900">
+                            <strong>{activeContext.clientName}</strong> ({activeContext.ssmNo})
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="px-3 py-1.5 bg-slate-50 font-semibold text-slate-700">
+                            Income Tax File No.
+                          </td>
+                          <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
+                            {activeContext.tinNo}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Sign-Back Subject */}
+                  <div className="font-bold text-xs text-slate-900 pb-2 border-b border-slate-400 space-y-0.5">
+                    {activeResolved.signBackSubjectLines.map((line, idx) => (
+                      <div key={idx}>{line}</div>
+                    ))}
+                  </div>
+
+                  {/* Sign-Back Options */}
+                  <div className="space-y-2.5">
+                    <p className="text-[11px] text-slate-700">{activeResolved.signBackIntro}</p>
+                    <div className="space-y-2 text-[11px]">
+                      {activeResolved.signBackOptions.map((opt, idx) => (
+                        <div
+                          key={idx}
+                          className={`flex items-start gap-2.5 p-2.5 rounded-md border ${
+                            opt.highlight
+                              ? 'border-teal-500 bg-teal-50/60'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <span className="text-base leading-none text-slate-800 shrink-0 mt-0.5">
+                            &#9744;
+                          </span>
+                          <div className="space-y-0.5">
+                            <div
+                              className={`leading-snug text-slate-900 ${
+                                opt.highlight ? 'font-semibold' : ''
+                              }`}
+                            >
+                              {opt.en}
+                            </div>
+                            {opt.zh && (
+                              <div className="text-[10.5px] text-slate-600 leading-snug">
+                                {opt.zh}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                    <div className="text-[11px] text-slate-800">
-                      {isInitial ? (
-                        <span>
-                          Confirmed Estimate of Tax Payable for YA {activeContext.ya}:{' '}
-                          <strong>RM ____________________________</strong>
-                        </span>
-                      ) : (
-                        <span>
-                          &#9744; Retain current effective estimate (
-                          <strong>{formatCurrencyRM(activeContext.currentEstimatedTax)}</strong>)
-                          &nbsp;&nbsp;&nbsp;&nbsp; &#9744; Revise YA {activeContext.ya} estimate to:{' '}
-                          <strong>RM ________________________</strong>
-                        </span>
+                  </div>
+
+                  {/* Statutory Notice Footer */}
+                  {(activeResolved.signBackFooterTitle ||
+                    activeResolved.signBackFooterNote ||
+                    activeResolved.signBackFooterNoteZh) && (
+                    <div className="p-3 rounded-md bg-amber-50 border border-amber-300 border-l-4 border-l-amber-600 text-[11px] text-amber-950 space-y-1">
+                      {activeResolved.signBackFooterTitle && (
+                        <div className="font-bold text-amber-900">
+                          {activeResolved.signBackFooterTitle}
+                        </div>
+                      )}
+                      {activeResolved.signBackFooterNote && (
+                        <p className="leading-relaxed">{activeResolved.signBackFooterNote}</p>
+                      )}
+                      {activeResolved.signBackFooterNoteZh && (
+                        <p className="text-[10.5px] text-amber-900 leading-relaxed">
+                          {activeResolved.signBackFooterNoteZh}
+                        </p>
                       )}
                     </div>
-                    <div className="grid grid-cols-3 gap-5 pt-4">
-                      <div>
-                        <div className="border-b border-slate-400 h-6" />
-                        <div className="mt-1 text-[10px] text-slate-500">
-                          Authorised Signatory &amp; Company Stamp
-                        </div>
+                  )}
+
+                  {/* "For and on behalf of the Company" Signatory Block */}
+                  <div className="p-4 rounded-md border border-slate-200 bg-slate-50/80 space-y-4">
+                    <div>
+                      <div className="text-[11px] text-slate-600">
+                        {activeResolved.signBackOnBehalf}
                       </div>
-                      <div>
-                        <div className="border-b border-slate-400 h-6" />
-                        <div className="mt-1 text-[10px] text-slate-500">
-                          Name &amp; Designation
-                        </div>
+                      <div className="text-xs font-bold uppercase text-slate-900 mt-0.5">
+                        {activeContext.clientName} ({activeContext.ssmNo})
                       </div>
-                      <div>
-                        <div className="border-b border-slate-400 h-6" />
-                        <div className="mt-1 text-[10px] text-slate-500">Date</div>
+                    </div>
+
+                    <div className="pt-6 max-w-xs">
+                      <div className="border-b border-slate-800 h-6" />
+                      <div className="mt-1 text-[10px] text-slate-500">
+                        {activeResolved.signBackSignatureCaption}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 max-w-md text-[11px]">
+                      <div className="flex items-end gap-2">
+                        <span className="w-24 font-semibold text-slate-700 shrink-0">Name</span>
+                        <span className="text-slate-500">:</span>
+                        <div className="flex-1 border-b border-slate-400 h-4" />
+                      </div>
+                      <div className="flex items-end gap-2">
+                        <span className="w-24 font-semibold text-slate-700 shrink-0">
+                          Contact No.
+                        </span>
+                        <span className="text-slate-500">:</span>
+                        <div className="flex-1 border-b border-slate-400 h-4" />
+                      </div>
+                      <div className="flex items-end gap-2">
+                        <span className="w-24 font-semibold text-slate-700 shrink-0">Date</span>
+                        <span className="text-slate-500">:</span>
+                        <div className="flex-1 border-b border-slate-400 h-4" />
                       </div>
                     </div>
                   </div>
