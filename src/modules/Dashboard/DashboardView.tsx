@@ -463,10 +463,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const { paymentMetrics, duePaymentsQueue } = useMemo(() => {
     let dueThisMonthCount = 0;
     let dueThisMonthAmount = 0;
-    let collectedThisMonthAmount = 0;
-    let verifiedThisMonthAmount = 0;
+    let paidToLhdnThisMonthAmount = 0;
+    let clientCollectedPendingLhdnAmount = 0;
     let pendingFollowUpCount = 0;
     let pendingFollowUpAmount = 0;
+    let reminderSentCount = 0;
     let overdueUnpaidCount = 0;
     let overdueUnpaidAmount = 0;
 
@@ -475,26 +476,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     for (const p of taxPayments) {
       const dueDate = (p.dueDate || '').trim();
       const isDueThisMonth = dueDate.startsWith(currentYm);
+      const due = safeNum(p.amountDue);
+      const paid = safeNum(p.amountPaid);
       const outstanding = safeNum(p.outstandingAmount);
-      const isUnpaid = outstanding > 0 && p.followUpStatus !== 'Verified Paid';
+      const isPaidToLhdnDone =
+        p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid';
+      const isUnpaid = outstanding > 0 && !isPaidToLhdnDone;
       const isOverdue = isUnpaid && Boolean(dueDate) && dueDate < todayStr;
 
       if (isDueThisMonth) {
         dueThisMonthCount += 1;
-        dueThisMonthAmount += safeNum(p.amountDue);
-        const paid = safeNum(p.amountPaid);
-        collectedThisMonthAmount += paid;
-        if (p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid') {
-          verifiedThisMonthAmount += paid;
-        }
-        if (
-          isUnpaid &&
-          (p.followUpStatus === 'Pending' ||
-            p.followUpStatus === 'Reminder Sent' ||
-            p.followUpStatus === 'Partially Paid')
-        ) {
-          pendingFollowUpCount += 1;
-          pendingFollowUpAmount += outstanding;
+        dueThisMonthAmount += due;
+        if (isPaidToLhdnDone) {
+          paidToLhdnThisMonthAmount += paid > 0 ? paid : due;
+        } else {
+          if (paid > 0) {
+            clientCollectedPendingLhdnAmount += paid;
+          }
+          if (outstanding > 0) {
+            pendingFollowUpCount += 1;
+            pendingFollowUpAmount += outstanding;
+            if (p.followUpStatus === 'Reminder Sent') {
+              reminderSentCount += 1;
+            }
+          }
         }
       }
 
@@ -522,10 +527,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       paymentMetrics: {
         dueThisMonthCount,
         dueThisMonthAmount,
-        collectedThisMonthAmount,
-        verifiedThisMonthAmount,
+        paidToLhdnThisMonthAmount,
+        clientCollectedPendingLhdnAmount,
         pendingFollowUpCount,
         pendingFollowUpAmount,
+        reminderSentCount,
         overdueUnpaidCount,
         overdueUnpaidAmount,
       },
@@ -1062,79 +1068,90 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         {openPanels.payments && (
           <div>
             {/* 4-Column Monthly & Overdue Summary Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-4 border-b border-slate-200 bg-slate-50/40">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 p-3.5 border-b border-slate-200 bg-teal-50/30">
               <button
                 type="button"
                 onClick={() => onNavigate('tax-payment-monitor', { dueMonth: currentYm })}
-                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-teal-400 transition-colors"
+                className="text-left bg-white border border-teal-100 rounded-md px-3 py-2 hover:border-teal-400 transition-colors cursor-pointer"
               >
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Due This Month
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  DUE THIS MONTH
                 </div>
-                <div className="mt-1 font-mono tabular-nums text-base font-bold text-slate-900">
-                  {formatCurrencyRM(paymentMetrics.dueThisMonthAmount)}
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-500">
-                  {paymentMetrics.dueThisMonthCount} item
-                  {paymentMetrics.dueThisMonthCount === 1 ? '' : 's'} due in {currentMonthLabel}
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span className="font-mono tabular-nums text-sm font-bold text-slate-900">
+                    {formatCurrencyRM(paymentMetrics.dueThisMonthAmount)}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                    {paymentMetrics.dueThisMonthCount} item
+                    {paymentMetrics.dueThisMonthCount === 1 ? '' : 's'}
+                  </span>
                 </div>
               </button>
 
               <button
                 type="button"
                 onClick={() => onNavigate('tax-payment-monitor', { dueMonth: currentYm })}
-                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-emerald-400 transition-colors"
+                className="text-left bg-white border border-teal-100 rounded-md px-3 py-2 hover:border-emerald-400 transition-colors cursor-pointer"
               >
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Collected / Verified
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  PAID TO LHDN DONE
                 </div>
-                <div className="mt-1 font-mono tabular-nums text-base font-bold text-emerald-700">
-                  {formatCurrencyRM(paymentMetrics.collectedThisMonthAmount)}
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-500">
-                  Verified: {formatCurrencyRM(paymentMetrics.verifiedThisMonthAmount)}
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span className="font-mono tabular-nums text-sm font-bold text-emerald-700">
+                    {formatCurrencyRM(paymentMetrics.paidToLhdnThisMonthAmount)}
+                  </span>
+                  <span className="text-[10px] font-mono text-sky-700 whitespace-nowrap">
+                    Client Collected {formatCurrencyRM(paymentMetrics.clientCollectedPendingLhdnAmount)}
+                  </span>
                 </div>
               </button>
 
               <button
                 type="button"
                 onClick={() => onNavigate('tax-payment-monitor', { dueMonth: currentYm })}
-                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-amber-400 transition-colors"
+                className="text-left bg-white border border-teal-100 rounded-md px-3 py-2 hover:border-amber-400 transition-colors cursor-pointer"
               >
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Pending Follow-Up
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  PENDING FOLLOW-UP
                 </div>
-                <div
-                  className={`mt-1 font-mono tabular-nums text-base font-bold ${
-                    paymentMetrics.pendingFollowUpAmount > 0 ? 'text-amber-700' : 'text-slate-800'
-                  }`}
-                >
-                  {formatCurrencyRM(paymentMetrics.pendingFollowUpAmount)}
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-500">
-                  {paymentMetrics.pendingFollowUpCount} unpaid item
-                  {paymentMetrics.pendingFollowUpCount === 1 ? '' : 's'} this month
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span
+                    className={`font-mono tabular-nums text-sm font-bold ${
+                      paymentMetrics.pendingFollowUpAmount > 0 ? 'text-amber-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {formatCurrencyRM(paymentMetrics.pendingFollowUpAmount)}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                    {paymentMetrics.pendingFollowUpCount} item
+                    {paymentMetrics.pendingFollowUpCount === 1 ? '' : 's'}
+                    {paymentMetrics.reminderSentCount > 0
+                      ? ` (${paymentMetrics.reminderSentCount} sent)`
+                      : ''}
+                  </span>
                 </div>
               </button>
 
               <button
                 type="button"
                 onClick={() => onNavigate('tax-payment-monitor', { overdueOnly: true })}
-                className="text-left bg-white border border-slate-200 rounded-md px-3.5 py-2.5 hover:border-rose-400 transition-colors"
+                className="text-left bg-white border border-teal-100 rounded-md px-3 py-2 hover:border-rose-400 transition-colors cursor-pointer"
               >
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Overdue Unpaid
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                  OVERDUE
                 </div>
-                <div
-                  className={`mt-1 font-mono tabular-nums text-base font-bold ${
-                    paymentMetrics.overdueUnpaidCount > 0 ? 'text-rose-700' : 'text-slate-800'
-                  }`}
-                >
-                  {formatCurrencyRM(paymentMetrics.overdueUnpaidAmount)}
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-500">
-                  {paymentMetrics.overdueUnpaidCount} item
-                  {paymentMetrics.overdueUnpaidCount === 1 ? '' : 's'} past due (all months)
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span
+                    className={`font-mono tabular-nums text-sm font-bold ${
+                      paymentMetrics.overdueUnpaidCount > 0 ? 'text-rose-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {formatCurrencyRM(paymentMetrics.overdueUnpaidAmount)}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                    {paymentMetrics.overdueUnpaidCount} item
+                    {paymentMetrics.overdueUnpaidCount === 1 ? '' : 's'}
+                  </span>
                 </div>
               </button>
             </div>
