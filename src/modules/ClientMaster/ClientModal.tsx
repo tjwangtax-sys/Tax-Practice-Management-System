@@ -17,6 +17,8 @@ import {
   Building2,
   History,
   Users,
+  ArrowLeft,
+  ArrowUpRight,
 } from 'lucide-react';
 import {
   BusinessHistoryItem,
@@ -67,6 +69,7 @@ interface ClientModalProps {
   initialSection?: number;
   readOnly?: boolean;
   onClose: () => void;
+  onSelectClient?: (client: ClientRecord) => void;
   onRequestInactivate?: (client: ClientRecord) => void;
   onRequestReactivate?: (client: ClientRecord) => void;
 }
@@ -263,19 +266,27 @@ function normalizeIdToken(val?: string): string {
   return (val || '').trim().replace(/[\s-]+/g, '').toUpperCase();
 }
 
-interface IndividualClientLinkPickerProps {
-  individualClients: ClientRecord[];
+interface ClientLinkPickerProps {
+  clientOptions: ClientRecord[];
   linkedClientId?: string;
   linkedClientDocId?: string;
   disabled?: boolean;
+  triggerLabel?: string;
+  searchPlaceholder?: string;
+  emptyNoun?: string;
+  showCategoryBadge?: boolean;
   onSelect: (chosen: ClientRecord | null) => void;
 }
 
-const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
-  individualClients,
+const ClientLinkPicker: React.FC<ClientLinkPickerProps> = ({
+  clientOptions,
   linkedClientId,
   linkedClientDocId,
   disabled = false,
+  triggerLabel = 'Link Individual...',
+  searchPlaceholder = 'Search ID, Name, IC, or TIN...',
+  emptyNoun = 'Individual clients',
+  showCategoryBadge = false,
   onSelect,
 }) => {
   const [open, setOpen] = useState(false);
@@ -283,7 +294,7 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
   const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
     top: 0,
     left: 0,
-    width: 288,
+    width: 300,
   });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -300,7 +311,7 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
         spaceBelow < panelHeight && rect.top > panelHeight
           ? Math.max(8, rect.top - panelHeight - 4)
           : Math.min(window.innerHeight - panelHeight - 8, rect.bottom + 4);
-      const width = Math.max(288, Math.min(340, window.innerWidth - 24));
+      const width = Math.max(300, Math.min(360, window.innerWidth - 24));
       const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
       setCoords({ top, left, width });
     }
@@ -338,32 +349,35 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const qToken = normalizeIdToken(query);
-    if (!q) return individualClients.slice(0, 40);
-    return individualClients
+    if (!q) return clientOptions.slice(0, 50);
+    return clientOptions
       .filter((c) => {
         if (
           (c.clientId || '').toLowerCase().includes(q) ||
           (c.clientName || '').toLowerCase().includes(q) ||
           (c.personNo || '').toLowerCase().includes(q) ||
-          (c.tin || '').toLowerCase().includes(q)
+          (c.companyNo || '').toLowerCase().includes(q) ||
+          (c.tin || '').toLowerCase().includes(q) ||
+          (c.category || '').toLowerCase().includes(q)
         ) {
           return true;
         }
         if (qToken) {
           if (normalizeIdToken(c.personNo).includes(qToken)) return true;
+          if (normalizeIdToken(c.companyNo).includes(qToken)) return true;
           if (normalizeIdToken(c.tin).includes(qToken)) return true;
         }
         return false;
       })
-      .slice(0, 40);
-  }, [individualClients, query]);
+      .slice(0, 50);
+  }, [clientOptions, query]);
 
   if (isLinked) {
     return (
       <div className="flex items-center gap-1 min-w-[175px]">
         <span
           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-mono font-semibold truncate max-w-[130px]"
-          title={`Linked Individual Client: ${linkedClientId || linkedClientDocId}`}
+          title={`Linked Client: ${linkedClientId || linkedClientDocId}`}
         >
           <Link2 className="w-3 h-3 shrink-0 text-teal-600" />
           Linked: {linkedClientId || 'Client'}
@@ -373,7 +387,7 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
             type="button"
             onClick={() => onSelect(null)}
             className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded text-[10px] font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 transition-colors shrink-0"
-            title="Unlink Individual client (preserves typed details)"
+            title="Unlink client (preserves typed details)"
           >
             <Unlink className="w-2.5 h-2.5" />
             Unlink
@@ -397,7 +411,7 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
       >
         <span className="inline-flex items-center gap-1 truncate">
           <Search className="w-3 h-3 text-slate-400 shrink-0" />
-          <span className="truncate">Link Individual...</span>
+          <span className="truncate">{triggerLabel}</span>
         </span>
       </button>
 
@@ -421,7 +435,7 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search ID, Name, IC, or TIN..."
+                placeholder={searchPlaceholder}
                 className="w-full pl-7 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
               />
             </div>
@@ -440,35 +454,49 @@ const IndividualClientLinkPicker: React.FC<IndividualClientLinkPickerProps> = ({
             </button>
             {filtered.length === 0 ? (
               <div className="px-3 py-4 text-center text-[11px] text-slate-400">
-                No Individual clients match &ldquo;{query}&rdquo;.
+                No {emptyNoun} match &ldquo;{query}&rdquo;.
               </div>
             ) : (
-              filtered.map((ind) => (
-                <button
-                  key={ind.id}
-                  type="button"
-                  onClick={() => {
-                    onSelect(ind);
-                    setOpen(false);
-                  }}
-                  className="w-full px-3 py-2 text-left hover:bg-teal-50/70 transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-semibold text-teal-800 shrink-0">
-                      {ind.clientId}
-                    </span>
-                    <span className="text-[11px] font-medium text-slate-900 truncate flex-1">
-                      {ind.clientName}
-                    </span>
-                  </div>
-                  {(ind.personNo || ind.tin) && (
-                    <div className="mt-0.5 flex items-center gap-2 text-[10px] font-mono text-slate-500 truncate">
-                      {ind.personNo && <span>IC: {ind.personNo}</span>}
-                      {ind.tin && <span>TIN: {ind.tin}</span>}
+              filtered.map((opt) => {
+                const idNo = opt.personNo || opt.companyNo || '';
+                const idLabel = opt.personNo ? 'IC' : opt.companyNo ? 'SSM' : '';
+                const normCat = normalizeClientCategory(opt.category);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      onSelect(opt);
+                      setOpen(false);
+                    }}
+                    className="w-full px-3 py-2 text-left hover:bg-teal-50/70 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-teal-800 shrink-0">
+                        {opt.clientId}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-900 truncate flex-1">
+                        {opt.clientName}
+                      </span>
+                      {showCategoryBadge && (
+                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                          {normCat}
+                        </span>
+                      )}
                     </div>
-                  )}
-                </button>
-              ))
+                    {(idNo || opt.tin) && (
+                      <div className="mt-0.5 flex items-center gap-2 text-[10px] font-mono text-slate-500 truncate">
+                        {idNo && (
+                          <span>
+                            {idLabel}: {idNo}
+                          </span>
+                        )}
+                        {opt.tin && <span>TIN: {opt.tin}</span>}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
@@ -484,6 +512,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   initialSection = 1,
   readOnly = false,
   onClose,
+  onSelectClient,
   onRequestInactivate,
   onRequestReactivate,
 }) => {
@@ -506,6 +535,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   const [tab, setTab] = useState<ModalTab>('details');
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>('basic');
+  const [jumpedClient, setJumpedClient] = useState<ClientRecord | null>(null);
   const [form, setForm] = useState<ClientFormState>(() => createEmptyClient(defaultCategory));
   const [editingManualYaId, setEditingManualYaId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -513,39 +543,60 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setJumpedClient(null);
+  }, [open, client?.id]);
+
+  const activeClient = jumpedClient ?? client;
+
+  const handleOpenLinkedClient = (target: ClientRecord) => {
+    const freshTarget = clients.find((c) => c.id === target.id) ?? target;
+    if (onSelectClient) {
+      onSelectClient(freshTarget);
+      return;
+    }
+    setJumpedClient(freshTarget);
+  };
+
+  useEffect(() => {
     if (!open) return;
-    const targetCategory = client ? normalizeClientCategory(client.category) : defaultCategory;
+    const targetCategory = activeClient
+      ? normalizeClientCategory(activeClient.category)
+      : defaultCategory;
     setTab('details');
-    setDetailsSubTab(resolveDetailsSubTabBySection(initialSection, targetCategory));
+    setDetailsSubTab(
+      jumpedClient ? 'basic' : resolveDetailsSubTabBySection(initialSection, targetCategory)
+    );
     setEditingManualYaId(null);
     setError(null);
-    if (client) {
-      const normalizedCategory = normalizeClientCategory(client.category);
+    if (activeClient) {
+      const normalizedCategory = normalizeClientCategory(activeClient.category);
       const isCorpClient = normalizedCategory === 'Corporate';
-      const resolvedFirstYa = isCorpClient ? (client.firstYA || client.firstYa || '') : '';
+      const resolvedFirstYa = isCorpClient ? (activeClient.firstYA || activeClient.firstYa || '') : '';
       const resolvedActivity1 = isCorpClient
-        ? (client.principalActivity1 || client.principalActivity || '')
+        ? (activeClient.principalActivity1 || activeClient.principalActivity || '')
         : '';
-      const loadedIncomeTypes = Array.isArray(client.incomeTypes) ? client.incomeTypes : [];
-      const existingBusinessHistory = Array.isArray(client.businessHistory)
-        ? client.businessHistory
+      const loadedIncomeTypes = Array.isArray(activeClient.incomeTypes)
+        ? activeClient.incomeTypes
+        : [];
+      const existingBusinessHistory = Array.isArray(activeClient.businessHistory)
+        ? activeClient.businessHistory
         : [];
       const seededPrimaryBusiness =
         existingBusinessHistory.length === 0
           ? buildSeededPrimaryBusinessHistoryEntry({
               category: normalizedCategory,
-              businessName: client.businessName,
-              businessType: client.businessType,
-              businessSsmNo: client.businessSsmNo,
-              businessENumber: client.businessENumber,
-              businessStartDate: client.businessStartDate,
-              businessStatus: client.businessStatus,
+              businessName: activeClient.businessName,
+              businessType: activeClient.businessType,
+              businessSsmNo: activeClient.businessSsmNo,
+              businessENumber: activeClient.businessENumber,
+              businessStartDate: activeClient.businessStartDate,
+              businessStatus: activeClient.businessStatus,
             })
           : null;
       const loadedBusinessHistory = seededPrimaryBusiness
         ? [seededPrimaryBusiness]
         : existingBusinessHistory;
-      const loadedBusinessName = client.businessName ?? '';
+      const loadedBusinessName = activeClient.businessName ?? '';
       const loadedHasIndivBiz = hasIndividualBusinessContext({
         incomeTypes: loadedIncomeTypes,
         businessHistory: loadedBusinessHistory,
@@ -553,95 +604,99 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       });
 
       setForm({
-        clientId: client.clientId ?? '',
-        clientName: client.clientName ?? '',
-        companyNo: client.companyNo ?? '',
-        tin: client.tin ?? '',
-        fye: isCorpClient ? formatFyeTwoDigit(client.fye) : '',
-        taxPic: client.taxPic ?? '',
+        clientId: activeClient.clientId ?? '',
+        clientName: activeClient.clientName ?? '',
+        companyNo: activeClient.companyNo ?? '',
+        tin: activeClient.tin ?? '',
+        fye: isCorpClient ? formatFyeTwoDigit(activeClient.fye) : '',
+        taxPic: activeClient.taxPic ?? '',
         category: normalizedCategory,
-        clientStatus: client.clientStatus ?? 'Active',
-        smeStatus: isCorpClient ? (client.smeStatus ?? '') : '',
-        taxAgent: client.taxAgent ?? '',
-        myTaxAppointment: client.myTaxAppointment ?? '',
-        eInvoiceStatus: client.eInvoiceStatus ?? '',
-        sstRegistered: client.sstRegistered ?? 'No',
-        sstNo: client.sstNo ?? '',
-        email: client.email ?? '',
-        ccEmail: client.ccEmail ?? '',
-        phone: client.phone ?? '',
-        secondaryPhone: client.secondaryPhone ?? '',
-        dateOfIncorporation: isCorpClient ? (client.dateOfIncorporation ?? '') : '',
-        dateOfCommencementBusiness: isCorpClient ? (client.dateOfCommencementBusiness ?? '') : '',
-        dateOfEngagement: client.dateOfEngagement ?? '',
-        dateOfResigned: client.dateOfResigned ?? '',
-        lastAgmDate: client.lastAgmDate ?? '',
-        cNumberCancellationDate: client.cNumberCancellationDate ?? '',
-        eNumberCancellationDate: client.eNumberCancellationDate ?? '',
-        taxCancellationRemarks: client.taxCancellationRemarks ?? '',
-        auditor: isCorpClient ? (client.auditor ?? '') : '',
-        account: client.account ?? '',
-        eNumber: client.eNumber ?? '',
-        specialRemarks: client.specialRemarks ?? '',
-        personNo: client.personNo ?? '',
-        relationship: client.relationship ?? '',
-        engagementStatus: client.engagementStatus ?? '',
-        taxPaymentService: client.taxPaymentService === 'Yes' ? 'Yes' : 'No',
+        clientStatus: activeClient.clientStatus ?? 'Active',
+        smeStatus: isCorpClient ? (activeClient.smeStatus ?? '') : '',
+        taxAgent: activeClient.taxAgent ?? '',
+        myTaxAppointment: activeClient.myTaxAppointment ?? '',
+        eInvoiceStatus: activeClient.eInvoiceStatus ?? '',
+        sstRegistered: activeClient.sstRegistered ?? 'No',
+        sstNo: activeClient.sstNo ?? '',
+        email: activeClient.email ?? '',
+        ccEmail: activeClient.ccEmail ?? '',
+        phone: activeClient.phone ?? '',
+        secondaryPhone: activeClient.secondaryPhone ?? '',
+        dateOfIncorporation: isCorpClient ? (activeClient.dateOfIncorporation ?? '') : '',
+        dateOfCommencementBusiness: isCorpClient
+          ? (activeClient.dateOfCommencementBusiness ?? '')
+          : '',
+        dateOfEngagement: activeClient.dateOfEngagement ?? '',
+        dateOfResigned: activeClient.dateOfResigned ?? '',
+        lastAgmDate: activeClient.lastAgmDate ?? '',
+        cNumberCancellationDate: activeClient.cNumberCancellationDate ?? '',
+        eNumberCancellationDate: activeClient.eNumberCancellationDate ?? '',
+        taxCancellationRemarks: activeClient.taxCancellationRemarks ?? '',
+        auditor: isCorpClient ? (activeClient.auditor ?? '') : '',
+        account: activeClient.account ?? '',
+        eNumber: activeClient.eNumber ?? '',
+        specialRemarks: activeClient.specialRemarks ?? '',
+        personNo: activeClient.personNo ?? '',
+        relationship: activeClient.relationship ?? '',
+        engagementStatus: activeClient.engagementStatus ?? '',
+        taxPaymentService: activeClient.taxPaymentService === 'Yes' ? 'Yes' : 'No',
         businessName: loadedBusinessName,
         businessType: seededPrimaryBusiness
           ? seededPrimaryBusiness.businessType
-          : (client.businessType ?? ''),
-        businessSsmNo: client.businessSsmNo ?? '',
-        businessENumber: client.businessENumber ?? '',
-        businessStartDate: client.businessStartDate ?? '',
+          : (activeClient.businessType ?? ''),
+        businessSsmNo: activeClient.businessSsmNo ?? '',
+        businessENumber: activeClient.businessENumber ?? '',
+        businessStartDate: activeClient.businessStartDate ?? '',
         businessStatus: seededPrimaryBusiness
           ? seededPrimaryBusiness.status
           : normalizedCategory === 'Individual' && !loadedHasIndivBiz
           ? ''
-          : (client.businessStatus ?? ''),
+          : (activeClient.businessStatus ?? ''),
         firstYa: resolvedFirstYa,
         firstYA: resolvedFirstYa,
-        firstYaStatus: isCorpClient ? (client.firstYaStatus ?? '') : '',
-        secondYa: isCorpClient ? (client.secondYa ?? '') : '',
-        secondYaStatus: isCorpClient ? (client.secondYaStatus ?? '') : '',
-        groupId: client.groupId ?? '',
-        companySecretary: isCorpClient ? (client.companySecretary ?? '') : '',
-        registeredAddress: client.registeredAddress ?? '',
-        oldRegNo: client.oldRegNo ?? '',
+        firstYaStatus: isCorpClient ? (activeClient.firstYaStatus ?? '') : '',
+        secondYa: isCorpClient ? (activeClient.secondYa ?? '') : '',
+        secondYaStatus: isCorpClient ? (activeClient.secondYaStatus ?? '') : '',
+        groupId: activeClient.groupId ?? '',
+        companySecretary: isCorpClient ? (activeClient.companySecretary ?? '') : '',
+        registeredAddress: activeClient.registeredAddress ?? '',
+        oldRegNo: activeClient.oldRegNo ?? '',
         principalActivity: resolvedActivity1,
         principalActivity1: resolvedActivity1,
-        msicCode1: isCorpClient ? (client.msicCode1 ?? '') : '',
-        principalActivity2: isCorpClient ? (client.principalActivity2 ?? '') : '',
-        msicCode2: isCorpClient ? (client.msicCode2 ?? '') : '',
-        principalActivity3: isCorpClient ? (client.principalActivity3 ?? '') : '',
-        msicCode3: isCorpClient ? (client.msicCode3 ?? '') : '',
-        feeBillingNotes: client.feeBillingNotes ?? '',
-        eInvoiceImplDate: client.eInvoiceImplDate ?? '',
-        maritalStatus: client.maritalStatus ?? '',
-        spouseName: client.spouseName ?? '',
-        spouseTin: client.spouseTin ?? '',
-        employerDetails: client.employerDetails ?? '',
+        msicCode1: isCorpClient ? (activeClient.msicCode1 ?? '') : '',
+        principalActivity2: isCorpClient ? (activeClient.principalActivity2 ?? '') : '',
+        msicCode2: isCorpClient ? (activeClient.msicCode2 ?? '') : '',
+        principalActivity3: isCorpClient ? (activeClient.principalActivity3 ?? '') : '',
+        msicCode3: isCorpClient ? (activeClient.msicCode3 ?? '') : '',
+        feeBillingNotes: activeClient.feeBillingNotes ?? '',
+        eInvoiceImplDate: activeClient.eInvoiceImplDate ?? '',
+        maritalStatus: activeClient.maritalStatus ?? '',
+        spouseName: activeClient.spouseName ?? '',
+        spouseTin: activeClient.spouseTin ?? '',
+        employerDetails: activeClient.employerDetails ?? '',
         incomeTypes: loadedIncomeTypes,
-        contactPerson: client.contactPerson ?? '',
-        correspondenceAddress: client.correspondenceAddress ?? '',
+        contactPerson: activeClient.contactPerson ?? '',
+        correspondenceAddress: activeClient.correspondenceAddress ?? '',
         businessHistory: loadedBusinessHistory,
-        relatedPersons: Array.isArray(client.relatedPersons) ? client.relatedPersons : [],
-        partnershipPartners: Array.isArray(client.partnershipPartners)
-          ? client.partnershipPartners
+        relatedPersons: Array.isArray(activeClient.relatedPersons)
+          ? activeClient.relatedPersons
           : [],
-        yaMonitoring: Array.isArray(client.yaMonitoring) ? client.yaMonitoring : [],
-        picHistory: Array.isArray(client.picHistory) ? client.picHistory : [],
+        partnershipPartners: Array.isArray(activeClient.partnershipPartners)
+          ? activeClient.partnershipPartners
+          : [],
+        yaMonitoring: Array.isArray(activeClient.yaMonitoring) ? activeClient.yaMonitoring : [],
+        picHistory: Array.isArray(activeClient.picHistory) ? activeClient.picHistory : [],
       });
     } else {
       setForm(createEmptyClient(defaultCategory));
     }
-  }, [open, client, defaultCategory, initialSection]);
+  }, [open, activeClient, jumpedClient, defaultCategory, initialSection]);
 
   const consolidatedYaRows = useMemo(
     () =>
       buildConsolidatedYaSchedule({
-        clientDocId: client?.id,
-        clientId: form.clientId || client?.clientId || '',
+        clientDocId: activeClient?.id,
+        clientId: form.clientId || activeClient?.clientId || '',
         category: form.category,
         fye: form.fye,
         smeStatus: form.smeStatus,
@@ -653,8 +708,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         taxPayments,
       }),
     [
-      client?.id,
-      client?.clientId,
+      activeClient?.id,
+      activeClient?.clientId,
       form.clientId,
       form.category,
       form.fye,
@@ -671,28 +726,6 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   const staffOptions = useStaffOptions(form.taxPic);
 
-  // Safety fallback: if Category changes and hides the currently active relational tab or sub-tab,
-  // switch cleanly back to 'details' / 'basic'.
-  useEffect(() => {
-    if (!open) return;
-    const isCorp = form.category === 'Corporate';
-    const isIndiv = form.category === 'Individual';
-    const isPart = isPartnershipCategory(form.category);
-    const canShowBizHistory = isIndiv || isPart || form.businessHistory.length > 0;
-
-    if (
-      (tab === 'ya-monitoring' && !(isCorp || isIndiv)) ||
-      (tab === 'partnership-partners' && !isPart) ||
-      (tab === 'business-history' && !canShowBizHistory)
-    ) {
-      setTab('details');
-    }
-
-    if (detailsSubTab === 'corporate-dates' && !isCorp) {
-      setDetailsSubTab('basic');
-    }
-  }, [open, form.category, form.businessHistory.length, tab, detailsSubTab]);
-
   const isIndividual = form.category === 'Individual';
 
   // In-memory list of Individual clients for linking directors/related persons (zero extra Firestore reads)
@@ -700,19 +733,33 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     return clients
       .filter((c) => {
         if (normalizeClientCategory(c.category) !== 'Individual') return false;
-        if (client?.id && c.id === client.id) return false;
+        if (activeClient?.id && c.id === activeClient.id) return false;
         return true;
       })
       .sort((a, b) =>
         (a.clientName || a.clientId || '').localeCompare(b.clientName || b.clientId || '')
       );
-  }, [clients, client?.id]);
+  }, [clients, activeClient?.id]);
+
+  // In-memory list of existing clients (Individual, Corporate, etc.) for linking Partnership Partners
+  const linkablePartnerClients = useMemo(() => {
+    const selfClientIdKey = normalizeClientIdKey(form.clientId || activeClient?.clientId || '');
+    return clients
+      .filter((c) => {
+        if (activeClient?.id && c.id === activeClient.id) return false;
+        if (selfClientIdKey && normalizeClientIdKey(c.clientId) === selfClientIdKey) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        (a.clientName || a.clientId || '').localeCompare(b.clientName || b.clientId || '')
+      );
+  }, [clients, activeClient?.id, activeClient?.clientId, form.clientId]);
 
   // Reverse lookup on Individual profiles: Corporate/entity clients referencing this Individual in relatedPersons
   const linkedCompanyDirectorships = useMemo(() => {
     if (!isIndividual) return [];
-    const selfDocId = client?.id || '';
-    const selfClientIdKey = normalizeClientIdKey(form.clientId || client?.clientId || '');
+    const selfDocId = activeClient?.id || '';
+    const selfClientIdKey = normalizeClientIdKey(form.clientId || activeClient?.clientId || '');
     const selfPersonNo = normalizeIdToken(form.personNo);
     const selfTin = normalizeIdToken(form.tin);
     if (!selfDocId && !selfClientIdKey && !selfPersonNo && !selfTin) return [];
@@ -761,11 +808,106 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         b.company.clientName || b.company.clientId || ''
       )
     );
-  }, [isIndividual, clients, client?.id, client?.clientId, form.clientId, form.personNo, form.tin]);
+  }, [
+    isIndividual,
+    clients,
+    activeClient?.id,
+    activeClient?.clientId,
+    form.clientId,
+    form.personNo,
+    form.tin,
+  ]);
+
+  // Reverse lookup on Individual / Corporate profiles: Partnership clients referencing this client in partnershipPartners
+  const linkedPartnerships = useMemo(() => {
+    if (form.category !== 'Individual' && form.category !== 'Corporate') return [];
+    const selfDocId = activeClient?.id || '';
+    const selfClientIdKey = normalizeClientIdKey(form.clientId || activeClient?.clientId || '');
+    const selfPersonNo = normalizeIdToken(form.personNo);
+    const selfCompanyNo = normalizeIdToken(form.companyNo);
+    const selfTin = normalizeIdToken(form.tin);
+    if (!selfDocId && !selfClientIdKey && !selfPersonNo && !selfCompanyNo && !selfTin) return [];
+
+    const results: Array<{
+      key: string;
+      partnership: ClientRecord;
+      partner: PartnershipPartnerItem;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const other of clients) {
+      if (!isPartnershipCategory(other.category)) continue;
+      if (selfDocId && other.id === selfDocId) continue;
+      if (selfClientIdKey && normalizeClientIdKey(other.clientId) === selfClientIdKey) continue;
+      const partnerList = Array.isArray(other.partnershipPartners)
+        ? other.partnershipPartners
+        : [];
+      if (partnerList.length === 0) continue;
+
+      partnerList.forEach((pp, idx) => {
+        const ppIdToken = normalizeIdToken(pp.icOrCompanyNo);
+        const matched =
+          (Boolean(selfDocId) && pp.linkedClientDocId === selfDocId) ||
+          (Boolean(selfClientIdKey) &&
+            Boolean(pp.linkedClientId) &&
+            normalizeClientIdKey(pp.linkedClientId) === selfClientIdKey) ||
+          (Boolean(selfPersonNo) && Boolean(ppIdToken) && ppIdToken === selfPersonNo) ||
+          (Boolean(selfCompanyNo) && Boolean(ppIdToken) && ppIdToken === selfCompanyNo) ||
+          (Boolean(selfTin) && normalizeIdToken(pp.tin) === selfTin);
+        if (!matched) return;
+        const dedupeKey = `${other.id}|${pp.id || idx}`;
+        if (seen.has(dedupeKey)) return;
+        seen.add(dedupeKey);
+        results.push({
+          key: dedupeKey,
+          partnership: other,
+          partner: pp,
+        });
+      });
+    }
+
+    return results.sort((a, b) =>
+      (a.partnership.clientName || a.partnership.clientId || '').localeCompare(
+        b.partnership.clientName || b.partnership.clientId || ''
+      )
+    );
+  }, [
+    form.category,
+    clients,
+    activeClient?.id,
+    activeClient?.clientId,
+    form.clientId,
+    form.personNo,
+    form.companyNo,
+    form.tin,
+  ]);
+
+  // Safety fallback: if Category changes and hides the currently active relational tab or sub-tab,
+  // switch cleanly back to 'details' / 'basic'.
+  useEffect(() => {
+    if (!open) return;
+    const isCorp = form.category === 'Corporate';
+    const isIndiv = form.category === 'Individual';
+    const isPart = isPartnershipCategory(form.category);
+    const canShowBizHistory =
+      isIndiv || isPart || form.businessHistory.length > 0 || linkedPartnerships.length > 0;
+
+    if (
+      (tab === 'ya-monitoring' && !(isCorp || isIndiv)) ||
+      (tab === 'partnership-partners' && !isPart) ||
+      (tab === 'business-history' && !canShowBizHistory)
+    ) {
+      setTab('details');
+    }
+
+    if (detailsSubTab === 'corporate-dates' && !isCorp) {
+      setDetailsSubTab('basic');
+    }
+  }, [open, form.category, form.businessHistory.length, linkedPartnerships.length, tab, detailsSubTab]);
 
   if (!open) return null;
 
-  const isEdit = Boolean(client);
+  const isEdit = Boolean(activeClient);
   const statusOptions = buildDynamicSelectOptions(
     getSettingsByGroup('CLIENT_STATUS'),
     CLIENT_STATUS_OPTIONS,
@@ -890,7 +1032,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           msicCode3: isCorporateClient ? (form.msicCode3 ?? '') : '',
           businessStatus: sanitizedBusinessStatus,
         },
-        client?.id
+        activeClient?.id
       );
       onClose();
     } catch (err) {
@@ -1078,6 +1220,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const addPartner = () => {
     const row: PartnershipPartnerItem = {
       id: makeRowId('pp'),
+      linkedClientDocId: '',
+      linkedClientId: '',
       partnerName: '',
       icOrCompanyNo: '',
       tin: '',
@@ -1154,8 +1298,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const handlePrintComplianceHistory = () => {
     printClientComplianceHistory(
       {
-        clientId: form.clientId || client?.clientId || '',
-        clientName: form.clientName || client?.clientName || '',
+        clientId: form.clientId || activeClient?.clientId || '',
+        clientName: form.clientName || activeClient?.clientName || '',
         category: form.category,
         tin: form.tin,
         companyNo: form.companyNo,
@@ -1168,7 +1312,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     );
   };
 
-  const isInactive = isClientInactive(client?.clientStatus);
+  const isInactive = isClientInactive(activeClient?.clientStatus);
   const isSociety = isSocietyCategory(form.category);
   const isPartnership = isPartnershipCategory(form.category);
   const isCorporate = form.category === 'Corporate';
@@ -1184,13 +1328,19 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const showYaMonitoringTab = isCorporate || isIndividual;
   const showPartnershipPartnersTab = isPartnership;
   const showBusinessHistoryTab =
-    isIndividual || isPartnership || form.businessHistory.length > 0;
+    isIndividual ||
+    isPartnership ||
+    form.businessHistory.length > 0 ||
+    linkedPartnerships.length > 0;
   const showCorporateDatesSubTab = isCorporate;
   const visibleDetailsSubTabs = DETAILS_SUB_TABS.filter(
     (sub) => sub.id !== 'corporate-dates' || showCorporateDatesSubTab
   );
   const highlightBusinessHistoryTab =
-    isIndividual && (hasBusinessOrPartnershipSelected || form.businessHistory.length > 0);
+    isIndividual &&
+    (hasBusinessOrPartnershipSelected ||
+      form.businessHistory.length > 0 ||
+      linkedPartnerships.length > 0);
   const highlightPartnershipPartnersTab = isPartnership;
   const isMarried = (form.maritalStatus || '').toLowerCase().includes('married');
   const defaultIndividualFormType = isIndividual ? getDefaultIndividualJobType(form) : null;
@@ -1246,8 +1396,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       now.getMinutes()
     ).padStart(2, '0')}`;
 
-    const displayClientId = (form.clientId || client?.clientId || '').trim() || 'UNASSIGNED';
-    const displayClientName = (form.clientName || client?.clientName || '').trim() || 'Unnamed Client';
+    const displayClientId = (form.clientId || activeClient?.clientId || '').trim() || 'UNASSIGNED';
+    const displayClientName =
+      (form.clientName || activeClient?.clientName || '').trim() || 'Unnamed Client';
     const displayStatus = (form.clientStatus || 'Active').trim();
     const displayFyeNorm = isCorporate ? formatFyeTwoDigit(form.fye) : '';
     const displayFye = displayFyeNorm ? FYE_MONTH_LABELS[displayFyeNorm] || displayFyeNorm : '';
@@ -1499,12 +1650,15 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       `
       : '';
 
-    // Section 5: Business History & Partnership Partners (only if non-empty)
-    const hasSection5 = form.businessHistory.length > 0 || form.partnershipPartners.length > 0;
+    // Section 5: Business History, Partnership Partners & Linked Partnerships (only if non-empty)
+    const hasSection5 =
+      form.businessHistory.length > 0 ||
+      form.partnershipPartners.length > 0 ||
+      linkedPartnerships.length > 0;
     const section5Html = hasSection5
       ? `
         <section class="section">
-          <h2 class="section-title">Section 5 — Business History &amp; Partnership Partners</h2>
+          <h2 class="section-title">Section 5 — Business History &amp; Partnerships</h2>
           ${
             form.businessHistory.length > 0
               ? `
@@ -1568,7 +1722,14 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         .map(
                           (p) => `
                           <tr>
-                            <td><strong>${cellText(p.partnerName)}</strong></td>
+                            <td>
+                              <strong>${cellText(p.partnerName)}</strong>
+                              ${
+                                (p.linkedClientId || '').trim()
+                                  ? ` <span class="mono muted">(${esc(p.linkedClientId)})</span>`
+                                  : ''
+                              }
+                            </td>
                             <td>${cellText(p.icOrCompanyNo, true)}</td>
                             <td>${cellText(p.tin, true)}</td>
                             <td class="num mono">${
@@ -1579,6 +1740,51 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             <td>${cellText(fmtDate(p.joinDate), true)}</td>
                             <td>${cellText(fmtDate(p.exitDate), true)}</td>
                             <td>${cellText(p.status)}</td>
+                          </tr>
+                        `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : ''
+          }
+          ${
+            linkedPartnerships.length > 0
+              ? `
+                <div class="subsection">
+                  <h3 class="subsection-title">Linked Partnerships (Form P / LLP) (${linkedPartnerships.length})</h3>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Partnership Client ID</th>
+                        <th>Partnership Name</th>
+                        <th>SSM / Reg No.</th>
+                        <th>TIN</th>
+                        <th class="num">Profit Share %</th>
+                        <th>Join Date</th>
+                        <th>Exit Date</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${linkedPartnerships
+                        .map(
+                          ({ partnership, partner }) => `
+                          <tr>
+                            <td>${cellText(partnership.clientId, true)}</td>
+                            <td><strong>${cellText(partnership.clientName)}</strong></td>
+                            <td>${cellText(partnership.companyNo || partnership.businessSsmNo, true)}</td>
+                            <td>${cellText(partnership.tin, true)}</td>
+                            <td class="num mono">${
+                              (partner.profitSharePct || '').trim()
+                                ? `${esc(partner.profitSharePct)}%`
+                                : '<span class="muted">—</span>'
+                            }</td>
+                            <td>${cellText(fmtDate(partner.joinDate), true)}</td>
+                            <td>${cellText(fmtDate(partner.exitDate), true)}</td>
+                            <td>${cellText(partner.status || partnership.clientStatus)}</td>
                           </tr>
                         `
                         )
@@ -2054,15 +2260,15 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     );
 
   const handleReactivateClick = async () => {
-    if (isReadOnly || !client) return;
+    if (isReadOnly || !activeClient) return;
     if (onRequestReactivate) {
-      onRequestReactivate(client);
+      onRequestReactivate(activeClient);
       return;
     }
     setReactivating(true);
     setError(null);
     try {
-      await reactivateClient(client.id);
+      await reactivateClient(activeClient.id);
       setForm((prev) => ({ ...prev, clientStatus: 'Active', dateOfResigned: '' }));
       onClose();
     } catch (err) {
@@ -2070,6 +2276,124 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     } finally {
       setReactivating(false);
     }
+  };
+
+  const renderLinkedPartnershipsCard = () => {
+    if (linkedPartnerships.length === 0) return null;
+    return (
+      <div className="mt-4 rounded-lg border border-violet-200/80 bg-violet-50/30 p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-violet-700" />
+              Linked Partnerships (Form P / LLP) ({linkedPartnerships.length})
+            </h4>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Automatically matched from Partnership clients referencing this client in Partnership
+              Partners via Client Link, NRIC/SSM, or TIN.
+            </p>
+          </div>
+          <span className="inline-flex items-center px-2 py-0.5 rounded bg-violet-100/80 text-violet-800 border border-violet-200 text-[10px] font-semibold">
+            Read-Only
+          </span>
+        </div>
+        <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
+          <table className="w-full text-xs border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                  Partnership Client ID
+                </th>
+                <th className="px-2.5 py-2 text-left font-semibold">Partnership Name</th>
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                  SSM / Reg No.
+                </th>
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">TIN</th>
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">
+                  Profit Share (%)
+                </th>
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">Join Date</th>
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">Exit Date</th>
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">Status</th>
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {linkedPartnerships.map(({ key, partnership, partner }) => {
+                const regNo = (partnership.companyNo || partnership.businessSsmNo || '').trim();
+                const joinLabel = (partner.joinDate || '').trim()
+                  ? isIsoDateString(partner.joinDate)
+                    ? formatDateDDMMYYYY(partner.joinDate)
+                    : partner.joinDate
+                  : '—';
+                const exitLabel = (partner.exitDate || '').trim()
+                  ? isIsoDateString(partner.exitDate)
+                    ? formatDateDDMMYYYY(partner.exitDate)
+                    : partner.exitDate
+                  : '—';
+                const partnerStatus = (partner.status || '').trim() || 'Active';
+                const isPartnerActive = partnerStatus.toLowerCase() === 'active';
+                return (
+                  <tr key={key} className="hover:bg-violet-50/30 transition-colors">
+                    <td className="px-2.5 py-2 font-mono font-semibold text-teal-800 whitespace-nowrap">
+                      {partnership.clientId || '—'}
+                    </td>
+                    <td className="px-2.5 py-2 font-medium text-slate-900">
+                      <div>{partnership.clientName || '—'}</div>
+                      {partnership.clientStatus &&
+                        partnership.clientStatus.toLowerCase() !== 'active' && (
+                          <div className="text-[10px] text-slate-500">
+                            Entity Status: {partnership.clientStatus}
+                          </div>
+                        )}
+                    </td>
+                    <td className="px-2.5 py-2 font-mono text-slate-600 whitespace-nowrap">
+                      {regNo || '—'}
+                    </td>
+                    <td className="px-2.5 py-2 font-mono text-slate-600 whitespace-nowrap">
+                      {(partnership.tin || '').trim() || '—'}
+                    </td>
+                    <td className="px-2.5 py-2 font-mono text-right text-slate-800 whitespace-nowrap">
+                      {(partner.profitSharePct || '').trim()
+                        ? `${partner.profitSharePct.trim()}%`
+                        : '—'}
+                    </td>
+                    <td className="px-2.5 py-2 font-mono text-slate-600 whitespace-nowrap">
+                      {joinLabel}
+                    </td>
+                    <td className="px-2.5 py-2 font-mono text-slate-600 whitespace-nowrap">
+                      {exitLabel}
+                    </td>
+                    <td className="px-2.5 py-2 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                          isPartnerActive
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {partnerStatus}
+                      </span>
+                    </td>
+                    <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenLinkedClient(partnership)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-violet-800 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded transition-colors"
+                        title={`Open Partnership ${partnership.clientId} — ${partnership.clientName}`}
+                      >
+                        Open
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
   };
 
   const renderTaxFileCancellationCard = () => (
@@ -2160,12 +2484,23 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
           <div className="flex items-center gap-3 min-w-0">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {jumpedClient && client && (
+                  <button
+                    type="button"
+                    onClick={() => setJumpedClient(null)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded transition-colors"
+                    title={`Return to ${client.clientId} — ${client.clientName}`}
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                    Back to {client.clientId}
+                  </button>
+                )}
                 <h2 className="font-display font-bold text-base text-slate-900 truncate">
                   {isReadOnly
-                    ? `Client Profile — ${client?.clientName || ''}`
+                    ? `Client Profile — ${activeClient?.clientName || ''}`
                     : isEdit
-                    ? `Edit Client — ${client?.clientId}`
+                    ? `Edit Client — ${activeClient?.clientId}`
                     : 'Add New Client'}
                 </h2>
                 {isEdit && <StatusPill group="CLIENT_STATUS" value={form.clientStatus} />}
@@ -2195,20 +2530,20 @@ export const ClientModal: React.FC<ClientModalProps> = ({
             )}
             {!isReadOnly &&
               isEdit &&
-              client &&
+              activeClient &&
               hasFullOperationalAccess &&
               !isInactive &&
               onRequestInactivate && (
               <button
                 type="button"
-                onClick={() => onRequestInactivate(client)}
+                onClick={() => onRequestInactivate(activeClient)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-md transition-colors"
               >
                 <UserX className="w-3.5 h-3.5" />
                 Inactivate (Resigned)
               </button>
             )}
-            {!isReadOnly && isEdit && client && hasFullOperationalAccess && isInactive && (
+            {!isReadOnly && isEdit && activeClient && hasFullOperationalAccess && isInactive && (
               <button
                 type="button"
                 disabled={reactivating}
@@ -2237,7 +2572,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
               { id: 'details', label: 'Client Details (40 Fields)', visible: true },
               {
                 id: 'business-history',
-                label: `Business History (${form.businessHistory.length})`,
+                label:
+                  linkedPartnerships.length > 0
+                    ? `Business History (${form.businessHistory.length}) · ${linkedPartnerships.length} Part.`
+                    : `Business History (${form.businessHistory.length})`,
                 visible: showBusinessHistoryTab,
               },
               {
@@ -2313,6 +2651,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-1.5 flex items-center gap-1 overflow-x-auto">
                   {visibleDetailsSubTabs.map((sub) => {
                     const isActive = detailsSubTab === sub.id;
+                    const subLabel =
+                      sub.id === 'business-individual' && linkedPartnerships.length > 0
+                        ? `${sub.shortLabel} · ${linkedPartnerships.length} Part.`
+                        : sub.shortLabel;
                     return (
                       <button
                         key={sub.id}
@@ -2324,7 +2666,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             : 'text-slate-600 hover:text-slate-900 hover:bg-white'
                         }`}
                       >
-                        {sub.shortLabel}
+                        {subLabel}
                       </button>
                     );
                   })}
@@ -3452,6 +3794,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         </div>
                       </div>
                     )}
+                    {renderLinkedPartnershipsCard()}
                   </section>
                 )}
 
@@ -3793,6 +4136,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                     </table>
                   </div>
                 )}
+                {renderLinkedPartnershipsCard()}
               </div>
             )}
 
@@ -3924,8 +4268,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                           {form.relatedPersons.map((item, idx) => (
                             <tr key={item.id}>
                               <td className="p-1.5 align-middle">
-                                <IndividualClientLinkPicker
-                                  individualClients={individualClients}
+                                <ClientLinkPicker
+                                  clientOptions={individualClients}
                                   linkedClientId={item.linkedClientId}
                                   linkedClientDocId={item.linkedClientDocId}
                                   disabled={isReadOnly}
@@ -4070,7 +4414,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">Partnership Partners</h3>
                     <p className="text-[11px] text-slate-500">
-                      Form P / LLP partner profit-sharing ratios, TINs, and admission/exit dates.
+                      Form P / LLP partner profit-sharing ratios, TINs, and admission/exit dates. Link an existing Client Master record or enter partner details manually.
                     </p>
                   </div>
                   {!isReadOnly && (
@@ -4093,12 +4437,25 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                     <table className="w-full text-xs border-collapse">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                         <tr>
-                          <th className="px-2.5 py-2 text-left font-semibold">Partner Name</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">IC / Company No.</th>
+                          <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                            Link Existing Client
+                          </th>
+                          <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                            Partner Name
+                          </th>
+                          <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                            IC / Company No.
+                          </th>
                           <th className="px-2.5 py-2 text-left font-semibold">TIN</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Profit Share (%)</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Join Date</th>
-                          <th className="px-2.5 py-2 text-left font-semibold">Exit Date</th>
+                          <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                            Profit Share (%)
+                          </th>
+                          <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                            Join Date
+                          </th>
+                          <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
+                            Exit Date
+                          </th>
                           <th className="px-2.5 py-2 text-left font-semibold">Status</th>
                           {!isReadOnly && <th className="px-2 py-2 w-10" />}
                         </tr>
@@ -4106,7 +4463,43 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                       <tbody className="divide-y divide-slate-100">
                         {form.partnershipPartners.map((item, idx) => (
                           <tr key={item.id}>
-                            <td className="p-1.5">
+                            <td className="p-1.5 align-middle">
+                              <ClientLinkPicker
+                                clientOptions={linkablePartnerClients}
+                                linkedClientId={item.linkedClientId}
+                                disabled={isReadOnly}
+                                triggerLabel="Link Client..."
+                                searchPlaceholder="Search Client ID, Name, IC/SSM, or TIN..."
+                                emptyNoun="clients"
+                                showCategoryBadge
+                                onSelect={(chosen) => {
+                                  const next = [...form.partnershipPartners];
+                                  if (chosen) {
+                                    const chosenIdNo = (
+                                      chosen.personNo ||
+                                      chosen.companyNo ||
+                                      ''
+                                    ).trim();
+                                    next[idx] = {
+                                      ...item,
+                                      linkedClientDocId: chosen.id,
+                                      linkedClientId: chosen.clientId,
+                                      partnerName: (chosen.clientName || '').trim() || item.partnerName,
+                                      icOrCompanyNo: chosenIdNo || item.icOrCompanyNo,
+                                      tin: (chosen.tin || '').trim() || item.tin,
+                                    };
+                                  } else {
+                                    next[idx] = {
+                                      ...item,
+                                      linkedClientDocId: '',
+                                      linkedClientId: '',
+                                    };
+                                  }
+                                  setField('partnershipPartners', next);
+                                }}
+                              />
+                            </td>
+                            <td className="p-1.5 min-w-[155px]">
                               <input
                                 disabled={isReadOnly}
                                 value={item.partnerName}
@@ -4118,7 +4511,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 className={inputCls}
                               />
                             </td>
-                            <td className="p-1.5">
+                            <td className="p-1.5 min-w-[130px]">
                               <input
                                 disabled={isReadOnly}
                                 value={item.icOrCompanyNo}
@@ -4130,7 +4523,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 className={`${inputCls} font-mono`}
                               />
                             </td>
-                            <td className="p-1.5">
+                            <td className="p-1.5 min-w-[125px]">
                               <input
                                 disabled={isReadOnly}
                                 value={item.tin}
@@ -4142,7 +4535,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 className={`${inputCls} font-mono`}
                               />
                             </td>
-                            <td className="p-1.5">
+                            <td className="p-1.5 min-w-[95px]">
                               <input
                                 disabled={isReadOnly}
                                 value={item.profitSharePct}
@@ -4154,7 +4547,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 className={`${inputCls} font-mono`}
                               />
                             </td>
-                            <td className="p-1.5">
+                            <td className="p-1.5 min-w-[125px]">
                               <input
                                 type="date"
                                 disabled={isReadOnly}
@@ -4167,7 +4560,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 className={`${inputCls} font-mono`}
                               />
                             </td>
-                            <td className="p-1.5">
+                            <td className="p-1.5 min-w-[125px]">
                               <input
                                 type="date"
                                 disabled={isReadOnly}
@@ -4180,7 +4573,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 className={`${inputCls} font-mono`}
                               />
                             </td>
-                            <td className="p-1.5">
+                            <td className="p-1.5 min-w-[100px]">
                               <select
                                 disabled={isReadOnly}
                                 value={item.status}
@@ -4994,7 +5387,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           {/* Modal Footer */}
           <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
             <span className="text-[11px] text-slate-500">
-              {isEdit && client?.updatedBy ? `Last updated by ${client.updatedBy}` : 'All changes sync immediately to Cloud Firestore'}
+              {isEdit && activeClient?.updatedBy
+                ? `Last updated by ${activeClient.updatedBy}`
+                : 'All changes sync immediately to Cloud Firestore'}
             </span>
             <div className="flex items-center gap-2">
               <button

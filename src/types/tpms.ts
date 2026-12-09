@@ -359,6 +359,8 @@ export interface RelatedPersonItem {
 
 export interface PartnershipPartnerItem {
   id: string;
+  linkedClientDocId?: string;
+  linkedClientId?: string;
   partnerName: string;
   icOrCompanyNo: string;
   tin: string;
