@@ -11,6 +11,7 @@ import {
   Check,
   X,
   AlertTriangle,
+  Mail,
 } from 'lucide-react';
 import {
   CLIENT_STATUS_OPTIONS,
@@ -65,6 +66,7 @@ import {
 import { Cp204InitialQuickModal, Cp204RevisionQuickModal } from './Cp204QuickModals';
 import { Cp204AdvancedModal, Cp204AdvancedTab } from './Cp204AdvancedModal';
 import { BatchAddCp204Modal } from './BatchAddCp204Modal';
+import { Cp204ReminderModal } from './Cp204ReminderModal';
 
 // Compact 10-column default layout (9 data columns + Action) designed to fit 1280px–1440px without horizontal scroll
 const CP204_COLUMNS: ColumnDef[] = [
@@ -221,6 +223,11 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
 
   // Batch Add CP204 & Sync to Jobs Modal state
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+
+  // Reminder Letter & Email Generator Modal state
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
+  const [reminderModalMode, setReminderModalMode] = useState<'single' | 'monthly'>('single');
+  const [reminderRecord, setReminderRecord] = useState<Cp204Record | null>(null);
 
   // Inline delete confirmation
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -730,6 +737,18 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
     setAdvancedModalOpen(true);
   };
 
+  const openSingleReminder = (record: Cp204Record) => {
+    setReminderRecord(record);
+    setReminderModalMode('single');
+    setReminderModalOpen(true);
+  };
+
+  const openMonthlyReminders = () => {
+    setReminderRecord(null);
+    setReminderModalMode('monthly');
+    setReminderModalOpen(true);
+  };
+
   const handleConfirmDelete = async (id: string) => {
     setDeletingId(id);
     try {
@@ -813,6 +832,16 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={openMonthlyReminders}
+            disabled={cp204Records.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Generate Monthly Reminders
+          </button>
 
           <button
             type="button"
@@ -1198,7 +1227,7 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                       </th>
                     );
                   })}
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50 px-2.5 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] w-[116px] min-w-[108px] no-print">
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50 px-2.5 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] w-[212px] min-w-[200px] no-print">
                     Action
                   </th>
                 </tr>
@@ -1464,6 +1493,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
                               >
                                 Open
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => openSingleReminder(rec)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded"
+                                title="Generate CP204 / CP204A Reminder Letter & Email"
+                              >
+                                <Mail className="w-3 h-3" />
+                                Reminder Letter
+                              </button>
                               {!isReadOnly && (
                                 <button
                                   type="button"
@@ -1536,6 +1574,15 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
         open={Boolean(profileClient)}
         client={profileClient}
         onClose={() => setProfileClient(null)}
+      />
+
+      <Cp204ReminderModal
+        open={reminderModalOpen}
+        mode={reminderModalMode}
+        singleRecord={reminderRecord}
+        cp204Records={cp204Records}
+        clients={clients}
+        onClose={() => setReminderModalOpen(false)}
       />
     </div>
   );

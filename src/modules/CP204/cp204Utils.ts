@@ -509,3 +509,509 @@ export function resolveCp204YaSequence(
 
   return '';
 }
+
+// =============================================================================
+// Safe Recalculation of Unpaid Instalments for CP204A Revisions
+// =============================================================================
+export interface RecalculateUnpaidInstalmentsResult {
+  instalments: Cp204Instalment[];
+  lockedCount: number;
+  unpaidCount: number;
+  lockedTotal: number;
+  remainingBalance: number;
+  excessPaid: number;
+}
+
+/**
+ * Keeps all instalment rows where `amountPaid > 0` or `paymentVerified === 'Yes'` untouched,
+ * subtracts their total from `currentEstimatedTax`, and redistributes the remaining balance
+ * across all unpaid rows using `splitCp204InstalmentAmounts()`.
+ */
+export function recalculateUnpaidCp204Instalments(
+  instalments: Cp204Instalment[],
+  currentEstimatedTax: number
+): RecalculateUnpaidInstalmentsResult {
+  const normalized = normalizeCp204Instalments(instalments);
+  const targetTotal = Math.max(0, Math.round(safeNum(currentEstimatedTax) * 100) / 100);
+
+  const lockedIndices = new Set<number>();
+  const unpaidIndices: number[] = [];
+  let lockedTotal = 0;
+
+  normalized.forEach((inst, idx) => {
+    const paid = safeNum(inst.amountPaid);
+    const due = safeNum(inst.amountDue);
+    const isLocked = paid > 0 || inst.paymentVerified === 'Yes';
+    if (isLocked) {
+      lockedIndices.add(idx);
+      lockedTotal += Math.max(paid, due);
+    } else {
+      unpaidIndices.push(idx);
+    }
+  });
+
+  lockedTotal = Math.round(lockedTotal * 100) / 100;
+  const rawDiff = Math.round((targetTotal - lockedTotal) * 100) / 100;
+  const remainingBalance = Math.max(0, rawDiff);
+  const excessPaid = rawDiff < 0 ? Math.abs(rawDiff) : 0;
+
+  if (unpaidIndices.length === 0) {
+    return {
+      instalments: normalized,
+      lockedCount: lockedIndices.size,
+      unpaidCount: 0,
+      lockedTotal,
+      remainingBalance,
+      excessPaid,
+    };
+  }
+
+  const splitAmounts = splitCp204InstalmentAmounts(remainingBalance, unpaidIndices.length);
+  const unpaidAmountMap = new Map<number, number>();
+  unpaidIndices.forEach((rowIdx, pos) => {
+    unpaidAmountMap.set(rowIdx, splitAmounts[pos] ?? 0);
+  });
+
+  const nextInstalments = normalized.map((inst, idx) => {
+    if (lockedIndices.has(idx)) {
+      return inst;
+    }
+    const newDue = unpaidAmountMap.get(idx) ?? 0;
+    return {
+      ...inst,
+      amountDue: newDue,
+      outstandingAmount: newDue,
+    };
+  });
+
+  return {
+    instalments: nextInstalments,
+    lockedCount: lockedIndices.size,
+    unpaidCount: unpaidIndices.length,
+    lockedTotal,
+    remainingBalance,
+    excessPaid,
+  };
+}
+
+// =============================================================================
+// CP204 / CP204A Monthly Reminder Letter & Covering Email Helpers
+// =============================================================================
+export type Cp204ReminderType = 'initial' | 'rev6' | 'rev9' | 'rev11';
+
+export const CP204_REMINDER_TYPE_OPTIONS: Array<{
+  value: Cp204ReminderType;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'initial', label: 'Initial CP204', shortLabel: 'Initial CP204' },
+  { value: 'rev6', label: '6th Month CP204A', shortLabel: '6th Mth CP204A' },
+  { value: 'rev9', label: '9th Month CP204A', shortLabel: '9th Mth CP204A' },
+  { value: 'rev11', label: '11th Month CP204A', shortLabel: '11th Mth CP204A' },
+];
+
+const LONG_MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+export function formatIsoDateLong(iso?: string | null): string {
+  const raw = (iso || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw || '—';
+  const [y, m, d] = raw.split('-').map(Number);
+  const monthName = LONG_MONTH_NAMES[m - 1] || '';
+  if (!monthName) return raw;
+  return `${d} ${monthName} ${y}`;
+}
+
+/**
+ * Computes the end date of the management accounts / P&L & Fixed Asset listing period
+ * for a CP204A revision: end of month (N - 1) of the basis period (i.e. 5th, 8th, or 10th month).
+ */
+export function computeCp204aAccountsPeriod(
+  basisPeriodStart: string | undefined,
+  revisionMonth: Cp204RevisionMonth
+): { periodStart: string; periodEnd: string; monthsCount: number } {
+  const monthsCount = Number(revisionMonth) - 1;
+  if (!basisPeriodStart || !/^\d{4}-\d{2}-\d{2}$/.test(basisPeriodStart)) {
+    return { periodStart: '', periodEnd: '', monthsCount };
+  }
+  const [y, m] = basisPeriodStart.split('-').map(Number);
+  const endDt = new Date(Date.UTC(y, m - 1 + monthsCount, 0));
+  const periodEnd = `${endDt.getUTCFullYear()}-${String(endDt.getUTCMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(endDt.getUTCDate()).padStart(2, '0')}`;
+  return {
+    periodStart: basisPeriodStart,
+    periodEnd,
+    monthsCount,
+  };
+}
+
+/**
+ * Computes the 15th-of-month reply deadline for a given statutory submission due date.
+ * If the statutory due date falls before the 15th (e.g. 1st/2nd of month for Initial CP204),
+ * uses the 15th of the preceding month so the reply deadline always precedes the LHDN due date.
+ */
+export function computeCp204ReplyDeadline15th(dueDateIso?: string | null): string {
+  const raw = (dueDateIso || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return '';
+  const [y, m, d] = raw.split('-').map(Number);
+  const target = d < 15 ? new Date(Date.UTC(y, m - 2, 15)) : new Date(Date.UTC(y, m - 1, 15));
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-15`;
+}
+
+export interface Cp204ReminderContext {
+  record: Cp204Record;
+  client: ClientRecord | null;
+  reminderType: Cp204ReminderType;
+  ourRef: string;
+  letterDateIso: string;
+  clientCode: string;
+  clientName: string;
+  ssmNo: string;
+  tinNo: string;
+  clientEmail: string;
+  clientCcEmail: string;
+  contactPerson: string;
+  clientAddress: string;
+  pic: string;
+  fyeMonthTwoDigit: string;
+  ya: string;
+  priorYa: string;
+  basisPeriodStart: string;
+  basisPeriodEnd: string;
+  statutoryCp204DueDate: string;
+  rev6DueDate: string;
+  rev9DueDate: string;
+  rev11DueDate: string;
+  activeDueDate: string;
+  replyDeadlineIso: string;
+  originalEstimatedTax: number;
+  currentEstimatedTax: number;
+  priorYaEstimate: number | null;
+  priorYaMinimum85: number | null;
+  accountsPeriodStart: string;
+  accountsPeriodEnd: string;
+  accountsMonthsCount: number;
+}
+
+/**
+ * Resolves all deadlines (initial + 6th/9th/11th month CP204A) for a CP204 record using
+ * stored dates first and deterministic statutory basis-period calculations as fallback.
+ */
+export function resolveCp204ReminderDeadlines(
+  record: Cp204Record,
+  client?: ClientRecord | null
+): {
+  basisPeriodStart: string;
+  basisPeriodEnd: string;
+  statutoryCp204DueDate: string;
+  rev6DueDate: string;
+  rev9DueDate: string;
+  rev11DueDate: string;
+} {
+  const effectiveFye = record.fye || client?.fye || '';
+  const computed = computeCp204BasisDates(record.ya, effectiveFye);
+  const basisPeriodStart = record.basisPeriodStart || computed.basisPeriodStart;
+  const basisPeriodEnd = record.basisPeriodEnd || computed.basisPeriodEnd;
+  const statutoryCp204DueDate = record.statutoryCp204DueDate || computed.statutoryCp204DueDate;
+
+  const rev6Rec = getRevisionForMonth(record, '6');
+  const rev9Rec = getRevisionForMonth(record, '9');
+  const rev11Rec = getRevisionForMonth(record, '11');
+
+  const rev6DueDate =
+    record.revision6thDueDate ||
+    rev6Rec?.submissionDeadline ||
+    computeRevisionDeadline(basisPeriodStart, '6');
+  const rev9DueDate =
+    record.revision9thDueDate ||
+    rev9Rec?.submissionDeadline ||
+    computeRevisionDeadline(basisPeriodStart, '9');
+  const rev11DueDate =
+    record.revision11thDueDate ||
+    rev11Rec?.submissionDeadline ||
+    computeRevisionDeadline(basisPeriodStart, '11');
+
+  return {
+    basisPeriodStart,
+    basisPeriodEnd,
+    statutoryCp204DueDate,
+    rev6DueDate,
+    rev9DueDate,
+    rev11DueDate,
+  };
+}
+
+/**
+ * Finds the prior YA's CP204 record for the same client from in-memory `allCp204Records`.
+ */
+export function findPriorYaCp204Record(
+  record: Cp204Record,
+  allCp204Records: Cp204Record[]
+): Cp204Record | null {
+  const currentYaNum = extractYaYear(record.ya);
+  if (!currentYaNum) return null;
+  const priorYaNum = currentYaNum - 1;
+  const targetClientKey = normalizeClientIdKey(record.clientId);
+  const targetNameKey = (record.clientName || '').trim().toLowerCase();
+
+  for (const candidate of allCp204Records) {
+    if (candidate.id === record.id) continue;
+    if (extractYaYear(candidate.ya) !== priorYaNum) continue;
+    const candClientKey = normalizeClientIdKey(candidate.clientId);
+    if (targetClientKey && candClientKey && targetClientKey === candClientKey) {
+      return candidate;
+    }
+    if (targetNameKey && (candidate.clientName || '').trim().toLowerCase() === targetNameKey) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Picks the most relevant default reminder type for a single CP204 row based on today's date
+ * and recorded statuses.
+ */
+export function detectDefaultReminderType(
+  record: Cp204Record,
+  client: ClientRecord | null,
+  todayIso: string
+): Cp204ReminderType {
+  const deadlines = resolveCp204ReminderDeadlines(record, client);
+  const statusNorm = (record.status || '').trim().toLowerCase();
+  const initialDone =
+    statusNorm === 'submitted' ||
+    statusNorm === 'completed' ||
+    statusNorm === 'self-submit by client' ||
+    statusNorm === 'sme exempted';
+
+  if (!initialDone) return 'initial';
+
+  const candidates: Array<{ type: Cp204ReminderType; due: string; month: Cp204RevisionMonth }> = [
+    { type: 'rev6', due: deadlines.rev6DueDate, month: '6' },
+    { type: 'rev9', due: deadlines.rev9DueDate, month: '9' },
+    { type: 'rev11', due: deadlines.rev11DueDate, month: '11' },
+  ];
+
+  // Prefer the first upcoming unsubmitted revision window
+  for (const c of candidates) {
+    const rev = getRevisionForMonth(record, c.month);
+    const revDone = rev && isEffectiveRevisionStatus(rev.reviewStatus);
+    if (!revDone && c.due && c.due >= todayIso) {
+      return c.type;
+    }
+  }
+
+  // Fallback to the first unsubmitted revision window
+  for (const c of candidates) {
+    const rev = getRevisionForMonth(record, c.month);
+    if (!rev || !isEffectiveRevisionStatus(rev.reviewStatus)) {
+      return c.type;
+    }
+  }
+
+  return 'rev11';
+}
+
+/**
+ * Builds the complete auto-filled reminder letter & email context for a CP204 record.
+ */
+export function buildCp204ReminderContext(
+  record: Cp204Record,
+  client: ClientRecord | null,
+  allCp204Records: Cp204Record[],
+  reminderType: Cp204ReminderType,
+  letterDateIso: string
+): Cp204ReminderContext {
+  const deadlines = resolveCp204ReminderDeadlines(record, client);
+  const fyeMonthNum = extractFyeMonth(record.fye || client?.fye);
+  const fyeMonthTwoDigit = fyeMonthNum ? String(fyeMonthNum).padStart(2, '0') : '00';
+  const yaYear = extractYaYear(record.ya);
+  const yaDisplay = yaYear ? String(yaYear) : (record.ya || '').trim() || '—';
+  const priorYa = yaYear ? String(yaYear - 1) : 'Prior YA';
+
+  const clientCode = (client?.clientId || record.clientId || 'CLIENT').trim();
+  const picRaw = (record.pic || client?.taxPic || 'TAX').trim();
+  const picRefToken = picRaw.replace(/\s+/g, '') || 'TAX';
+  const ourRef = `TJ/${clientCode}/${picRefToken}/${fyeMonthTwoDigit}/${yaDisplay}`;
+
+  const activeDueDate =
+    reminderType === 'initial'
+      ? deadlines.statutoryCp204DueDate
+      : reminderType === 'rev6'
+      ? deadlines.rev6DueDate
+      : reminderType === 'rev9'
+      ? deadlines.rev9DueDate
+      : deadlines.rev11DueDate;
+
+  const replyDeadlineIso = computeCp204ReplyDeadline15th(activeDueDate);
+
+  const priorRec = findPriorYaCp204Record(record, allCp204Records);
+  const priorYaEstimate = priorRec
+    ? computeCp204CurrentEstimatedTax(priorRec.originalEstimatedTax, priorRec.revisions)
+    : null;
+  const priorYaMinimum85 =
+    priorYaEstimate !== null ? Math.round(priorYaEstimate * 0.85 * 100) / 100 : null;
+
+  const revMonth: Cp204RevisionMonth =
+    reminderType === 'rev9' ? '9' : reminderType === 'rev11' ? '11' : '6';
+  const accountsPeriod = computeCp204aAccountsPeriod(deadlines.basisPeriodStart, revMonth);
+
+  return {
+    record,
+    client,
+    reminderType,
+    ourRef,
+    letterDateIso,
+    clientCode,
+    clientName: (client?.clientName || record.clientName || '').trim(),
+    ssmNo: (client?.companyNo || '').trim() || '—',
+    tinNo: (client?.tin || '').trim() || '—',
+    clientEmail: (client?.email || '').trim(),
+    clientCcEmail: (client?.ccEmail || '').trim(),
+    contactPerson: (client?.contactPerson || '').trim(),
+    clientAddress: (client?.correspondenceAddress || client?.registeredAddress || '').trim(),
+    pic: picRaw,
+    fyeMonthTwoDigit,
+    ya: yaDisplay,
+    priorYa,
+    basisPeriodStart: deadlines.basisPeriodStart,
+    basisPeriodEnd: deadlines.basisPeriodEnd,
+    statutoryCp204DueDate: deadlines.statutoryCp204DueDate,
+    rev6DueDate: deadlines.rev6DueDate,
+    rev9DueDate: deadlines.rev9DueDate,
+    rev11DueDate: deadlines.rev11DueDate,
+    activeDueDate,
+    replyDeadlineIso,
+    originalEstimatedTax: safeNum(record.originalEstimatedTax),
+    currentEstimatedTax: computeCp204CurrentEstimatedTax(
+      record.originalEstimatedTax,
+      record.revisions
+    ),
+    priorYaEstimate,
+    priorYaMinimum85,
+    accountsPeriodStart: accountsPeriod.periodStart,
+    accountsPeriodEnd: accountsPeriod.periodEnd,
+    accountsMonthsCount: accountsPeriod.monthsCount,
+  };
+}
+
+/**
+ * Generates the pre-filled covering email text (Subject + Body) for a CP204 / CP204A reminder.
+ */
+export function buildCp204ReminderEmailText(ctx: Cp204ReminderContext): {
+  subject: string;
+  body: string;
+  fullCopyText: string;
+} {
+  const rmFmt = (n: number) =>
+    `RM ${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const greetingName = ctx.contactPerson || 'Sir / Madam';
+  const basisRange = `${formatIsoDateLong(ctx.basisPeriodStart)} to ${formatIsoDateLong(
+    ctx.basisPeriodEnd
+  )}`;
+  const dueDateLong = formatIsoDateLong(ctx.activeDueDate);
+  const replyByLong = formatIsoDateLong(ctx.replyDeadlineIso);
+
+  const isInitial = ctx.reminderType === 'initial';
+  const revLabel =
+    ctx.reminderType === 'rev6'
+      ? '6th Month'
+      : ctx.reminderType === 'rev9'
+      ? '9th Month'
+      : '11th Month';
+
+  const subject = isInitial
+    ? `${ctx.clientName} — Reminder: Submission of Form CP204 (Estimate of Tax Payable) for YA ${ctx.ya} [Ref: ${ctx.ourRef}]`
+    : `${ctx.clientName} — Reminder: ${revLabel} Revision of Form CP204A for YA ${ctx.ya} [Ref: ${ctx.ourRef}]`;
+
+  const bodyLines: string[] = [
+    `Dear ${greetingName},`,
+    '',
+    `Our Ref: ${ctx.ourRef}`,
+    `Company: ${ctx.clientName} (SSM No.: ${ctx.ssmNo} | Tax File No.: ${ctx.tinNo})`,
+    `Year of Assessment: YA ${ctx.ya} (Basis Period: ${basisRange})`,
+    '',
+  ];
+
+  if (isInitial) {
+    bodyLines.push(
+      `Please be reminded that the submission of Form CP204 (Estimate of Tax Payable) for Year of Assessment ${ctx.ya} is due to the Inland Revenue Board of Malaysia (LHDN) on or before ${dueDateLong}.`,
+      ''
+    );
+    if (ctx.priorYaEstimate !== null && ctx.priorYaMinimum85 !== null) {
+      bodyLines.push(
+        `For your reference:`,
+        `• Prior YA (${ctx.priorYa}) Estimate / Revised Estimate: ${rmFmt(ctx.priorYaEstimate)}`,
+        `• Statutory 85% Minimum Estimate (s.107C(3) ITA 1967): ${rmFmt(ctx.priorYaMinimum85)}`,
+        ''
+      );
+    } else {
+      bodyLines.push(
+        `Note: Under Section 107C(3) of the Income Tax Act 1967, the tax estimate for YA ${ctx.ya} shall not be less than 85% of the revised estimate (or original estimate, if no revision) for YA ${ctx.priorYa}, unless statutory SME exemption applies.`,
+        ''
+      );
+    }
+    bodyLines.push(
+      `Kindly review the attached formal letter and revert with your confirmed estimated tax payable for YA ${ctx.ya} on or before ${replyByLong} to enable us to complete the e-CP204 submission before the statutory deadline.`
+    );
+  } else {
+    const accountsRange = `${formatIsoDateLong(ctx.accountsPeriodStart)} to ${formatIsoDateLong(
+      ctx.accountsPeriodEnd
+    )}`;
+    bodyLines.push(
+      `Please be reminded that the ${revLabel} revision window for Form CP204A (Revision of Estimate of Tax Payable) for Year of Assessment ${ctx.ya} closes on ${dueDateLong}.`,
+      '',
+      `For your reference:`,
+      `• Current Effective Tax Estimate (YA ${ctx.ya}): ${rmFmt(ctx.currentEstimatedTax)}`,
+      `• Statutory Revision Deadlines: 6th Month (${formatIsoDateLong(
+        ctx.rev6DueDate
+      )}) | 9th Month (${formatIsoDateLong(ctx.rev9DueDate)}) | 11th Month (${formatIsoDateLong(
+        ctx.rev11DueDate
+      )})`,
+      `• Management Accounts / P&L & Fixed Asset Listing Period Required: ${accountsRange} (${ctx.accountsMonthsCount} months actual) together with projected results up to ${formatIsoDateLong(
+        ctx.basisPeriodEnd
+      )}`,
+      '',
+      `Kindly forward the above management Profit & Loss statement and Fixed Asset listing (additions/disposals) and confirm whether a revision is required on or before ${replyByLong}.`
+    );
+  }
+
+  bodyLines.push(
+    '',
+    `Please note that under Section 107C(9)/(10) of the Income Tax Act 1967, where the actual tax payable exceeds the estimated/revised tax payable by more than 30%, a 10% tax increase will be imposed on the difference exceeding 30% of the actual tax payable.`,
+    '',
+    `Should you have any queries, please do not hesitate to contact us.`,
+    '',
+    `Best regards,`,
+    `Tax Compliance Team (${ctx.pic || 'Tax Department'})`,
+    `Wang & Partners PLT`
+  );
+
+  const body = bodyLines.join('\n');
+  const headerLines: string[] = [];
+  if (ctx.clientEmail) headerLines.push(`To: ${ctx.clientEmail}`);
+  if (ctx.clientCcEmail) headerLines.push(`CC: ${ctx.clientCcEmail}`);
+  headerLines.push(`Subject: ${subject}`, '');
+
+  return {
+    subject,
+    body,
+    fullCopyText: `${headerLines.join('\n')}${body}`,
+  };
+}
+

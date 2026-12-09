@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Layers,
   CalendarPlus,
+  Calculator,
   ExternalLink,
   Pencil,
   RotateCcw,
@@ -35,6 +36,7 @@ import {
   buildCp204SubmissionStatusOptions,
 } from '../../lib/settingsDropdown';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
+import { showToast } from '../../lib/toast';
 import {
   computeCp204BasisDates,
   computeCp204CurrentEstimatedTax,
@@ -42,6 +44,7 @@ import {
   generateTwelveCp204Instalments,
   getCp204InstalmentCountForYa,
   isEffectiveRevisionStatus,
+  recalculateUnpaidCp204Instalments,
   validateCp204Instalments,
 } from './cp204Utils';
 
@@ -670,6 +673,41 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
       draft.ya
     );
     setDraft({ ...draft, instalments: generated });
+  };
+
+  const handleRecalculateUnpaidInstalments = () => {
+    if (!draft || isReadOnly) return;
+    if (draft.instalments.length === 0) {
+      showToast(
+        `No instalments exist yet. Click "Generate ${draftInstalmentCount} Monthly Instalments" first.`,
+        'warning',
+        3200
+      );
+      return;
+    }
+    const result = recalculateUnpaidCp204Instalments(draft.instalments, liveCurrentTax);
+    if (result.unpaidCount === 0) {
+      showToast(
+        'All instalment rows are already paid or verified — no unpaid rows available to recalculate.',
+        'warning',
+        3400
+      );
+      return;
+    }
+    setDraft({ ...draft, instalments: result.instalments });
+    if (result.excessPaid > 0) {
+      showToast(
+        `Paid/verified instalments (${formatCurrencyRM(result.lockedTotal)}) exceed Current Est. Tax (${formatCurrencyRM(liveCurrentTax)}). Set ${result.unpaidCount} unpaid row(s) to RM 0.00.`,
+        'warning',
+        4600
+      );
+    } else {
+      showToast(
+        `Kept ${result.lockedCount} paid/verified row(s) untouched and redistributed ${formatCurrencyRM(result.remainingBalance)} across ${result.unpaidCount} unpaid instalment(s).`,
+        'success',
+        3800
+      );
+    }
   };
 
   const updateInstalment = (idx: number, patch: Partial<Cp204Instalment>) => {
@@ -1749,8 +1787,24 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <div className="flex flex-wrap items-center gap-3 text-xs">
                       <span>
+                        Current Est. Tax:{' '}
+                        <strong className="font-mono text-teal-900">
+                          {formatCurrencyRM(liveCurrentTax)}
+                        </strong>
+                      </span>
+                      <span>·</span>
+                      <span>
                         Total Due:{' '}
-                        <strong className="font-mono">{formatCurrencyRM(instTotals.due)}</strong>
+                        <strong
+                          className={`font-mono ${
+                            draft.instalments.length > 0 &&
+                            Math.abs(instTotals.due - liveCurrentTax) > 0.01
+                              ? 'text-amber-700'
+                              : 'text-slate-900'
+                          }`}
+                        >
+                          {formatCurrencyRM(instTotals.due)}
+                        </strong>
                       </span>
                       <span>·</span>
                       <span>
@@ -1768,19 +1822,29 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                       </span>
                     </div>
                     {!isReadOnly && (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={handleGenerate12Instalments}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap cursor-pointer"
                         >
                           <CalendarPlus className="w-3.5 h-3.5" />
                           Generate {draftInstalmentCount} Monthly Instalments
                         </button>
                         <button
                           type="button"
+                          onClick={handleRecalculateUnpaidInstalments}
+                          disabled={draft.instalments.length === 0}
+                          title="Keep all paid or verified rows untouched, subtract their total from Current Estimated Tax, and redistribute the remaining balance across unpaid instalments"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                        >
+                          <Calculator className="w-3.5 h-3.5" />
+                          Recalculate Unpaid Instalments
+                        </button>
+                        <button
+                          type="button"
                           onClick={addInstalmentRow}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           Add Row
@@ -1792,6 +1856,8 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                   <p className="text-[11px] text-slate-500">
                     Rule: Payment Date is mandatory whenever Amount Paid &gt; 0. Verified cannot be
                     set to &ldquo;Yes&rdquo; unless Amount Paid &gt; 0 and Payment Date is filled.
+                    Use &ldquo;Recalculate Unpaid Instalments&rdquo; after a CP204A revision to
+                    safely preserve paid/verified instalments and re-split the remaining balance.
                   </p>
 
                   <div className="border border-slate-200 rounded-lg overflow-x-auto">
