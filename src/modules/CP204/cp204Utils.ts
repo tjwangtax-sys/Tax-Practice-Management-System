@@ -610,6 +610,69 @@ export const CP204_REMINDER_TYPE_OPTIONS: Array<{
   { value: 'rev11', label: '11th Month CP204A', shortLabel: '11th Mth CP204A' },
 ];
 
+export interface Cp204MonthlyTimelineTarget {
+  type: Cp204ReminderType;
+  label: string;
+  shortLabel: string;
+  offsetMonths: number;
+  targetFyeMonth: number; // 1..12
+  targetFyeMonthStr: string; // '01'..'12'
+  targetYa: string; // e.g. '2028' or '2027'
+}
+
+/**
+ * Computes the 4 CP204 / CP204A Timeline targets (Initial CP204, 6th/9th/11th Month CP204A)
+ * for a given YYYY-MM reminder month, aligned 1-to-1 with "Current Month Focus — CP204 / CP204A Timeline"
+ * in DashboardView.tsx:
+ *   - Initial CP204:     reminderMonth + 13 months → (targetFyeMonth, targetYa)
+ *   - 6th Month CP204A:  reminderMonth +  6 months → (targetFyeMonth, targetYa)
+ *   - 9th Month CP204A:  reminderMonth +  3 months → (targetFyeMonth, targetYa)
+ *   - 11th Month CP204A: reminderMonth +  1 month  → (targetFyeMonth, targetYa)
+ */
+export function computeCp204MonthlyTimelineTargets(
+  yearMonth: string
+): Record<Cp204ReminderType, Cp204MonthlyTimelineTarget> | null {
+  const m = /^(\d{4})-(\d{2})$/.exec((yearMonth || '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month1Based = Number(m[2]);
+  if (!Number.isFinite(year) || month1Based < 1 || month1Based > 12) return null;
+
+  const addMonths = (delta: number) => {
+    const zeroBased = year * 12 + (month1Based - 1) + delta;
+    const targetYear = Math.floor(zeroBased / 12);
+    const targetMonth = (((zeroBased % 12) + 12) % 12) + 1;
+    return { targetYear, targetMonth };
+  };
+
+  const defs: Array<{
+    type: Cp204ReminderType;
+    label: string;
+    shortLabel: string;
+    offsetMonths: number;
+  }> = [
+    { type: 'initial', label: 'Initial CP204', shortLabel: 'Initial', offsetMonths: 13 },
+    { type: 'rev6', label: '6th Month CP204A', shortLabel: '6th Mth', offsetMonths: 6 },
+    { type: 'rev9', label: '9th Month CP204A', shortLabel: '9th Mth', offsetMonths: 3 },
+    { type: 'rev11', label: '11th Month CP204A', shortLabel: '11th Mth', offsetMonths: 1 },
+  ];
+
+  const out = {} as Record<Cp204ReminderType, Cp204MonthlyTimelineTarget>;
+  for (const d of defs) {
+    const { targetYear, targetMonth } = addMonths(d.offsetMonths);
+    out[d.type] = {
+      type: d.type,
+      label: d.label,
+      shortLabel: d.shortLabel,
+      offsetMonths: d.offsetMonths,
+      targetFyeMonth: targetMonth,
+      targetFyeMonthStr: String(targetMonth).padStart(2, '0'),
+      targetYa: String(targetYear),
+    };
+  }
+  return out;
+}
+
 const LONG_MONTH_NAMES = [
   'January',
   'February',

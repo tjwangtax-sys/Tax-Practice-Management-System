@@ -20,13 +20,15 @@ import {
 } from '../../types/tpms';
 import { printHtml, triggerBlobDownload } from '../../lib/exportUtils';
 import { showToast } from '../../lib/toast';
+import { extractFyeMonth, extractYaYear } from '../../lib/deadlineUtils';
 import {
   findClientRecordForRow,
-  isExcludedComplianceClientStatus,
+  isCp204InScopeCorporateClient,
 } from '../../lib/jobUtils';
 import {
   buildCp204ReminderContext,
   buildCp204ReminderEmailText,
+  computeCp204MonthlyTimelineTargets,
   CP204_REMINDER_TYPE_OPTIONS,
   Cp204ReminderContext,
   Cp204ReminderType,
@@ -937,11 +939,39 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [cp204Records, clients]);
 
+  // Timeline targets for selected reminder month (aligned 1-to-1 with DashboardView CP204 / CP204A Timeline)
+  const monthlyTimelineTargets = useMemo(
+    () => (dueMonthFilter ? computeCp204MonthlyTimelineTargets(dueMonthFilter) : null),
+    [dueMonthFilter]
+  );
+
   // Build monthly matched reminder items in memory (zero extra Firestore queries)
-  const monthlyMatchedItems = useMemo<MatchedReminderItem[]>(() => {
-    if (mode !== 'monthly') return [];
+  const { monthlyMatchedItems, monthlyCategoryCounts } = useMemo<{
+    monthlyMatchedItems: MatchedReminderItem[];
+    monthlyCategoryCounts: Record<Cp204ReminderType, number>;
+  }>(() => {
+    const counts: Record<Cp204ReminderType, number> = {
+      initial: 0,
+      rev6: 0,
+      rev9: 0,
+      rev11: 0,
+    };
+    if (mode !== 'monthly') return { monthlyMatchedItems: [], monthlyCategoryCounts: counts };
+
     const items: MatchedReminderItem[] = [];
     const q = batchSearch.trim().toLowerCase();
+    const excludedRecordStatuses = new Set([
+      'resigned',
+      'inactive',
+      'strike-off',
+      'struck off',
+      'winding-up',
+      'winding up',
+      'wound up',
+      'tax file cancelled',
+      'transfer t.agent',
+      'one-off',
+    ]);
 
     for (const rec of cp204Records) {
       const client =
@@ -949,9 +979,14 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
           clientId: rec.clientId,
           clientName: rec.clientName,
         }) ?? null;
-      // Skip excluded inactive/resigned clients from monthly batch reminders
-      if (client && isExcludedComplianceClientStatus(client.clientStatus)) continue;
-      if ((rec.status || '').trim().toLowerCase() === 'resigned') continue;
+
+      // Apply exact same in-scope corporate client inclusion/exclusion trimming as Dashboard CP204 / CP204A Timeline
+      if (client) {
+        if (!isCp204InScopeCorporateClient(client.clientStatus, client.category)) continue;
+      }
+
+      const statusNorm = (rec.status || '').trim().toLowerCase();
+      if (excludedRecordStatuses.has(statusNorm)) continue;
 
       const pic = (rec.pic || client?.taxPic || '').trim();
       if (picFilter && pic !== picFilter) continue;
@@ -963,13 +998,24 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
         if (!hay.includes(q)) continue;
       }
 
+      const recFyeMonth = extractFyeMonth(rec.fye || client?.fye);
+      const recYaNum = extractYaYear(rec.ya);
+      const recYaStr = recYaNum ? String(recYaNum) : (rec.ya || '').trim();
+
       const deadlines = resolveCp204ReminderDeadlines(rec, client);
-      const statusNorm = (rec.status || '').trim().toLowerCase();
+      const initialExempted =
+        statusNorm === 'sme exempted' ||
+        statusNorm === 'exempted' ||
+        statusNorm === 'not applicable' ||
+        statusNorm === 'n/a';
       const initialCompleted =
+        initialExempted ||
         statusNorm === 'submitted' ||
         statusNorm === 'completed' ||
+        statusNorm === 'done' ||
         statusNorm === 'self-submit by client' ||
-        statusNorm === 'sme exempted';
+        statusNorm === 'self-submitted' ||
+        statusNorm === 'not required';
 
       const rev6 = getRevisionForMonth(rec, '6');
       const rev9 = getRevisionForMonth(rec, '9');
@@ -981,9 +1027,14 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
         return (
           isEffectiveRevisionStatus(revStatus) ||
           n === 'completed' ||
+          n === 'done' ||
           n === 'sme exempted' ||
+          n === 'exempted' ||
           n === 'not required' ||
-          n.includes('no revision')
+          n === 'not applicable' ||
+          n === 'n/a' ||
+          n.includes('no revision') ||
+          n.includes('self-submit')
         );
       };
 
@@ -1000,25 +1051,34 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
         {
           type: 'rev6',
           dueDate: deadlines.rev6DueDate,
-          isCompleted: statusNorm === 'sme exempted' || isRevCompleted(rev6?.reviewStatus),
+          isCompleted: initialExempted || isRevCompleted(rev6?.reviewStatus),
         },
         {
           type: 'rev9',
           dueDate: deadlines.rev9DueDate,
-          isCompleted: statusNorm === 'sme exempted' || isRevCompleted(rev9?.reviewStatus),
+          isCompleted: initialExempted || isRevCompleted(rev9?.reviewStatus),
         },
         {
           type: 'rev11',
           dueDate: deadlines.rev11DueDate,
-          isCompleted: statusNorm === 'sme exempted' || isRevCompleted(rev11?.reviewStatus),
+          isCompleted: initialExempted || isRevCompleted(rev11?.reviewStatus),
         },
       ];
 
       for (const c of candidates) {
-        if (typeFilter !== 'all' && c.type !== typeFilter) continue;
-        if (dueMonthFilter && !(c.dueDate || '').startsWith(dueMonthFilter)) continue;
-        if (!dueMonthFilter && !c.dueDate) continue;
+        if (monthlyTimelineTargets) {
+          const target = monthlyTimelineTargets[c.type];
+          if (!recFyeMonth || recFyeMonth !== target.targetFyeMonth || recYaStr !== target.targetYa) {
+            continue;
+          }
+        } else if (!c.dueDate) {
+          continue;
+        }
+
         if (actionableOnly && c.isCompleted) continue;
+
+        counts[c.type] += 1;
+        if (typeFilter !== 'all' && c.type !== typeFilter) continue;
 
         items.push({
           key: `${rec.id}::${c.type}`,
@@ -1032,14 +1092,35 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
       }
     }
 
+    const typeOrder: Record<Cp204ReminderType, number> = {
+      initial: 0,
+      rev6: 1,
+      rev9: 2,
+      rev11: 3,
+    };
+
     items.sort((a, b) => {
+      if (monthlyTimelineTargets) {
+        const tCmp = typeOrder[a.reminderType] - typeOrder[b.reminderType];
+        if (tCmp !== 0) return tCmp;
+        return a.record.clientName.localeCompare(b.record.clientName);
+      }
       const dCmp = (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99');
       if (dCmp !== 0) return dCmp;
       return a.record.clientName.localeCompare(b.record.clientName);
     });
 
-    return items;
-  }, [mode, cp204Records, clients, dueMonthFilter, typeFilter, picFilter, batchSearch, actionableOnly]);
+    return { monthlyMatchedItems: items, monthlyCategoryCounts: counts };
+  }, [
+    mode,
+    cp204Records,
+    clients,
+    monthlyTimelineTargets,
+    typeFilter,
+    picFilter,
+    batchSearch,
+    actionableOnly,
+  ]);
 
   // Keep selectedBatchKey synced with visible list
   useEffect(() => {
@@ -1372,6 +1453,36 @@ export const Cp204ReminderModal: React.FC<Cp204ReminderModalProps> = ({
                     <span className="font-mono text-teal-700">{dueMonthFilter}</span>
                   )}
                 </div>
+                {monthlyTimelineTargets && (
+                  <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    {(['initial', 'rev6', 'rev9', 'rev11'] as Cp204ReminderType[]).map((tKey) => {
+                      const t = monthlyTimelineTargets[tKey];
+                      const active = typeFilter === tKey;
+                      const cnt = monthlyCategoryCounts[tKey];
+                      return (
+                        <button
+                          key={tKey}
+                          type="button"
+                          onClick={() => setTypeFilter(active ? 'all' : tKey)}
+                          className={`px-1.5 py-1 rounded border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-teal-50 border-teal-300 text-teal-900'
+                              : 'bg-slate-50/80 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                          title={`Click to filter ${t.label} (FYE ${t.targetFyeMonthStr} · YA ${t.targetYa})`}
+                        >
+                          <div className="flex items-center justify-between text-[10px] font-semibold">
+                            <span>{t.shortLabel}</span>
+                            <span className="font-mono text-slate-800">{cnt}</span>
+                          </div>
+                          <div className="text-[9px] font-mono text-slate-500">
+                            FYE {t.targetFyeMonthStr} · YA {t.targetYa}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
