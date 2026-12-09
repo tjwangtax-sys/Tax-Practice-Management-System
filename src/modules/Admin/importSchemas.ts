@@ -106,6 +106,7 @@ export interface ParsedImportRow {
     clientYaKey: string;
     hasExplicitRevisionId?: boolean;
     presentFields?: string[];
+    presentColumns?: Set<string>;
     hasExplicitBusinessHistory?: boolean;
   };
 }
@@ -522,6 +523,15 @@ function buildNormalizedRowMap(rawRow: Record<string, unknown>): Map<string, unk
   return map;
 }
 
+function hasAnyHeader(map: Map<string, unknown>, aliases: string[]): boolean {
+  for (const alias of aliases) {
+    if (map.has(normalizeHeaderKey(alias))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function pickRaw(map: Map<string, unknown>, aliases: string[]): unknown {
   for (const alias of aliases) {
     const val = map.get(normalizeHeaderKey(alias));
@@ -809,84 +819,184 @@ export function parseAndValidateRow(
 
   switch (target) {
     case 'clients': {
-      const clientId = pickStr(m, ['Client ID', 'clientId', 'ID'], 40);
-      const clientName = pickStr(m, ['Client Name', 'clientName', 'Company Name', 'Name'], 200);
+      const presentColumns = new Set<string>();
+      const trackHeader = (
+        fieldKeys: string | string[],
+        aliases: string[],
+        requireNonEmpty = false
+      ): boolean => {
+        const present = requireNonEmpty
+          ? pickRaw(m, aliases) !== undefined
+          : hasAnyHeader(m, aliases);
+        if (present) {
+          for (const k of Array.isArray(fieldKeys) ? fieldKeys : [fieldKeys]) {
+            presentColumns.add(k);
+          }
+        }
+        return present;
+      };
+
+      const clientIdAliases = ['Client ID', 'clientId', 'ID'];
+      const clientNameAliases = ['Client Name', 'clientName', 'Company Name', 'Name'];
+      const clientId = pickStr(m, clientIdAliases, 40);
+      const clientName = pickStr(m, clientNameAliases, 200);
       if (!clientId) {
         return { rowNumber, docId: '', valid: false, reason: 'Missing required Client ID', payload: {}, preview: {} };
       }
-      if (!clientName) {
-        return { rowNumber, docId: '', valid: false, reason: 'Missing required Client Name', payload: {}, preview: { clientId } };
-      }
 
-      const categoryRaw = pickStr(m, ['Category', 'Client Type', 'Type'], 60, 'Corporate');
+      trackHeader('clientId', clientIdAliases);
+      trackHeader('clientName', clientNameAliases, true);
+
+      const categoryAliases = ['Category', 'Client Type', 'Type'];
+      trackHeader('category', categoryAliases, true);
+      const categoryRaw = pickStr(m, categoryAliases, 60, 'Corporate');
       const category = matchEnum<ClientCategory>(
         normalizeClientCategory(categoryRaw),
         CLIENT_CATEGORIES,
         'Corporate'
       );
       const isCorporateClient = category === 'Corporate';
-      const clientStatus = pickStr(m, ['Client Status', 'Status'], 60, 'Active');
-      const fye = isCorporateClient
-        ? normalizeFyeMonth(pickRaw(m, ['FYE', 'FYE Month', 'Financial Year End']))
-        : '';
-      const importedBusinessName = pickStr(m, ['Business Name', 'businessName'], 200);
-      const importedBusinessType = pickStr(m, ['Business Type', 'businessType'], 80);
-      const importedBusinessSsmNo = pickStr(m, ['Business SSM No', 'businessSsmNo'], 60);
-      const importedBusinessENumber = pickStr(m, ['Business E Number', 'businessENumber'], 60);
-      const importedBusinessStartDate = normalizeImportDate(
-        pickRaw(m, ['Business Start Date', 'businessStartDate'])
-      );
-      const importedBusinessStatus = pickStr(m, ['Business Status', 'businessStatus'], 60);
-      const importedFirstYa = isCorporateClient
-        ? pickStr(m, ['1st YA', 'First YA', 'firstYA', 'firstYa', '1st_ya', 'first_ya'], 20)
-        : '';
+
+      const clientStatusAliases = ['Client Status', 'Status'];
+      trackHeader('clientStatus', clientStatusAliases, true);
+      const clientStatus = pickStr(m, clientStatusAliases, 60, 'Active');
+
+      const fyeAliases = ['FYE', 'FYE Month', 'Financial Year End'];
+      trackHeader('fye', fyeAliases);
+      const fye = isCorporateClient ? normalizeFyeMonth(pickRaw(m, fyeAliases)) : '';
+
+      const businessNameAliases = ['Business Name', 'businessName'];
+      const businessTypeAliases = ['Business Type', 'businessType'];
+      const businessSsmNoAliases = ['Business SSM No', 'businessSsmNo'];
+      const businessENumberAliases = ['Business E Number', 'businessENumber'];
+      const businessStartDateAliases = ['Business Start Date', 'businessStartDate'];
+      const businessStatusAliases = ['Business Status', 'businessStatus'];
+      const firstYaAliases = ['1st YA', 'First YA', 'firstYA', 'firstYa', '1st_ya', 'first_ya'];
+
+      trackHeader('businessName', businessNameAliases);
+      trackHeader('businessType', businessTypeAliases);
+      trackHeader('businessSsmNo', businessSsmNoAliases);
+      trackHeader('businessENumber', businessENumberAliases);
+      trackHeader('businessStartDate', businessStartDateAliases);
+      trackHeader('businessStatus', businessStatusAliases);
+      trackHeader(['firstYa', 'firstYA'], firstYaAliases);
+
+      const importedBusinessName = pickStr(m, businessNameAliases, 200);
+      const importedBusinessType = pickStr(m, businessTypeAliases, 80);
+      const importedBusinessSsmNo = pickStr(m, businessSsmNoAliases, 60);
+      const importedBusinessENumber = pickStr(m, businessENumberAliases, 60);
+      const importedBusinessStartDate = normalizeImportDate(pickRaw(m, businessStartDateAliases));
+      const importedBusinessStatus = pickStr(m, businessStatusAliases, 60);
+      const importedFirstYa = isCorporateClient ? pickStr(m, firstYaAliases, 20) : '';
+
+      const companyNoAliases = [
+        'Company No', 'companyNo', 'SSM No', 'ROS / Registration No', 'ROS No',
+        'ROS Reg No', 'Registration No', 'registrationNo', 'Reg No',
+      ];
+      const tinAliases = ['TIN', 'Tax File No', 'Income Tax No'];
+      const taxPicAliases = ['Tax PIC', 'taxPic', 'PIC'];
+      const smeStatusAliases = ['SME Status', 'smeStatus'];
+      const taxAgentAliases = ['Tax Agent', 'taxAgent'];
+      const myTaxAppointmentAliases = ['MyTax Appointment', 'myTaxAppointment', 'MyTax'];
+      const eInvoiceStatusAliases = ['e-Invoice Status', 'eInvoiceStatus', 'E-Invoice'];
+      const sstRegisteredAliases = ['SST Registered', 'sstRegistered'];
+      const sstNoAliases = ['SST No', 'sstNo'];
+      const emailAliases = ['Email', 'Personal / Primary Email', 'Client Email', 'email'];
+      const phoneAliases = [
+        'Phone', 'Mobile / WhatsApp No.', 'Mobile / WhatsApp', 'Contact No',
+        'Contact No.', 'Telephone', 'phone',
+      ];
+      const dateOfIncorporationAliases = [
+        'Date of Incorporation', 'dateOfIncorporation', 'Incorporation Date',
+      ];
+      const dateOfCommencementAliases = [
+        'Date of Commencement Business', 'Date of Commencement', 'dateOfCommencementBusiness',
+      ];
+      const dateOfEngagementAliases = ['Date of Engagement', 'dateOfEngagement', 'Engagement Date'];
+      const dateOfResignedAliases = ['Date of Resigned', 'dateOfResigned', 'Resigned Date'];
+      const auditorAliases = ['Auditor', 'Audit Firm'];
+      const accountAliases = ['Account', 'Accountant', 'Account Prep'];
+      const eNumberAliases = ['E Number', 'eNumber', 'Employer No', 'employerNo', 'E No'];
+      const specialRemarksAliases = ['Special Remarks', 'specialRemarks', 'Remarks', 'Notes'];
+      const personNoAliases = [
+        'Person No', 'personNo', 'IC / Passport', 'NRIC',
+        'NRIC / Passport No.', 'NRIC / Passport No. (Person No.)',
+      ];
+      const relationshipAliases = ['Relationship', 'relationship'];
+      const engagementStatusAliases = ['Engagement Status', 'engagementStatus'];
+      const taxPaymentServiceAliases = [
+        'Tax Payment Service', 'taxPaymentService', 'Tax Payment Handling', 'Payment Service',
+      ];
+      const firstYaStatusAliases = ['1st YA Status', 'First YA Status', 'firstYaStatus'];
+      const secondYaAliases = ['2nd YA', 'Second YA', 'secondYa'];
+      const secondYaStatusAliases = ['2nd YA Status', 'Second YA Status', 'secondYaStatus'];
+      const groupIdAliases = ['Group ID', 'groupId', 'Group'];
+      const companySecretaryAliases = ['Company Secretary', 'companySecretary', 'Co Sec'];
+      const registeredAddressAliases = ['Registered Address', 'registeredAddress', 'Address'];
+
+      trackHeader('companyNo', companyNoAliases);
+      trackHeader('tin', tinAliases);
+      trackHeader('taxPic', taxPicAliases);
+      trackHeader('smeStatus', smeStatusAliases);
+      trackHeader('taxAgent', taxAgentAliases);
+      trackHeader('myTaxAppointment', myTaxAppointmentAliases);
+      trackHeader('eInvoiceStatus', eInvoiceStatusAliases);
+      trackHeader('sstRegistered', sstRegisteredAliases);
+      trackHeader('sstNo', sstNoAliases);
+      trackHeader('email', emailAliases);
+      trackHeader('phone', phoneAliases);
+      trackHeader('dateOfIncorporation', dateOfIncorporationAliases);
+      trackHeader('dateOfCommencementBusiness', dateOfCommencementAliases);
+      trackHeader('dateOfEngagement', dateOfEngagementAliases);
+      trackHeader('dateOfResigned', dateOfResignedAliases);
+      trackHeader('auditor', auditorAliases);
+      trackHeader('account', accountAliases);
+      trackHeader('eNumber', eNumberAliases);
+      trackHeader('specialRemarks', specialRemarksAliases);
+      trackHeader('personNo', personNoAliases);
+      trackHeader('relationship', relationshipAliases);
+      trackHeader('engagementStatus', engagementStatusAliases);
+      trackHeader('taxPaymentService', taxPaymentServiceAliases, true);
+      trackHeader('firstYaStatus', firstYaStatusAliases);
+      trackHeader('secondYa', secondYaAliases);
+      trackHeader('secondYaStatus', secondYaStatusAliases);
+      trackHeader('groupId', groupIdAliases);
+      trackHeader('companySecretary', companySecretaryAliases);
+      trackHeader('registeredAddress', registeredAddressAliases);
 
       const payload: Record<string, unknown> = {
         clientId,
         clientName,
-        companyNo: pickStr(
-          m,
-          ['Company No', 'companyNo', 'SSM No', 'ROS / Registration No', 'ROS No', 'ROS Reg No', 'Registration No', 'registrationNo', 'Reg No'],
-          60
-        ),
-        tin: pickStr(m, ['TIN', 'Tax File No', 'Income Tax No'], 60),
+        companyNo: pickStr(m, companyNoAliases, 60),
+        tin: pickStr(m, tinAliases, 60),
         fye,
-        taxPic: pickStr(m, ['Tax PIC', 'taxPic', 'PIC'], 120),
+        taxPic: pickStr(m, taxPicAliases, 120),
         category,
         clientStatus,
-        smeStatus: isCorporateClient ? pickStr(m, ['SME Status', 'smeStatus'], 40) : '',
-        taxAgent: pickStr(m, ['Tax Agent', 'taxAgent'], 120),
-        myTaxAppointment: pickStr(m, ['MyTax Appointment', 'myTaxAppointment', 'MyTax'], 60),
-        eInvoiceStatus: pickStr(m, ['e-Invoice Status', 'eInvoiceStatus', 'E-Invoice'], 60),
-        sstRegistered: pickStr(m, ['SST Registered', 'sstRegistered'], 20),
-        sstNo: pickStr(m, ['SST No', 'sstNo'], 60),
-        email: pickStr(m, ['Email', 'Personal / Primary Email', 'Client Email', 'email'], 160),
-        phone: pickStr(
-          m,
-          ['Phone', 'Mobile / WhatsApp No.', 'Mobile / WhatsApp', 'Contact No', 'Contact No.', 'Telephone', 'phone'],
-          60
-        ),
+        smeStatus: isCorporateClient ? pickStr(m, smeStatusAliases, 40) : '',
+        taxAgent: pickStr(m, taxAgentAliases, 120),
+        myTaxAppointment: pickStr(m, myTaxAppointmentAliases, 60),
+        eInvoiceStatus: pickStr(m, eInvoiceStatusAliases, 60),
+        sstRegistered: pickStr(m, sstRegisteredAliases, 20),
+        sstNo: pickStr(m, sstNoAliases, 60),
+        email: pickStr(m, emailAliases, 160),
+        phone: pickStr(m, phoneAliases, 60),
         dateOfIncorporation: isCorporateClient
-          ? normalizeImportDate(pickRaw(m, ['Date of Incorporation', 'dateOfIncorporation', 'Incorporation Date']))
+          ? normalizeImportDate(pickRaw(m, dateOfIncorporationAliases))
           : '',
         dateOfCommencementBusiness: isCorporateClient
-          ? normalizeImportDate(pickRaw(m, ['Date of Commencement Business', 'Date of Commencement', 'dateOfCommencementBusiness']))
+          ? normalizeImportDate(pickRaw(m, dateOfCommencementAliases))
           : '',
-        dateOfEngagement: normalizeImportDate(pickRaw(m, ['Date of Engagement', 'dateOfEngagement', 'Engagement Date'])),
-        dateOfResigned: normalizeImportDate(pickRaw(m, ['Date of Resigned', 'dateOfResigned', 'Resigned Date'])),
-        auditor: isCorporateClient ? pickStr(m, ['Auditor', 'Audit Firm'], 120) : '',
-        account: pickStr(m, ['Account', 'Accountant', 'Account Prep'], 120),
-        eNumber: pickStr(m, ['E Number', 'eNumber', 'Employer No', 'employerNo', 'E No'], 60),
-        specialRemarks: pickStr(m, ['Special Remarks', 'specialRemarks', 'Remarks', 'Notes'], 2000),
-        personNo: pickStr(m, ['Person No', 'personNo', 'IC / Passport', 'NRIC'], 60),
-        relationship: pickStr(m, ['Relationship', 'relationship'], 80),
-        engagementStatus: pickStr(m, ['Engagement Status', 'engagementStatus'], 60),
-        taxPaymentService: parseBool(
-          pickRaw(m, ['Tax Payment Service', 'taxPaymentService', 'Tax Payment Handling', 'Payment Service']),
-          false
-        )
-          ? 'Yes'
-          : 'No',
+        dateOfEngagement: normalizeImportDate(pickRaw(m, dateOfEngagementAliases)),
+        dateOfResigned: normalizeImportDate(pickRaw(m, dateOfResignedAliases)),
+        auditor: isCorporateClient ? pickStr(m, auditorAliases, 120) : '',
+        account: pickStr(m, accountAliases, 120),
+        eNumber: pickStr(m, eNumberAliases, 60),
+        specialRemarks: pickStr(m, specialRemarksAliases, 2000),
+        personNo: pickStr(m, personNoAliases, 60),
+        relationship: pickStr(m, relationshipAliases, 80),
+        engagementStatus: pickStr(m, engagementStatusAliases, 60),
+        taxPaymentService: parseBool(pickRaw(m, taxPaymentServiceAliases), false) ? 'Yes' : 'No',
         businessName: importedBusinessName,
         businessType: importedBusinessType,
         businessSsmNo: importedBusinessSsmNo,
@@ -895,63 +1005,117 @@ export function parseAndValidateRow(
         businessStatus: importedBusinessStatus,
         firstYa: importedFirstYa,
         firstYA: importedFirstYa,
-        firstYaStatus: isCorporateClient
-          ? pickStr(m, ['1st YA Status', 'First YA Status', 'firstYaStatus'], 60)
-          : '',
-        secondYa: isCorporateClient ? pickStr(m, ['2nd YA', 'Second YA', 'secondYa'], 20) : '',
-        secondYaStatus: isCorporateClient
-          ? pickStr(m, ['2nd YA Status', 'Second YA Status', 'secondYaStatus'], 60)
-          : '',
-        groupId: pickStr(m, ['Group ID', 'groupId', 'Group'], 60),
-        companySecretary: isCorporateClient
-          ? pickStr(m, ['Company Secretary', 'companySecretary', 'Co Sec'], 120)
-          : '',
-        registeredAddress: pickStr(m, ['Registered Address', 'registeredAddress', 'Address'], 500),
+        firstYaStatus: isCorporateClient ? pickStr(m, firstYaStatusAliases, 60) : '',
+        secondYa: isCorporateClient ? pickStr(m, secondYaAliases, 20) : '',
+        secondYaStatus: isCorporateClient ? pickStr(m, secondYaStatusAliases, 60) : '',
+        groupId: pickStr(m, groupIdAliases, 60),
+        companySecretary: isCorporateClient ? pickStr(m, companySecretaryAliases, 120) : '',
+        registeredAddress: pickStr(m, registeredAddressAliases, 500),
       };
 
+      const principalActivity1Aliases = [
+        'Principal Activity 1', 'Activity 1', 'principalActivity1',
+        'Principal Activity', 'principalActivity',
+      ];
+      trackHeader(['principalActivity', 'principalActivity1'], principalActivity1Aliases);
       const resolvedPrincipalActivity1 = isCorporateClient
-        ? pickStr(
-            m,
-            ['Principal Activity 1', 'Activity 1', 'principalActivity1', 'Principal Activity', 'principalActivity'],
-            250
-          )
+        ? pickStr(m, principalActivity1Aliases, 250)
         : '';
-      const optionalClientExtras: Array<[string, string]> = [
-        ['oldRegNo', pickStr(m, ['Old Reg No', 'Old Reg. No.', 'oldRegNo'], 60)],
-        ['principalActivity', resolvedPrincipalActivity1],
-        ['principalActivity1', resolvedPrincipalActivity1],
-        [
-          'msicCode1',
-          isCorporateClient
+
+      const optionalClientExtraDefs: Array<{ key: string; aliases: string[]; value: string }> = [
+        {
+          key: 'oldRegNo',
+          aliases: ['Old Reg No', 'Old Reg. No.', 'oldRegNo'],
+          value: pickStr(m, ['Old Reg No', 'Old Reg. No.', 'oldRegNo'], 60),
+        },
+        {
+          key: 'principalActivity',
+          aliases: principalActivity1Aliases,
+          value: resolvedPrincipalActivity1,
+        },
+        {
+          key: 'principalActivity1',
+          aliases: principalActivity1Aliases,
+          value: resolvedPrincipalActivity1,
+        },
+        {
+          key: 'msicCode1',
+          aliases: ['MSIC Code 1', 'MSIC 1', 'msicCode1', 'MSIC Code', 'MSIC', 'msicCode'],
+          value: isCorporateClient
             ? pickStr(m, ['MSIC Code 1', 'MSIC 1', 'msicCode1', 'MSIC Code', 'MSIC', 'msicCode'], 20)
             : '',
-        ],
-        [
-          'principalActivity2',
-          isCorporateClient ? pickStr(m, ['Principal Activity 2', 'Activity 2', 'principalActivity2'], 250) : '',
-        ],
-        [
-          'msicCode2',
-          isCorporateClient ? pickStr(m, ['MSIC Code 2', 'MSIC 2', 'msicCode2'], 20) : '',
-        ],
-        [
-          'principalActivity3',
-          isCorporateClient ? pickStr(m, ['Principal Activity 3', 'Activity 3', 'principalActivity3'], 250) : '',
-        ],
-        [
-          'msicCode3',
-          isCorporateClient ? pickStr(m, ['MSIC Code 3', 'MSIC 3', 'msicCode3'], 20) : '',
-        ],
-        ['feeBillingNotes', pickStr(m, ['Fee / Billing Notes', 'Fee Notes', 'Billing Notes', 'feeBillingNotes'], 500)],
-        ['eInvoiceImplDate', normalizeImportDate(pickRaw(m, ['e-Invoice Implementation Date', 'eInvoiceImplDate']))],
-        ['maritalStatus', pickStr(m, ['Marital Status', 'maritalStatus'], 40)],
-        ['spouseName', pickStr(m, ['Spouse Name', 'spouseName'], 160)],
-        ['spouseTin', pickStr(m, ['Spouse TIN', 'spouseTin'], 60)],
-        ['employerDetails', pickStr(m, ['Employer Details', 'employerDetails'], 250)],
-        ['contactPerson', pickStr(m, ['Contact Person', 'contactPerson', 'Primary Contact'], 160)],
-        [
-          'secondaryPhone',
-          pickStr(
+        },
+        {
+          key: 'principalActivity2',
+          aliases: ['Principal Activity 2', 'Activity 2', 'principalActivity2'],
+          value: isCorporateClient
+            ? pickStr(m, ['Principal Activity 2', 'Activity 2', 'principalActivity2'], 250)
+            : '',
+        },
+        {
+          key: 'msicCode2',
+          aliases: ['MSIC Code 2', 'MSIC 2', 'msicCode2'],
+          value: isCorporateClient ? pickStr(m, ['MSIC Code 2', 'MSIC 2', 'msicCode2'], 20) : '',
+        },
+        {
+          key: 'principalActivity3',
+          aliases: ['Principal Activity 3', 'Activity 3', 'principalActivity3'],
+          value: isCorporateClient
+            ? pickStr(m, ['Principal Activity 3', 'Activity 3', 'principalActivity3'], 250)
+            : '',
+        },
+        {
+          key: 'msicCode3',
+          aliases: ['MSIC Code 3', 'MSIC 3', 'msicCode3'],
+          value: isCorporateClient ? pickStr(m, ['MSIC Code 3', 'MSIC 3', 'msicCode3'], 20) : '',
+        },
+        {
+          key: 'feeBillingNotes',
+          aliases: ['Fee / Billing Notes', 'Fee Notes', 'Billing Notes', 'feeBillingNotes'],
+          value: pickStr(m, ['Fee / Billing Notes', 'Fee Notes', 'Billing Notes', 'feeBillingNotes'], 500),
+        },
+        {
+          key: 'eInvoiceImplDate',
+          aliases: ['e-Invoice Implementation Date', 'eInvoiceImplDate'],
+          value: normalizeImportDate(pickRaw(m, ['e-Invoice Implementation Date', 'eInvoiceImplDate'])),
+        },
+        {
+          key: 'maritalStatus',
+          aliases: ['Marital Status', 'maritalStatus'],
+          value: pickStr(m, ['Marital Status', 'maritalStatus'], 40),
+        },
+        {
+          key: 'spouseName',
+          aliases: ['Spouse Name', 'spouseName'],
+          value: pickStr(m, ['Spouse Name', 'spouseName'], 160),
+        },
+        {
+          key: 'spouseTin',
+          aliases: ['Spouse TIN', 'spouseTin'],
+          value: pickStr(m, ['Spouse TIN', 'spouseTin'], 60),
+        },
+        {
+          key: 'employerDetails',
+          aliases: ['Employer Details', 'employerDetails'],
+          value: pickStr(m, ['Employer Details', 'employerDetails'], 250),
+        },
+        {
+          key: 'contactPerson',
+          aliases: ['Contact Person', 'contactPerson', 'Primary Contact'],
+          value: pickStr(m, ['Contact Person', 'contactPerson', 'Primary Contact'], 160),
+        },
+        {
+          key: 'secondaryPhone',
+          aliases: [
+            'Secondary / Office Contact No.',
+            'Secondary Phone',
+            'secondaryPhone',
+            'Office Phone',
+            'Secondary / Office Contact No',
+            'Secondary Contact No',
+            'Office Contact No',
+          ],
+          value: pickStr(
             m,
             [
               'Secondary / Office Contact No.',
@@ -964,24 +1128,79 @@ export function parseAndValidateRow(
             ],
             60
           ),
-        ],
-        ['ccEmail', pickStr(m, ['CC Email', 'ccEmail', 'CC'], 200)],
-        [
-          'correspondenceAddress',
-          pickStr(m, ['Correspondence Address', 'correspondenceAddress', 'Mailing Address'], 300),
-        ],
-        ['lastAgmDate', normalizeImportDate(pickRaw(m, ['Last AGM Date', 'AGM Date', 'lastAgmDate']))],
-        ['cNumberCancellationDate', normalizeImportDate(pickRaw(m, ['C Number Cancellation Date', 'C Number / TIN Cancellation Date', 'TIN Cancellation Date', 'cNumberCancellationDate']))],
-        ['eNumberCancellationDate', normalizeImportDate(pickRaw(m, ['E Number Cancellation Date', 'Employer Cancellation Date', 'eNumberCancellationDate']))],
-        ['taxCancellationRemarks', pickStr(m, ['Tax Cancellation Remarks', 'Cancellation Reference / Remarks', 'Cancellation Remarks', 'taxCancellationRemarks'], 500)],
+        },
+        {
+          key: 'ccEmail',
+          aliases: ['CC Email', 'ccEmail', 'CC'],
+          value: pickStr(m, ['CC Email', 'ccEmail', 'CC'], 200),
+        },
+        {
+          key: 'correspondenceAddress',
+          aliases: ['Correspondence Address', 'correspondenceAddress', 'Mailing Address'],
+          value: pickStr(m, ['Correspondence Address', 'correspondenceAddress', 'Mailing Address'], 300),
+        },
+        {
+          key: 'lastAgmDate',
+          aliases: ['Last AGM Date', 'AGM Date', 'lastAgmDate'],
+          value: normalizeImportDate(pickRaw(m, ['Last AGM Date', 'AGM Date', 'lastAgmDate'])),
+        },
+        {
+          key: 'cNumberCancellationDate',
+          aliases: [
+            'C Number Cancellation Date',
+            'C Number / TIN Cancellation Date',
+            'TIN Cancellation Date',
+            'cNumberCancellationDate',
+          ],
+          value: normalizeImportDate(
+            pickRaw(m, [
+              'C Number Cancellation Date',
+              'C Number / TIN Cancellation Date',
+              'TIN Cancellation Date',
+              'cNumberCancellationDate',
+            ])
+          ),
+        },
+        {
+          key: 'eNumberCancellationDate',
+          aliases: ['E Number Cancellation Date', 'Employer Cancellation Date', 'eNumberCancellationDate'],
+          value: normalizeImportDate(
+            pickRaw(m, ['E Number Cancellation Date', 'Employer Cancellation Date', 'eNumberCancellationDate'])
+          ),
+        },
+        {
+          key: 'taxCancellationRemarks',
+          aliases: [
+            'Tax Cancellation Remarks',
+            'Cancellation Reference / Remarks',
+            'Cancellation Remarks',
+            'taxCancellationRemarks',
+          ],
+          value: pickStr(
+            m,
+            [
+              'Tax Cancellation Remarks',
+              'Cancellation Reference / Remarks',
+              'Cancellation Remarks',
+              'taxCancellationRemarks',
+            ],
+            500
+          ),
+        },
       ];
-      for (const [k, v] of optionalClientExtras) {
-        if (v) payload[k] = v;
+      for (const def of optionalClientExtraDefs) {
+        trackHeader(def.key, def.aliases);
+        if (def.value) payload[def.key] = def.value;
       }
 
-      const postcode = pickStr(m, ['Postcode', 'Postal Code', 'Zip', 'postcode'], 20);
+      const postcodeAliases = ['Postcode', 'Postal Code', 'Zip', 'postcode'];
+      trackHeader('postcode', postcodeAliases);
+      const postcode = pickStr(m, postcodeAliases, 20);
       if (postcode) payload.postcode = postcode;
-      const reviewer = pickStr(m, ['Reviewer', 'Tax Reviewer', 'reviewer'], 120);
+
+      const reviewerAliases = ['Reviewer', 'Tax Reviewer', 'reviewer'];
+      trackHeader('reviewer', reviewerAliases);
+      const reviewer = pickStr(m, reviewerAliases, 120);
       if (reviewer) payload.reviewer = reviewer;
 
       // Optional nested schedule arrays if present in JSON export (plain objects only)
@@ -993,6 +1212,7 @@ export function parseAndValidateRow(
             .slice(0, 50)
             .map((item) => sanitizeFirestorePayload(item));
           payload[schedKey] = validMaps;
+          presentColumns.add(schedKey);
         }
       }
 
@@ -1023,11 +1243,12 @@ export function parseAndValidateRow(
         matchMeta: {
           hasExplicitCp204Id: false,
           clientYaKey: '',
+          presentColumns,
           hasExplicitBusinessHistory,
         },
         preview: {
           clientId,
-          clientName,
+          clientName: clientName || '—',
           category,
           tin: String(payload.tin || '—'),
           fye: fye || '—',

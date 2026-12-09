@@ -223,53 +223,200 @@ export const DataImportTab: React.FC = () => {
     return { existingClientByDocId: byDocId, existingClientByNormId: byNormId };
   }, [clients]);
 
-  // Reconciles Client Master rows on merge/upsert so existing non-empty businessHistory is preserved,
-  // while clients with empty businessHistory get a primary BusinessHistoryItem seeded whenever
-  // business registration fields are imported (or already present on the existing client).
+  // Reconciles Client Master rows on merge/upsert so partial uploads (e.g. only Client ID,
+  // Client Name, and MyTax Appointment) NEVER overwrite omitted fields with blank strings or
+  // defaults, while preserving existing businessHistory / schedules and showing preserved values
+  // in the Pre-Import Preview.
   const reconcileClientRow = useMemo(() => {
     return (parsed: ParsedImportRow): ParsedImportRow => {
       if (!parsed.valid) return parsed;
       const rawClientId = String(parsed.payload.clientId ?? '').trim();
+      const rawClientName = String(parsed.payload.clientName ?? '').trim();
       const existing =
         existingClientByDocId.get(parsed.docId) ??
         (rawClientId ? existingClientByNormId.get(normalizeClientIdKey(rawClientId)) : undefined);
-      if (!existing) return parsed;
+      if (!existing) {
+        if (!rawClientName) {
+          return {
+            ...parsed,
+            valid: false,
+            reason: 'Missing required Client Name',
+            payload: {},
+            preview: { clientId: rawClientId },
+          };
+        }
+        return parsed;
+      }
+
+      const present = parsed.matchMeta?.presentColumns;
+      const existingRecord = existing as unknown as Record<string, unknown>;
+      const nextPayload: Record<string, unknown> = {};
+
+      const candidateKeys = new Set<string>([
+        ...Object.keys(parsed.payload),
+        'clientId',
+        'clientName',
+        'companyNo',
+        'tin',
+        'fye',
+        'taxPic',
+        'category',
+        'clientStatus',
+        'smeStatus',
+        'taxAgent',
+        'myTaxAppointment',
+        'eInvoiceStatus',
+        'sstRegistered',
+        'sstNo',
+        'email',
+        'ccEmail',
+        'phone',
+        'secondaryPhone',
+        'contactPerson',
+        'dateOfIncorporation',
+        'dateOfCommencementBusiness',
+        'dateOfEngagement',
+        'dateOfResigned',
+        'lastAgmDate',
+        'cNumberCancellationDate',
+        'eNumberCancellationDate',
+        'taxCancellationRemarks',
+        'auditor',
+        'account',
+        'eNumber',
+        'specialRemarks',
+        'personNo',
+        'relationship',
+        'engagementStatus',
+        'taxPaymentService',
+        'businessName',
+        'businessType',
+        'businessSsmNo',
+        'businessENumber',
+        'businessStartDate',
+        'businessStatus',
+        'firstYa',
+        'firstYA',
+        'firstYaStatus',
+        'secondYa',
+        'secondYaStatus',
+        'groupId',
+        'companySecretary',
+        'registeredAddress',
+        'correspondenceAddress',
+        'oldRegNo',
+        'principalActivity',
+        'principalActivity1',
+        'msicCode1',
+        'principalActivity2',
+        'msicCode2',
+        'principalActivity3',
+        'msicCode3',
+        'feeBillingNotes',
+        'eInvoiceImplDate',
+        'maritalStatus',
+        'spouseName',
+        'spouseTin',
+        'employerDetails',
+        'businessHistory',
+        'relatedPersons',
+        'partnershipPartners',
+        'yaMonitoring',
+      ]);
+
+      for (const key of candidateKeys) {
+        if (key === 'businessHistory') continue; // Reconciled explicitly below
+
+        const isColumnPresent = !present || present.has(key);
+        if (isColumnPresent) {
+          if (Object.prototype.hasOwnProperty.call(parsed.payload, key)) {
+            nextPayload[key] = parsed.payload[key];
+          } else if (present) {
+            nextPayload[key] = '';
+          }
+        } else if (existingRecord[key] !== undefined) {
+          nextPayload[key] = existingRecord[key];
+        }
+      }
+
+      // Guarantee required identifiers never become blank on an existing record
+      if (!String(nextPayload.clientId ?? '').trim()) {
+        nextPayload.clientId = existing.clientId;
+      }
+      if (!String(nextPayload.clientName ?? '').trim()) {
+        nextPayload.clientName = existing.clientName;
+      }
 
       const hasExplicitHistory = Boolean(parsed.matchMeta?.hasExplicitBusinessHistory);
       const existingHistory = Array.isArray(existing.businessHistory)
         ? existing.businessHistory
         : [];
 
-      const nextPayload: Record<string, unknown> = { ...parsed.payload };
-      if (!hasExplicitHistory) {
-        if (existingHistory.length > 0) {
+      if (hasExplicitHistory && (!present || present.has('businessHistory'))) {
+        nextPayload.businessHistory = parsed.payload.businessHistory;
+      } else if (existingHistory.length > 0) {
+        nextPayload.businessHistory = existingHistory;
+      } else {
+        const mergedSeed = buildSeededPrimaryBusinessHistoryEntry({
+          category: String(nextPayload.category || existing.category || ''),
+          businessName: String(nextPayload.businessName || existing.businessName || ''),
+          businessType: String(nextPayload.businessType || existing.businessType || ''),
+          businessSsmNo: String(nextPayload.businessSsmNo || existing.businessSsmNo || ''),
+          businessENumber: String(nextPayload.businessENumber || existing.businessENumber || ''),
+          businessStartDate: String(
+            nextPayload.businessStartDate || existing.businessStartDate || ''
+          ),
+          businessStatus: String(nextPayload.businessStatus || existing.businessStatus || ''),
+        });
+        if (mergedSeed) {
+          nextPayload.businessHistory = [mergedSeed];
+        } else if (existing.businessHistory !== undefined) {
           nextPayload.businessHistory = existingHistory;
-        } else {
-          const mergedSeed = buildSeededPrimaryBusinessHistoryEntry({
-            category: String(parsed.payload.category || existing.category || ''),
-            businessName: String(parsed.payload.businessName || existing.businessName || ''),
-            businessType: String(parsed.payload.businessType || existing.businessType || ''),
-            businessSsmNo: String(parsed.payload.businessSsmNo || existing.businessSsmNo || ''),
-            businessENumber: String(
-              parsed.payload.businessENumber || existing.businessENumber || ''
-            ),
-            businessStartDate: String(
-              parsed.payload.businessStartDate || existing.businessStartDate || ''
-            ),
-            businessStatus: String(
-              parsed.payload.businessStatus || existing.businessStatus || ''
-            ),
-          });
-          if (mergedSeed) {
-            nextPayload.businessHistory = [mergedSeed];
-          }
         }
       }
+
+      const finalClientId = String(nextPayload.clientId || existing.clientId || '');
+      const finalClientName = String(nextPayload.clientName || existing.clientName || '');
+      const finalCategory = String(nextPayload.category || existing.category || 'Corporate');
+      const finalTin = String(nextPayload.tin ?? '');
+      const finalFye = String(nextPayload.fye ?? '');
+      const finalTaxPic = String(nextPayload.taxPic ?? '');
+      const finalClientStatus = String(
+        nextPayload.clientStatus || existing.clientStatus || 'Active'
+      );
+
+      const updatedFieldKeys = present
+        ? Array.from(present).filter(
+            (k) =>
+              k !== 'clientId' &&
+              k !== 'clientName' &&
+              !(k === 'firstYA' && present.has('firstYa')) &&
+              !(k === 'principalActivity' && present.has('principalActivity1'))
+          )
+        : [];
+      const note = present
+        ? updatedFieldKeys.length > 0
+          ? `Updates existing (${updatedFieldKeys.length} field${
+              updatedFieldKeys.length === 1 ? '' : 's'
+            } · omitted fields preserved)`
+          : 'Updates existing (omitted fields preserved)'
+        : parsed.note;
 
       return {
         ...parsed,
         docId: existing.id,
+        note,
         payload: nextPayload,
+        preview: {
+          ...parsed.preview,
+          clientId: finalClientId || '—',
+          clientName: finalClientName || '—',
+          category: finalCategory || '—',
+          tin: finalTin || '—',
+          fye: finalFye || '—',
+          taxPic: finalTaxPic || '—',
+          clientStatus: finalClientStatus || '—',
+        },
       };
     };
   }, [existingClientByDocId, existingClientByNormId]);
