@@ -20,6 +20,9 @@ import {
   CalendarClock,
   Copy,
   SlidersHorizontal,
+  Search,
+  ShieldCheck,
+  Wand2,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -713,6 +716,824 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, preset
 };
 
 // =============================================================================
+// Lump-Sum Multi-Instalment Payment Allocation Modal
+// =============================================================================
+interface LumpSumAllocationModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+const LumpSumAllocationModal: React.FC<LumpSumAllocationModalProps> = ({ open, onClose }) => {
+  const { isReadOnly } = useAuth();
+  const { clients, taxPayments, batchUpdateTaxPayments } = useData();
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
+  const [clientId, setClientId] = useState('');
+  const [clientName, setClientName] = useState('');
+  const [paymentDate, setPaymentDate] = useState(todayStr);
+  const [paymentReference, setPaymentReference] = useState('');
+  const [totalAmountStr, setTotalAmountStr] = useState('');
+  const [targetMode, setTargetMode] = useState<'pending_verification' | 'verified'>(
+    'pending_verification'
+  );
+  const [includeNonInstalments, setIncludeNonInstalments] = useState(false);
+  const [sharedRemarks, setSharedRemarks] = useState('');
+  const [selectedRowIds, setSelectedRowIds] = useState<Record<string, boolean>>({});
+  const [allocatedAmounts, setAllocatedAmounts] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setClientId('');
+    setClientName('');
+    setPaymentDate(todayStr);
+    setPaymentReference('');
+    setTotalAmountStr('');
+    setTargetMode('pending_verification');
+    setIncludeNonInstalments(false);
+    setSharedRemarks('');
+    setSelectedRowIds({});
+    setAllocatedAmounts({});
+    setError(null);
+  }, [open, todayStr]);
+
+  // Quick-pick list of clients that currently have 2+ open/overdue instalments
+  const multiInstalmentClients = useMemo(() => {
+    const counts = new Map<string, { clientId: string; clientName: string; count: number; total: number }>();
+    for (const p of taxPayments) {
+      if (p.paymentType !== 'CP204 Instalment' && p.paymentType !== 'CP500 Instalment') continue;
+      if (safeNum(p.outstandingAmount) <= 0.005 || isPaidToLhdnDone(p)) continue;
+      const key = normalizeClientIdKey(p.clientId);
+      if (!key) continue;
+      const prev = counts.get(key) || {
+        clientId: p.clientId,
+        clientName: p.clientName,
+        count: 0,
+        total: 0,
+      };
+      prev.count += 1;
+      prev.total = Math.round((prev.total + safeNum(p.outstandingAmount)) * 100) / 100;
+      counts.set(key, prev);
+    }
+    return Array.from(counts.values())
+      .filter((c) => c.count >= 2)
+      .sort((a, b) => b.count - a.count || a.clientName.localeCompare(b.clientName))
+      .slice(0, 8);
+  }, [taxPayments]);
+
+  const clientOpenRows = useMemo(() => {
+    const normCid = normalizeClientIdKey(clientId);
+    if (!normCid) return [];
+    return taxPayments
+      .filter((p) => {
+        if (normalizeClientIdKey(p.clientId) !== normCid) return false;
+        if (safeNum(p.outstandingAmount) <= 0.005 || isPaidToLhdnDone(p)) return false;
+        if (
+          !includeNonInstalments &&
+          p.paymentType !== 'CP204 Instalment' &&
+          p.paymentType !== 'CP500 Instalment'
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const da = (a.dueDate || '9999-12-31').trim();
+        const db = (b.dueDate || '9999-12-31').trim();
+        if (da !== db) return da.localeCompare(db);
+        return (a.paymentId || '').localeCompare(b.paymentId || '');
+      });
+  }, [taxPayments, clientId, includeNonInstalments]);
+
+  const otherOpenBalanceCount = useMemo(() => {
+    const normCid = normalizeClientIdKey(clientId);
+    if (!normCid) return 0;
+    return taxPayments.filter(
+      (p) =>
+        normalizeClientIdKey(p.clientId) === normCid &&
+        safeNum(p.outstandingAmount) > 0.005 &&
+        !isPaidToLhdnDone(p) &&
+        p.paymentType !== 'CP204 Instalment' &&
+        p.paymentType !== 'CP500 Instalment'
+    ).length;
+  }, [taxPayments, clientId]);
+
+  const handleSelectClient = (found: ClientRecord | null) => {
+    setError(null);
+    setSelectedRowIds({});
+    setAllocatedAmounts({});
+    setTotalAmountStr('');
+    if (!found) {
+      setClientId('');
+      setClientName('');
+      return;
+    }
+    setClientId(found.clientId);
+    setClientName(found.clientName);
+  };
+
+  const selectedRows = useMemo(
+    () => clientOpenRows.filter((r) => Boolean(selectedRowIds[r.id])),
+    [clientOpenRows, selectedRowIds]
+  );
+
+  const totalAmountNum = Math.max(0, Math.round(safeNum(totalAmountStr) * 100) / 100);
+  const selectedOutstandingSum = useMemo(
+    () =>
+      Math.round(
+        selectedRows.reduce((sum, r) => sum + safeNum(r.outstandingAmount), 0) * 100
+      ) / 100,
+    [selectedRows]
+  );
+  const allocatedTotal = useMemo(
+    () =>
+      Math.round(
+        selectedRows.reduce(
+          (sum, r) => sum + Math.max(0, Math.round(safeNum(allocatedAmounts[r.id]) * 100) / 100),
+          0
+        ) * 100
+      ) / 100,
+    [selectedRows, allocatedAmounts]
+  );
+  const allocationDiff = Math.round((totalAmountNum - allocatedTotal) * 100) / 100;
+
+  const hasOverAllocatedRow = useMemo(
+    () =>
+      selectedRows.some((r) => {
+        const alloc = Math.round(safeNum(allocatedAmounts[r.id]) * 100) / 100;
+        return alloc > safeNum(r.outstandingAmount) + 0.005;
+      }),
+    [selectedRows, allocatedAmounts]
+  );
+
+  const toggleRow = (row: TaxPaymentRecord, checked: boolean) => {
+    setError(null);
+    setSelectedRowIds((prev) => {
+      const next = { ...prev };
+      if (checked) next[row.id] = true;
+      else delete next[row.id];
+      return next;
+    });
+    setAllocatedAmounts((prev) => {
+      const next = { ...prev };
+      if (checked) {
+        const existingVal = Math.round(safeNum(next[row.id]) * 100) / 100;
+        if (existingVal <= 0) {
+          const out = Math.round(safeNum(row.outstandingAmount) * 100) / 100;
+          if (totalAmountNum > 0) {
+            const currentAllocated = selectedRows.reduce(
+              (s, r) => s + Math.max(0, Math.round(safeNum(prev[r.id]) * 100) / 100),
+              0
+            );
+            const remaining = Math.max(
+              0,
+              Math.round((totalAmountNum - currentAllocated) * 100) / 100
+            );
+            const suggested = remaining > 0 ? Math.min(out, remaining) : out;
+            next[row.id] = suggested.toFixed(2);
+          } else {
+            next[row.id] = out.toFixed(2);
+          }
+        }
+      } else {
+        delete next[row.id];
+      }
+      return next;
+    });
+  };
+
+  const handleToggleAllRows = (checked: boolean) => {
+    setError(null);
+    if (!checked) {
+      setSelectedRowIds({});
+      setAllocatedAmounts({});
+      return;
+    }
+    const nextSel: Record<string, boolean> = {};
+    const nextAmt: Record<string, string> = {};
+    if (totalAmountNum > 0) {
+      let remaining = totalAmountNum;
+      for (const r of clientOpenRows) {
+        nextSel[r.id] = true;
+        const out = Math.round(safeNum(r.outstandingAmount) * 100) / 100;
+        const take = Math.min(out, Math.max(0, Math.round(remaining * 100) / 100));
+        nextAmt[r.id] = take > 0 ? take.toFixed(2) : '0.00';
+        remaining = Math.max(0, Math.round((remaining - take) * 100) / 100);
+      }
+    } else {
+      for (const r of clientOpenRows) {
+        nextSel[r.id] = true;
+        nextAmt[r.id] = (Math.round(safeNum(r.outstandingAmount) * 100) / 100).toFixed(2);
+      }
+    }
+    setSelectedRowIds(nextSel);
+    setAllocatedAmounts(nextAmt);
+  };
+
+  const handleAutoDistribute = () => {
+    setError(null);
+    if (totalAmountNum <= 0) {
+      setError('Enter a Total Amount Paid greater than RM 0.00 before auto-distributing.');
+      return;
+    }
+    // If rows are already selected, distribute across selected rows (oldest due date first).
+    // Otherwise, auto-select rows from oldest due date until the lump sum is fully distributed.
+    const targets = selectedRows.length > 0 ? selectedRows : clientOpenRows;
+    if (targets.length === 0) return;
+
+    let remaining = totalAmountNum;
+    const nextSel: Record<string, boolean> = selectedRows.length > 0 ? { ...selectedRowIds } : {};
+    const nextAmt: Record<string, string> = {};
+    for (const r of targets) {
+      const out = Math.round(safeNum(r.outstandingAmount) * 100) / 100;
+      const take = Math.min(out, Math.max(0, Math.round(remaining * 100) / 100));
+      if (selectedRows.length === 0) {
+        if (take > 0) {
+          nextSel[r.id] = true;
+          nextAmt[r.id] = take.toFixed(2);
+        }
+      } else {
+        nextAmt[r.id] = take.toFixed(2);
+      }
+      remaining = Math.max(0, Math.round((remaining - take) * 100) / 100);
+    }
+    setSelectedRowIds(nextSel);
+    setAllocatedAmounts(nextAmt);
+  };
+
+  const handleMatchSelectedOutstanding = () => {
+    setError(null);
+    const targets = selectedRows.length > 0 ? selectedRows : clientOpenRows;
+    if (targets.length === 0) return;
+    const nextSel: Record<string, boolean> = {};
+    const nextAmt: Record<string, string> = {};
+    let sum = 0;
+    for (const r of targets) {
+      const out = Math.round(safeNum(r.outstandingAmount) * 100) / 100;
+      nextSel[r.id] = true;
+      nextAmt[r.id] = out.toFixed(2);
+      sum = Math.round((sum + out) * 100) / 100;
+    }
+    setSelectedRowIds(nextSel);
+    setAllocatedAmounts(nextAmt);
+    setTotalAmountStr(sum.toFixed(2));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isReadOnly || saving) return;
+    setError(null);
+
+    if (!clientId) {
+      setError('Please select a client.');
+      return;
+    }
+    if (!paymentDate.trim()) {
+      setError('Payment Date is required.');
+      return;
+    }
+    const positiveAllocations = selectedRows
+      .map((row) => ({
+        row,
+        alloc: Math.max(0, Math.round(safeNum(allocatedAmounts[row.id]) * 100) / 100),
+      }))
+      .filter((x) => x.alloc > 0);
+
+    if (positiveAllocations.length === 0) {
+      setError('Select at least one open instalment and enter an allocation amount greater than RM 0.00.');
+      return;
+    }
+    if (hasOverAllocatedRow) {
+      setError('One or more rows have an allocated amount exceeding their current outstanding balance.');
+      return;
+    }
+    if (totalAmountNum > 0 && Math.abs(totalAmountNum - allocatedTotal) > 0.01) {
+      setError(
+        `Allocated total (${formatCurrencyRM(allocatedTotal)}) must match Total Amount Paid (${formatCurrencyRM(
+          totalAmountNum
+        )}). Click "Auto-Distribute" or adjust per-row amounts.`
+      );
+      return;
+    }
+    if (targetMode === 'verified' && !paymentReference.trim()) {
+      setError('Payment Ref / Receipt No. is required when marking instalments as Verified Paid.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const trimmedRef = paymentReference.trim();
+      const trimmedNote = sharedRemarks.trim();
+      const totalApplied = positiveAllocations.reduce(
+        (sum, x) => Math.round((sum + x.alloc) * 100) / 100,
+        0
+      );
+
+      const updates = positiveAllocations.map(({ row, alloc }) => {
+        const prevPaid = Math.round(safeNum(row.amountPaid) * 100) / 100;
+        const due = Math.round(safeNum(row.amountDue) * 100) / 100;
+        const nextPaid = Math.round((prevPaid + alloc) * 100) / 100;
+        const nextOut = Math.max(0, Math.round((due - nextPaid) * 100) / 100);
+        const isFullySettled = nextOut <= 0.005;
+
+        const nextVerification: TaxPaymentVerificationStatus =
+          targetMode === 'verified' && isFullySettled ? 'Verified' : 'Pending Verification';
+        const nextFollowUp: TaxPaymentFollowUpStatus = isFullySettled
+          ? targetMode === 'verified'
+            ? 'Verified Paid'
+            : 'Paid - Pending Verification'
+          : 'Partially Paid';
+
+        const prevRef = (row.paymentReference || '').trim();
+        const combinedRef = !trimmedRef
+          ? prevRef
+          : !prevRef || prevRef === trimmedRef
+          ? trimmedRef
+          : `${prevRef} / ${trimmedRef}`;
+
+        const allocTag = `Lump-sum allocation RM ${alloc.toFixed(2)} of RM ${totalApplied.toFixed(
+          2
+        )} on ${formatDateDDMMYYYY(paymentDate)}${trimmedRef ? ` (Ref: ${trimmedRef})` : ''}${
+          trimmedNote ? ` — ${trimmedNote}` : ''
+        }`;
+        const prevRemarks = (row.remarks || '').trim();
+        const combinedRemarks = prevRemarks ? `${prevRemarks} | ${allocTag}` : allocTag;
+
+        return {
+          id: row.id,
+          record: {
+            paymentId: row.paymentId,
+            jobId: row.jobId,
+            clientId: row.clientId,
+            clientName: row.clientName,
+            paymentType: row.paymentType,
+            ya: row.ya,
+            referenceCaseNo: row.referenceCaseNo,
+            dueDate: row.dueDate,
+            amountDue: due,
+            amountPaid: nextPaid,
+            paymentDate: paymentDate.trim(),
+            paymentReference: combinedRef,
+            verificationStatus: nextVerification,
+            followUpStatus: nextFollowUp,
+            pic: row.pic || '',
+            remarks: combinedRemarks,
+          },
+        };
+      });
+
+      const auditSummary = `Lump-sum allocation of ${formatCurrencyRM(totalApplied)} across ${
+        updates.length
+      } instalment(s) for ${clientName} (${clientId}) on ${paymentDate}${
+        trimmedRef ? ` [Ref: ${trimmedRef}]` : ''
+      }`;
+
+      const updatedCount = await batchUpdateTaxPayments(updates, auditSummary);
+      showToast(
+        `Lump-sum allocation saved: ${formatCurrencyRM(totalApplied)} applied across ${updatedCount} instalment${
+          updatedCount === 1 ? '' : 's'
+        }.`,
+        'success',
+        4000
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save lump-sum allocation.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+          <div>
+            <h3 className="font-display font-bold text-sm text-slate-900 flex items-center gap-1.5">
+              <Layers className="w-4 h-4 text-teal-700" />
+              Lump-Sum Multi-Instalment Payment Allocation
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Apply one shared receipt and payment date across multiple open or overdue instalments for a client in a single batch.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+            {error && (
+              <div className="flex items-start gap-2 p-2.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {/* Step 1: Client Selection */}
+            <div className="space-y-2">
+              <ClientSelectorField
+                clients={clients}
+                value={clientId}
+                onSelectClient={handleSelectClient}
+                disabled={isReadOnly || saving}
+                required
+                label="Client"
+              />
+              {!clientId && multiInstalmentClients.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                  <span className="font-medium text-slate-600">Clients with 2+ open instalments:</span>
+                  {multiInstalmentClients.map((mc) => (
+                    <button
+                      key={mc.clientId}
+                      type="button"
+                      onClick={() => {
+                        const found = clients.find(
+                          (c) => normalizeClientIdKey(c.clientId) === normalizeClientIdKey(mc.clientId)
+                        );
+                        if (found) {
+                          handleSelectClient(found);
+                        } else {
+                          setClientId(mc.clientId);
+                          setClientName(mc.clientName);
+                          setSelectedRowIds({});
+                          setAllocatedAmounts({});
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded border border-teal-200 bg-teal-50/70 text-teal-800 hover:bg-teal-100 font-medium cursor-pointer"
+                    >
+                      {mc.clientName} ({mc.count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Shared Payment Details */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+              <div>
+                <label className={labelCls}>
+                  Payment Date <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="date"
+                  required
+                  disabled={isReadOnly || saving}
+                  value={paymentDate}
+                  onChange={(e) => setPaymentDate(e.target.value)}
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>
+                  Payment Ref / Receipt No.
+                  {targetMode === 'verified' ? <span className="text-rose-600"> *</span> : null}
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  disabled={isReadOnly || saving}
+                  value={paymentReference}
+                  onChange={(e) => setPaymentReference(e.target.value)}
+                  placeholder="e.g. FPX20261214982311"
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>
+                  Total Amount Paid (RM) <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  disabled={isReadOnly || saving}
+                  value={totalAmountStr}
+                  onChange={(e) => setTotalAmountStr(e.target.value)}
+                  placeholder="0.00"
+                  className={`${inputCls} font-mono text-right font-semibold`}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Target Status (Fully Settled Rows)</label>
+                <select
+                  disabled={isReadOnly || saving}
+                  value={targetMode}
+                  onChange={(e) =>
+                    setTargetMode(e.target.value as 'pending_verification' | 'verified')
+                  }
+                  className={inputCls}
+                >
+                  <option value="pending_verification">Paid - Pending Verification</option>
+                  <option value="verified">Verified Paid (LHDN Done)</option>
+                </select>
+              </div>
+              <div className="sm:col-span-4">
+                <label className={labelCls}>Shared Remarks (Optional)</label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  disabled={isReadOnly || saving}
+                  value={sharedRemarks}
+                  onChange={(e) => setSharedRemarks(e.target.value)}
+                  placeholder="e.g. 1-off lump-sum bank transfer covering 3 monthly instalments"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            {/* Step 3: Client Open / Overdue Instalments Table */}
+            {clientId && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-xs font-semibold text-slate-800">
+                      Open / Overdue Instalments ({clientOpenRows.length})
+                    </h4>
+                    {otherOpenBalanceCount > 0 && (
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeNonInstalments}
+                          onChange={(e) => setIncludeNonInstalments(e.target.checked)}
+                          className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30"
+                        />
+                        Include {otherOpenBalanceCount} other open balance
+                        {otherOpenBalanceCount === 1 ? '' : 's'}
+                      </label>
+                    )}
+                  </div>
+
+                  {clientOpenRows.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleAutoDistribute}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md cursor-pointer"
+                        title="Distribute Total Amount Paid sequentially from oldest due date first"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        Auto-Distribute (Oldest First)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleMatchSelectedOutstanding}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer"
+                        title="Fill exact outstanding amounts and set Total Amount Paid to match"
+                      >
+                        Match {selectedRows.length > 0 ? 'Selected' : 'All'} Outstanding
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {clientOpenRows.length === 0 ? (
+                  <div className="py-8 text-center border border-dashed border-slate-200 rounded-lg bg-slate-50/50 text-xs text-slate-500">
+                    No open or overdue CP204 / CP500 instalments found for {clientName || clientId}.
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="w-9 px-2.5 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={
+                                clientOpenRows.length > 0 &&
+                                selectedRows.length === clientOpenRows.length
+                              }
+                              onChange={(e) => handleToggleAllRows(e.target.checked)}
+                              aria-label="Select all open instalments"
+                              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30 cursor-pointer"
+                            />
+                          </th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Instalment / Ref</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">YA</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Due Date</th>
+                          <th className="px-2.5 py-2 text-right font-semibold">Amount Due</th>
+                          <th className="px-2.5 py-2 text-right font-semibold">Outstanding</th>
+                          <th className="px-2.5 py-2 text-right font-semibold w-[140px]">
+                            Allocate (RM)
+                          </th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Result</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {clientOpenRows.map((row) => {
+                          const checked = Boolean(selectedRowIds[row.id]);
+                          const out = Math.round(safeNum(row.outstandingAmount) * 100) / 100;
+                          const alloc = checked
+                            ? Math.max(0, Math.round(safeNum(allocatedAmounts[row.id]) * 100) / 100)
+                            : 0;
+                          const isOverdue = Boolean(row.dueDate) && row.dueDate < todayStr;
+                          const isOverAlloc = checked && alloc > out + 0.005;
+                          const isFull = checked && alloc > 0 && Math.abs(out - alloc) <= 0.005;
+                          const isPartial = checked && alloc > 0 && alloc < out - 0.005;
+                          return (
+                            <tr
+                              key={row.id}
+                              className={checked ? 'bg-teal-50/40' : 'hover:bg-slate-50'}
+                            >
+                              <td className="px-2.5 py-2 text-center">
+                                <input
+                                  type="checkbox"
+                                  disabled={saving}
+                                  checked={checked}
+                                  onChange={(e) => toggleRow(row, e.target.checked)}
+                                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30 cursor-pointer"
+                                />
+                              </td>
+                              <td className="px-2.5 py-2">
+                                <div className="font-medium text-slate-900">
+                                  {row.referenceCaseNo || row.paymentType}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  {row.paymentId} · {row.paymentType}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 font-mono whitespace-nowrap">
+                                {row.ya || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono whitespace-nowrap">
+                                <div>{formatDateDDMMYYYY(row.dueDate)}</div>
+                                {isOverdue && (
+                                  <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
+                                    Overdue
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                                {formatCurrencyRM(row.amountDue)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono tabular-nums font-semibold text-rose-700 whitespace-nowrap">
+                                {formatCurrencyRM(out)}
+                              </td>
+                              <td className="px-2.5 py-1.5">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min={0}
+                                  max={out}
+                                  disabled={!checked || saving}
+                                  value={checked ? allocatedAmounts[row.id] ?? '' : ''}
+                                  onChange={(e) =>
+                                    setAllocatedAmounts((prev) => ({
+                                      ...prev,
+                                      [row.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="0.00"
+                                  className={`w-full px-2 py-1 text-xs font-mono text-right bg-white border rounded focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:bg-slate-100 disabled:text-slate-400 ${
+                                    isOverAlloc
+                                      ? 'border-rose-400 text-rose-700'
+                                      : 'border-slate-200 text-slate-900'
+                                  }`}
+                                />
+                              </td>
+                              <td className="px-2.5 py-2 whitespace-nowrap">
+                                {isOverAlloc ? (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
+                                    Exceeds Due
+                                  </span>
+                                ) : isFull ? (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    {targetMode === 'verified' ? 'Verified Paid' : 'Full Settlement'}
+                                  </span>
+                                ) : isPartial ? (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                    Partial (Bal {formatCurrencyRM(out - alloc)})
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Live Reconciliation Bar */}
+                {clientOpenRows.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <span>
+                        Selected Outstanding:{' '}
+                        <span className="font-mono font-semibold text-slate-800">
+                          {formatCurrencyRM(selectedOutstandingSum)}
+                        </span>
+                      </span>
+                      <span>
+                        Allocated ({selectedRows.length} row{selectedRows.length === 1 ? '' : 's'}):{' '}
+                        <span className="font-mono font-bold text-teal-800">
+                          {formatCurrencyRM(allocatedTotal)}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {totalAmountNum > 0 ? (
+                        Math.abs(allocationDiff) <= 0.01 ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Balanced ({formatCurrencyRM(totalAmountNum)})
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-2">
+                            <span
+                              className={`font-mono font-semibold ${
+                                allocationDiff < 0 ? 'text-rose-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {allocationDiff > 0
+                                ? `Unallocated: ${formatCurrencyRM(allocationDiff)}`
+                                : `Over-allocated: ${formatCurrencyRM(Math.abs(allocationDiff))}`}
+                            </span>
+                            {allocatedTotal > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setTotalAmountStr(allocatedTotal.toFixed(2))}
+                                className="text-[11px] font-medium text-teal-700 hover:underline cursor-pointer"
+                              >
+                                Set Total = {formatCurrencyRM(allocatedTotal)}
+                              </button>
+                            )}
+                          </span>
+                        )
+                      ) : (
+                        <span className="text-[11px] text-slate-500">
+                          Enter Total Amount Paid or click Match Outstanding
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onClose}
+              className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={
+                saving ||
+                !clientId ||
+                !paymentDate.trim() ||
+                allocatedTotal <= 0 ||
+                hasOverAllocatedRow ||
+                (totalAmountNum > 0 && Math.abs(allocationDiff) > 0.01) ||
+                (targetMode === 'verified' && !paymentReference.trim())
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving
+                ? 'Saving Batch...'
+                : `Save Allocation (${selectedRows.filter((r) => safeNum(allocatedAmounts[r.id]) > 0).length} Row${
+                    selectedRows.filter((r) => safeNum(allocatedAmounts[r.id]) > 0).length === 1
+                      ? ''
+                      : 's'
+                  })`}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+function isAutoSyncedInstalmentRecord(p: TaxPaymentRecord): boolean {
+  if (p.paymentType !== 'CP204 Instalment' && p.paymentType !== 'CP500 Instalment') return false;
+  const remarks = (p.remarks || '').trim();
+  const ref = (p.referenceCaseNo || '').trim();
+  return (
+    /^synced from cp(204|500)/i.test(remarks) ||
+    /^cp(204|500)\s+instalment\s+#\d{2}\/(?:06|11|12)$/i.test(ref)
+  );
+}
+
+// =============================================================================
 // Tax Payment Monitor Main View
 // =============================================================================
 type PaymentStageTab = 'collection' | 'lhdn_done' | 'all';
@@ -747,11 +1568,19 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   // Sync CP204 / CP500 Instalments preview modal state
   const [instalmentSyncModalOpen, setInstalmentSyncModalOpen] = useState(false);
   const [instalmentSyncSelection, setInstalmentSyncSelection] = useState<Record<string, boolean>>({});
-  const [instalmentModalFilter, setInstalmentModalFilter] = useState<
-    'all' | 'CP204 Instalment' | 'CP500 Instalment' | 'this_month'
+  const [instalmentModalTypeFilter, setInstalmentModalTypeFilter] = useState<
+    'all' | 'CP204 Instalment' | 'CP500 Instalment'
   >('all');
+  const [instalmentModalMonth, setInstalmentModalMonth] = useState('');
+  const [instalmentModalCutoffDate, setInstalmentModalCutoffDate] = useState('');
+  const [instalmentModalHidePastDue, setInstalmentModalHidePastDue] = useState(true);
+  const [instalmentModalClientSearch, setInstalmentModalClientSearch] = useState('');
+  const [instalmentModalPicFilter, setInstalmentModalPicFilter] = useState('');
   const [instalmentModalYaFilter, setInstalmentModalYaFilter] = useState('');
   const [syncingInstalments, setSyncingInstalments] = useState(false);
+
+  // Lump-Sum Multi-Instalment Payment Allocation modal state
+  const [lumpSumModalOpen, setLumpSumModalOpen] = useState(false);
 
   // Inline follow-up & copy reminder UI feedback state
   const [updatingFollowUpId, setUpdatingFollowUpId] = useState<string | null>(null);
@@ -763,6 +1592,9 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [cleanSyncedModalOpen, setCleanSyncedModalOpen] = useState(false);
   const [cleaningSynced, setCleaningSynced] = useState(false);
+  const [cleanInstalmentsModalOpen, setCleanInstalmentsModalOpen] = useState(false);
+  const [cleaningInstalments, setCleaningInstalments] = useState(false);
+  const [cleanInstalmentsProtectPaid, setCleanInstalmentsProtectPaid] = useState(true);
 
   // Sync Unpaid Form C preview checklist modal state
   const [syncModalOpen, setSyncModalOpen] = useState(false);
@@ -1244,6 +2076,39 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       return true;
     });
   }, [autoSyncedFormCRecords, clients, trackedJobKeySet]);
+
+  const autoSyncedInstalmentRecords = useMemo(
+    () => taxPayments.filter(isAutoSyncedInstalmentRecord),
+    [taxPayments]
+  );
+
+  const nonEngagedAutoSyncedInstalments = useMemo(() => {
+    return autoSyncedInstalmentRecords.filter((p) => {
+      const matchedClient = findClientRecordForRow(clients, {
+        clientId: p.clientId,
+        clientName: p.clientName,
+      });
+      return matchedClient?.taxPaymentService !== 'Yes';
+    });
+  }, [autoSyncedInstalmentRecords, clients]);
+
+  const unpaidPastDueAutoSyncedInstalments = useMemo(() => {
+    return autoSyncedInstalmentRecords.filter(
+      (p) =>
+        safeNum(p.amountPaid) <= 0 &&
+        !isPaidToLhdnDone(p) &&
+        Boolean(p.dueDate) &&
+        p.dueDate < todayStr
+    );
+  }, [autoSyncedInstalmentRecords, todayStr]);
+
+  const unpaidAutoSyncedInstalments = useMemo(
+    () =>
+      autoSyncedInstalmentRecords.filter(
+        (p) => safeNum(p.amountPaid) <= 0 && !isPaidToLhdnDone(p)
+      ),
+    [autoSyncedInstalmentRecords]
+  );
 
   interface FormCSyncCandidate {
     key: string;
@@ -1895,26 +2760,58 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [instalmentSyncCandidates]);
 
-  const filteredModalInstalmentCandidates = useMemo(() => {
+  const instalmentModalPics = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of instalmentSyncCandidates) {
+      if ((c.pic || '').trim()) set.add(c.pic.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [instalmentSyncCandidates]);
+
+  const baseModalInstalmentCandidates = useMemo(() => {
+    const q = instalmentModalClientSearch.trim().toLowerCase();
     return instalmentSyncCandidates.filter((c) => {
+      if (instalmentModalTypeFilter !== 'all' && c.paymentType !== instalmentModalTypeFilter) {
+        return false;
+      }
       if (instalmentModalYaFilter && c.ya !== instalmentModalYaFilter) return false;
-      if (instalmentModalFilter === 'CP204 Instalment' && c.paymentType !== 'CP204 Instalment') {
+      if (instalmentModalPicFilter && (c.pic || '').trim() !== instalmentModalPicFilter) {
         return false;
       }
-      if (instalmentModalFilter === 'CP500 Instalment' && c.paymentType !== 'CP500 Instalment') {
+      if (instalmentModalMonth && !(c.dueDate || '').startsWith(instalmentModalMonth)) {
         return false;
       }
-      if (instalmentModalFilter === 'this_month' && !c.dueDate.startsWith(currentMonthStr)) {
+      if (instalmentModalCutoffDate && (!c.dueDate || c.dueDate < instalmentModalCutoffDate)) {
         return false;
+      }
+      if (q) {
+        const hay = `${c.clientName} ${c.clientId} ${c.referenceCaseNo}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [
     instalmentSyncCandidates,
-    instalmentModalFilter,
+    instalmentModalTypeFilter,
     instalmentModalYaFilter,
-    currentMonthStr,
+    instalmentModalPicFilter,
+    instalmentModalMonth,
+    instalmentModalCutoffDate,
+    instalmentModalClientSearch,
   ]);
+
+  const hiddenPastDueInstalmentCount = useMemo(() => {
+    if (!instalmentModalHidePastDue) return 0;
+    return baseModalInstalmentCandidates.filter((c) => Boolean(c.dueDate) && c.dueDate < todayStr)
+      .length;
+  }, [baseModalInstalmentCandidates, instalmentModalHidePastDue, todayStr]);
+
+  const filteredModalInstalmentCandidates = useMemo(() => {
+    if (!instalmentModalHidePastDue) return baseModalInstalmentCandidates;
+    return baseModalInstalmentCandidates.filter(
+      (c) => !(Boolean(c.dueDate) && c.dueDate < todayStr)
+    );
+  }, [baseModalInstalmentCandidates, instalmentModalHidePastDue, todayStr]);
 
   const visibleActionableInstalments = useMemo(
     () =>
@@ -1924,19 +2821,30 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     [filteredModalInstalmentCandidates]
   );
 
+  // Strict safety: only sync rows that are BOTH checked AND currently visible under active modal filters
   const selectedInstalmentCandidates = useMemo(
     () =>
-      actionableInstalmentCandidates.filter((c) => Boolean(instalmentSyncSelection[c.key])),
-    [actionableInstalmentCandidates, instalmentSyncSelection]
+      visibleActionableInstalments.filter((c) => Boolean(instalmentSyncSelection[c.key])),
+    [visibleActionableInstalments, instalmentSyncSelection]
   );
 
   const handleOpenInstalmentSyncModal = () => {
     if (isReadOnly) return;
+    // Safe defaults: Current Month + Hide Past-Due/Overdue so historical rows never flood Tax Payment Monitor
     const initial: Record<string, boolean> = {};
     for (const c of actionableInstalmentCandidates) {
-      initial[c.key] = true;
+      const inCurrentMonth = (c.dueDate || '').startsWith(currentMonthStr);
+      const isPastDue = Boolean(c.dueDate) && c.dueDate < todayStr;
+      if (inCurrentMonth && !isPastDue) {
+        initial[c.key] = true;
+      }
     }
-    setInstalmentModalFilter('all');
+    setInstalmentModalTypeFilter('all');
+    setInstalmentModalMonth(currentMonthStr);
+    setInstalmentModalCutoffDate('');
+    setInstalmentModalHidePastDue(true);
+    setInstalmentModalClientSearch('');
+    setInstalmentModalPicFilter('');
     setInstalmentModalYaFilter('');
     setInstalmentSyncSelection(initial);
     setInstalmentSyncModalOpen(true);
@@ -2291,6 +3199,59 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       );
     } finally {
       setCleaningSynced(false);
+    }
+  };
+
+  const handleCleanAutoSyncedInstalments = async (
+    mode: 'non_engaged' | 'unpaid_past_due' | 'all'
+  ) => {
+    if (!isManagerOrAdmin || cleaningInstalments) return;
+    const targets =
+      mode === 'non_engaged'
+        ? nonEngagedAutoSyncedInstalments
+        : mode === 'unpaid_past_due'
+        ? unpaidPastDueAutoSyncedInstalments
+        : cleanInstalmentsProtectPaid
+        ? unpaidAutoSyncedInstalments
+        : autoSyncedInstalmentRecords;
+
+    const ids = targets.map((p) => p.id);
+    if (ids.length === 0) {
+      showToast('No matching auto-synced CP204 / CP500 instalment records to remove.', 'info', 3000);
+      return;
+    }
+
+    setCleaningInstalments(true);
+    try {
+      const summary =
+        mode === 'non_engaged'
+          ? `Cleaned ${ids.length} auto-synced CP204 / CP500 instalment record(s) for non-engaged clients`
+          : mode === 'unpaid_past_due'
+          ? `Cleaned ${ids.length} unpaid past-due auto-synced CP204 / CP500 instalment record(s)`
+          : cleanInstalmentsProtectPaid
+          ? `Cleaned ${ids.length} unpaid auto-synced CP204 / CP500 instalment record(s) (paid/verified rows protected)`
+          : `Cleaned all ${ids.length} auto-synced CP204 / CP500 instalment record(s)`;
+
+      const deletedCount = await batchDeleteTaxPayments(ids, summary);
+      setSelectedIds((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setCleanInstalmentsModalOpen(false);
+      showToast(
+        `Removed ${deletedCount} auto-synced CP204 / CP500 instalment record(s).`,
+        'success',
+        4000
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to clean auto-synced instalment records.',
+        'error',
+        4000
+      );
+    } finally {
+      setCleaningInstalments(false);
     }
   };
 
@@ -2996,33 +3957,69 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                       )}
                     </button>
 
-                    {isManagerOrAdmin && autoSyncedFormCRecords.length > 0 && (
-                      <>
-                        <div className="my-1 border-t border-slate-100" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setSyncMenuOpen(false);
-                            setCleanSyncedModalOpen(true);
-                          }}
-                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-rose-50 cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                            <span className="text-xs font-medium text-rose-700">
-                              Clean Auto-Synced Form C
-                            </span>
-                          </div>
-                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-semibold">
-                            {autoSyncedFormCRecords.length}
-                          </span>
-                        </button>
-                      </>
-                    )}
+                    {isManagerOrAdmin &&
+                      (autoSyncedInstalmentRecords.length > 0 ||
+                        autoSyncedFormCRecords.length > 0) && (
+                        <>
+                          <div className="my-1 border-t border-slate-100" />
+                          {autoSyncedInstalmentRecords.length > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setSyncMenuOpen(false);
+                                setCleanInstalmentsProtectPaid(true);
+                                setCleanInstalmentsModalOpen(true);
+                              }}
+                              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-rose-50 cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                <span className="text-xs font-medium text-rose-700">
+                                  Clean Auto-Synced CP204 / CP500
+                                </span>
+                              </div>
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-semibold">
+                                {autoSyncedInstalmentRecords.length}
+                              </span>
+                            </button>
+                          )}
+                          {autoSyncedFormCRecords.length > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setSyncMenuOpen(false);
+                                setCleanSyncedModalOpen(true);
+                              }}
+                              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-rose-50 cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                <span className="text-xs font-medium text-rose-700">
+                                  Clean Auto-Synced Form C
+                                </span>
+                              </div>
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-semibold">
+                                {autoSyncedFormCRecords.length}
+                              </span>
+                            </button>
+                          )}
+                        </>
+                      )}
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setLumpSumModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap cursor-pointer transition-colors"
+                title="Allocate a single lump-sum payment across multiple open/overdue instalments"
+              >
+                <Layers className="w-3.5 h-3.5 text-teal-700" />
+                Lump-Sum Allocation
+              </button>
 
               <button
                 type="button"
@@ -3669,6 +4666,11 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         }}
       />
 
+      <LumpSumAllocationModal
+        open={lumpSumModalOpen}
+        onClose={() => setLumpSumModalOpen(false)}
+      />
+
       <ClientModal
         open={Boolean(profileClient)}
         client={profileClient}
@@ -4018,6 +5020,157 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </div>
       )}
 
+      {/* Clean Auto-Synced CP204 / CP500 Instalment Records Modal */}
+      {cleanInstalmentsModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <h3 className="font-display font-bold text-sm text-slate-900">
+                  Clean Auto-Synced CP204 / CP500 Instalments
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={cleaningInstalments}
+                onClick={() => setCleanInstalmentsModalOpen(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-white/60"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs text-slate-600">
+              <p>
+                Found{' '}
+                <span className="font-semibold text-slate-900">
+                  {autoSyncedInstalmentRecords.length}
+                </span>{' '}
+                auto-synced CP204 / CP500 instalment record(s) in Tax Payment Monitor, including{' '}
+                <span className="font-semibold text-rose-700">
+                  {nonEngagedAutoSyncedInstalments.length}
+                </span>{' '}
+                for non-engaged clients and{' '}
+                <span className="font-semibold text-amber-700">
+                  {unpaidPastDueAutoSyncedInstalments.length}
+                </span>{' '}
+                unpaid past-due row(s).
+              </p>
+
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      Remove Non-Engaged Clients Only
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Deletes auto-synced CP204 / CP500 rows where Client Master{' '}
+                      <span className="font-mono">Tax Payment Service ≠ Yes</span>.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={cleaningInstalments || nonEngagedAutoSyncedInstalments.length === 0}
+                    onClick={() => void handleCleanAutoSyncedInstalments('non_engaged')}
+                    className="shrink-0 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white border border-rose-300 hover:bg-rose-50 rounded-md disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {cleaningInstalments
+                      ? 'Cleaning...'
+                      : `Delete (${nonEngagedAutoSyncedInstalments.length})`}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/40 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-amber-950">
+                      Remove Unpaid Past-Due Auto-Synced Rows
+                    </div>
+                    <div className="text-[11px] text-amber-800/80 mt-0.5">
+                      Removes historical / overdue auto-synced instalments with RM 0 paid (paid and
+                      upcoming instalments stay intact).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      cleaningInstalments || unpaidPastDueAutoSyncedInstalments.length === 0
+                    }
+                    onClick={() => void handleCleanAutoSyncedInstalments('unpaid_past_due')}
+                    className="shrink-0 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-50 rounded-md disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {cleaningInstalments
+                      ? 'Cleaning...'
+                      : `Delete (${unpaidPastDueAutoSyncedInstalments.length})`}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-lg border border-rose-200 bg-rose-50/40 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-rose-900">
+                        Delete All Auto-Synced CP204 / CP500 Rows
+                      </div>
+                      <div className="text-[11px] text-rose-700/80 mt-0.5">
+                        Clears auto-synced instalment rows so you can re-sync cleanly by month.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        cleaningInstalments ||
+                        (cleanInstalmentsProtectPaid
+                          ? unpaidAutoSyncedInstalments.length === 0
+                          : autoSyncedInstalmentRecords.length === 0)
+                      }
+                      onClick={() => void handleCleanAutoSyncedInstalments('all')}
+                      className="shrink-0 px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md disabled:opacity-40 whitespace-nowrap"
+                    >
+                      {cleaningInstalments
+                        ? 'Cleaning...'
+                        : `Delete (${
+                            cleanInstalmentsProtectPaid
+                              ? unpaidAutoSyncedInstalments.length
+                              : autoSyncedInstalmentRecords.length
+                          })`}
+                    </button>
+                  </div>
+                  {autoSyncedInstalmentRecords.length > unpaidAutoSyncedInstalments.length && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-rose-900 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cleanInstalmentsProtectPaid}
+                        onChange={(e) => setCleanInstalmentsProtectPaid(e.target.checked)}
+                        className="rounded border-rose-300 text-rose-600 focus:ring-rose-500/30"
+                      />
+                      Protect{' '}
+                      {autoSyncedInstalmentRecords.length - unpaidAutoSyncedInstalments.length}{' '}
+                      already Paid / Verified row(s)
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                All bulk removals are logged to the Admin Audit Trail. Underlying CP204 / CP500
+                schedules and tax jobs are never deleted.
+              </p>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end">
+              <button
+                type="button"
+                disabled={cleaningInstalments}
+                onClick={() => setCleanInstalmentsModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Sync CP204 / CP500 Instalments — Engaged Clients Preview Checklist Modal */}
       {instalmentSyncModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print">
@@ -4028,9 +5181,10 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                   Sync CP204 / CP500 Instalments — Engaged Clients
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Scans active Corporate <span className="font-semibold text-slate-700">CP204 / CP204A</span> (12 monthly) and Individual{' '}
+                  Scans active Corporate <span className="font-semibold text-slate-700">CP204 / CP204A</span> (11/12 monthly) and Individual{' '}
                   <span className="font-semibold text-slate-700">CP500 / CP502</span> (6 bi-monthly) schedules ONLY for clients with{' '}
-                  <span className="font-semibold text-slate-700">Tax Payment Service = Yes</span>. Already-paid or verified instalments are strictly protected.
+                  <span className="font-semibold text-slate-700">Tax Payment Service = Yes</span>. Defaults to{' '}
+                  <span className="font-semibold text-slate-700">{formatMonthLabel(currentMonthStr)}</span> with past-due rows hidden.
                 </p>
               </div>
               <button
@@ -4055,82 +5209,191 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(
-                        [
-                          { id: 'all', label: 'All' },
-                          { id: 'CP204 Instalment', label: 'CP204 Only' },
-                          { id: 'CP500 Instalment', label: 'CP500 Only' },
-                          { id: 'this_month', label: `Due ${formatMonthLabel(currentMonthStr)}` },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setInstalmentModalFilter(tab.id)}
-                          className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
-                            instalmentModalFilter === tab.id
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                      {instalmentModalYas.length > 1 && (
-                        <select
-                          value={instalmentModalYaFilter}
-                          onChange={(e) => setInstalmentModalYaFilter(e.target.value)}
-                          className="px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
-                        >
-                          <option value="">All YA</option>
-                          {instalmentModalYas.map((y) => (
-                            <option key={y} value={y}>
-                              YA {y}
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                  {/* Safer Filter Controls */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5 text-xs">
+                    {/* Row 1: Due Month, Cut-off Date, Hide Past-Due Toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="text-[11px] font-medium text-slate-600">Due Month:</span>
+                          <input
+                            type="month"
+                            value={instalmentModalMonth}
+                            onChange={(e) => setInstalmentModalMonth(e.target.value)}
+                            aria-label="Filter sync candidates by Due Month"
+                            className="h-[28px] px-2 text-[11px] font-mono bg-white border border-slate-200 rounded text-slate-700"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setInstalmentModalMonth(currentMonthStr)}
+                            className={`h-[28px] px-2 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                              instalmentModalMonth === currentMonthStr
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {formatMonthLabel(currentMonthStr)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInstalmentModalMonth('')}
+                            className={`h-[28px] px-2 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                              instalmentModalMonth === ''
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            All Months
+                          </button>
+                        </div>
+
+                        <div className="inline-flex items-center gap-1.5 sm:pl-2 sm:border-l sm:border-slate-200">
+                          <span className="text-[11px] font-medium text-slate-600">
+                            Cut-off (Due ≥):
+                          </span>
+                          <input
+                            type="date"
+                            value={instalmentModalCutoffDate}
+                            onChange={(e) => setInstalmentModalCutoffDate(e.target.value)}
+                            aria-label="Filter sync candidates on or after cut-off date"
+                            className="h-[28px] px-2 text-[11px] font-mono bg-white border border-slate-200 rounded text-slate-700"
+                          />
+                          {instalmentModalCutoffDate && (
+                            <button
+                              type="button"
+                              onClick={() => setInstalmentModalCutoffDate('')}
+                              className="text-[11px] text-slate-500 hover:text-slate-800"
+                              title="Clear cut-off date"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50/70 text-[11px] font-medium text-emerald-900 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={instalmentModalHidePastDue}
+                          onChange={(e) => setInstalmentModalHidePastDue(e.target.checked)}
+                          className="rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600/30"
+                        />
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Hide Past-Due / Overdue</span>
+                        {instalmentModalHidePastDue && hiddenPastDueInstalmentCount > 0 && (
+                          <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-200/80 text-emerald-900 font-mono text-[10px]">
+                            {hiddenPastDueInstalmentCount} hidden
+                          </span>
+                        )}
+                      </label>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-                      <span>
-                        <span className="font-semibold text-indigo-800">
-                          {actionableInstalmentCandidates.length}
-                        </span>{' '}
-                        ready ·{' '}
-                        <span className="text-slate-500">
-                          {instalmentSyncCandidates.length - actionableInstalmentCandidates.length}{' '}
-                          synced / protected
+                    {/* Row 2: Client Search, Type, PIC, YA, and Selection Helpers */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={instalmentModalClientSearch}
+                            onChange={(e) => setInstalmentModalClientSearch(e.target.value)}
+                            placeholder="Filter client name or ID..."
+                            aria-label="Filter sync candidates by client"
+                            className="h-[28px] w-44 sm:w-52 pl-7 pr-2 text-[11px] bg-white border border-slate-200 rounded text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
+                          />
+                        </div>
+
+                        {(
+                          [
+                            { id: 'all', label: 'All Types' },
+                            { id: 'CP204 Instalment', label: 'CP204' },
+                            { id: 'CP500 Instalment', label: 'CP500' },
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setInstalmentModalTypeFilter(tab.id)}
+                            className={`h-[28px] px-2 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                              instalmentModalTypeFilter === tab.id
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+
+                        {instalmentModalPics.length > 0 && (
+                          <select
+                            value={instalmentModalPicFilter}
+                            onChange={(e) => setInstalmentModalPicFilter(e.target.value)}
+                            aria-label="Filter sync candidates by PIC"
+                            className="h-[28px] px-2 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
+                          >
+                            <option value="">All PIC</option>
+                            {instalmentModalPics.map((pic) => (
+                              <option key={pic} value={pic}>
+                                {pic}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        {instalmentModalYas.length > 0 && (
+                          <select
+                            value={instalmentModalYaFilter}
+                            onChange={(e) => setInstalmentModalYaFilter(e.target.value)}
+                            aria-label="Filter sync candidates by YA"
+                            className="h-[28px] px-2 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
+                          >
+                            <option value="">All YA</option>
+                            {instalmentModalYas.map((y) => (
+                              <option key={y} value={y}>
+                                YA {y}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                        <span>
+                          <span className="font-semibold text-indigo-800">
+                            {visibleActionableInstalments.length}
+                          </span>{' '}
+                          visible ready ·{' '}
+                          <span className="text-slate-500">
+                            {filteredModalInstalmentCandidates.length -
+                              visibleActionableInstalments.length}{' '}
+                            synced / protected
+                          </span>
                         </span>
-                      </span>
-                      {visibleActionableInstalments.length > 0 && (
-                        <>
-                          <span className="text-slate-300">|</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInstalmentSyncSelection((prev) => {
-                                const next = { ...prev };
+                        {visibleActionableInstalments.length > 0 && (
+                          <>
+                            <span className="text-slate-300">|</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next: Record<string, boolean> = {};
                                 for (const c of visibleActionableInstalments) next[c.key] = true;
-                                return next;
-                              });
-                            }}
-                            className="font-medium text-teal-700 hover:underline"
-                          >
-                            Select Shown ({visibleActionableInstalments.length})
-                          </button>
-                          <span className="text-slate-300">·</span>
-                          <button
-                            type="button"
-                            onClick={() => setInstalmentSyncSelection({})}
-                            className="font-medium text-slate-600 hover:underline"
-                          >
-                            Clear All
-                          </button>
-                        </>
-                      )}
+                                setInstalmentSyncSelection(next);
+                              }}
+                              className="font-medium text-teal-700 hover:underline cursor-pointer"
+                            >
+                              Select All Shown ({visibleActionableInstalments.length})
+                            </button>
+                            <span className="text-slate-300">·</span>
+                            <button
+                              type="button"
+                              onClick={() => setInstalmentSyncSelection({})}
+                              className="font-medium text-slate-600 hover:underline cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -4150,12 +5413,11 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                               }
                               onChange={(e) => {
                                 if (e.target.checked) {
-                                  setInstalmentSyncSelection((prev) => {
-                                    const next = { ...prev };
-                                    for (const c of visibleActionableInstalments)
-                                      next[c.key] = true;
-                                    return next;
-                                  });
+                                  const next: Record<string, boolean> = {};
+                                  for (const c of visibleActionableInstalments) {
+                                    next[c.key] = true;
+                                  }
+                                  setInstalmentSyncSelection(next);
                                 } else {
                                   setInstalmentSyncSelection((prev) => {
                                     const next = { ...prev };
@@ -4165,23 +5427,37 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                   });
                                 }
                               }}
+                              aria-label="Select all visible actionable instalment candidates"
                               className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-600/30"
                             />
                           </th>
                           <th className="px-3 py-2 text-left font-semibold">Client</th>
-                          <th className="px-3 py-2 text-left font-semibold">Type</th>
-                          <th className="px-3 py-2 text-left font-semibold">YA</th>
-                          <th className="px-3 py-2 text-left font-semibold">Instalment Ref</th>
-                          <th className="px-3 py-2 text-left font-semibold">Due Date</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">PIC</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Type</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">YA</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Instalment Ref</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Due Date</th>
                           <th className="px-3 py-2 text-right font-semibold">Amount Due (RM)</th>
-                          <th className="px-3 py-2 text-left font-semibold">Status</th>
+                          <th className="px-2.5 py-2 text-left font-semibold">Status</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredModalInstalmentCandidates.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                              No instalment candidates match this filter.
+                            <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                              No instalment candidates match the current filters.
+                              {instalmentModalMonth && (
+                                <>
+                                  {' '}
+                                  <button
+                                    type="button"
+                                    onClick={() => setInstalmentModalMonth('')}
+                                    className="font-medium text-indigo-700 hover:underline cursor-pointer"
+                                  >
+                                    View All Months
+                                  </button>
+                                </>
+                              )}
                             </td>
                           </tr>
                         ) : (
@@ -4189,6 +5465,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                             const disabled =
                               c.syncState === 'synced' || c.syncState === 'protected';
                             const checked = !disabled && Boolean(instalmentSyncSelection[c.key]);
+                            const isPastDue = Boolean(c.dueDate) && c.dueDate < todayStr;
                             return (
                               <tr
                                 key={c.key}
@@ -4216,7 +5493,10 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                     {c.clientId}
                                   </div>
                                 </td>
-                                <td className="px-3 py-2 whitespace-nowrap">
+                                <td className="px-2.5 py-2 text-slate-600 whitespace-nowrap">
+                                  {c.pic || '—'}
+                                </td>
+                                <td className="px-2.5 py-2 whitespace-nowrap">
                                   <span
                                     className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                                       c.paymentType === 'CP204 Instalment'
@@ -4227,19 +5507,24 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                     {c.paymentType === 'CP204 Instalment' ? 'CP204' : 'CP500'}
                                   </span>
                                 </td>
-                                <td className="px-3 py-2 font-mono whitespace-nowrap">
+                                <td className="px-2.5 py-2 font-mono whitespace-nowrap">
                                   {c.ya || '—'}
                                 </td>
-                                <td className="px-3 py-2 whitespace-nowrap text-slate-700">
+                                <td className="px-2.5 py-2 whitespace-nowrap text-slate-700">
                                   {c.referenceCaseNo}
                                 </td>
-                                <td className="px-3 py-2 font-mono whitespace-nowrap">
-                                  {formatDateDDMMYYYY(c.dueDate)}
+                                <td className="px-2.5 py-2 font-mono whitespace-nowrap">
+                                  <div>{formatDateDDMMYYYY(c.dueDate)}</div>
+                                  {isPastDue && (
+                                    <span className="inline-block px-1 py-0.2 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
+                                      Past Due
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                                   {formatCurrencyRM(c.amountDue)}
                                 </td>
-                                <td className="px-3 py-2 whitespace-nowrap">
+                                <td className="px-2.5 py-2 whitespace-nowrap">
                                   {c.syncState === 'new' ? (
                                     <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200">
                                       New
@@ -4269,28 +5554,33 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               )}
             </div>
 
-            <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={syncingInstalments}
-                onClick={() => setInstalmentSyncModalOpen(false)}
-                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={syncingInstalments || selectedInstalmentCandidates.length === 0}
-                onClick={() => void handleConfirmSyncInstalments()}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md disabled:opacity-50"
-              >
-                <CalendarClock
-                  className={`w-3.5 h-3.5 ${syncingInstalments ? 'animate-spin' : ''}`}
-                />
-                {syncingInstalments
-                  ? 'Syncing...'
-                  : `Sync Selected (${selectedInstalmentCandidates.length})`}
-              </button>
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Only checked rows currently shown in the filtered list will be synced.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncingInstalments}
+                  onClick={() => setInstalmentSyncModalOpen(false)}
+                  className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingInstalments || selectedInstalmentCandidates.length === 0}
+                  onClick={() => void handleConfirmSyncInstalments()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md disabled:opacity-50"
+                >
+                  <CalendarClock
+                    className={`w-3.5 h-3.5 ${syncingInstalments ? 'animate-spin' : ''}`}
+                  />
+                  {syncingInstalments
+                    ? 'Syncing...'
+                    : `Sync Selected (${selectedInstalmentCandidates.length})`}
+                </button>
+              </div>
             </div>
           </div>
         </div>

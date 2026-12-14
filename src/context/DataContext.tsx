@@ -211,6 +211,10 @@ interface DataContextValue {
   deleteCp204: (id: string) => Promise<void>;
   // Tax Payment Monitor CRUD
   saveTaxPayment: (record: TaxPaymentSavePayload, existingId?: string) => Promise<string>;
+  batchUpdateTaxPayments: (
+    updates: Array<{ id: string; record: TaxPaymentSavePayload }>,
+    auditSummary?: string
+  ) => Promise<number>;
   deleteTaxPayment: (id: string) => Promise<void>;
   batchDeleteTaxPayments: (ids: string[], auditSummary?: string) => Promise<number>;
   // Correspondence CRUD
@@ -3838,6 +3842,110 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [taxPayments, writeAuditLog]
   );
 
+  const batchUpdateTaxPayments = useCallback(
+    async (
+      updates: Array<{ id: string; record: TaxPaymentSavePayload }>,
+      auditSummary?: string
+    ): Promise<number> => {
+      const validUpdates = updates.filter((u) => Boolean(u.id));
+      if (validUpdates.length === 0) return 0;
+
+      const actorEmail = clampStr(user?.email || '', 160);
+      const byId = new Map(taxPayments.map((p) => [p.id, p]));
+
+      const prepared = validUpdates.map(({ id, record }) => {
+        const existingRec = byId.get(id);
+        const amountDue = Math.max(0, Math.round(safeNum(record.amountDue) * 100) / 100);
+        const amountPaid = Math.max(0, Math.round(safeNum(record.amountPaid) * 100) / 100);
+        const outstandingAmount = Math.max(0, Math.round((amountDue - amountPaid) * 100) / 100);
+        const paymentDate = clampStr(record.paymentDate, 20);
+        const paymentReference = clampStr(record.paymentReference, 80);
+        const clientId = clampStr(record.clientId || existingRec?.clientId, 40);
+        const clientName = clampStr(record.clientName || existingRec?.clientName, 200);
+        const paymentId = clampStr(record.paymentId || existingRec?.paymentId || id, 40);
+
+        if (!clientId || !clientName) {
+          throw new Error(`Client selection is required for ${paymentId}.`);
+        }
+        if (amountPaid > 0 && !paymentDate) {
+          throw new Error(`Payment Date is required for ${paymentId} when Amount Paid > 0.`);
+        }
+        if (
+          record.verificationStatus === 'Verified' &&
+          (amountPaid <= 0 || !paymentDate || !paymentReference)
+        ) {
+          throw new Error(
+            `To mark ${paymentId} as Verified, Amount Paid (> 0), Payment Date, and Payment Reference are all required.`
+          );
+        }
+
+        const resolvedJobId = clampStr(record.jobId || existingRec?.jobId, 128);
+        return {
+          id,
+          paymentId,
+          clientId,
+          clientName,
+          payload: {
+            paymentId,
+            ...(resolvedJobId ? { jobId: resolvedJobId } : {}),
+            clientId,
+            clientName,
+            paymentType: record.paymentType || existingRec?.paymentType || 'CP204 Instalment',
+            ya: clampStr(record.ya ?? existingRec?.ya, 16),
+            referenceCaseNo: clampStr(record.referenceCaseNo ?? existingRec?.referenceCaseNo, 80),
+            dueDate: clampStr(record.dueDate ?? existingRec?.dueDate, 20),
+            amountDue,
+            amountPaid,
+            outstandingAmount,
+            paymentDate,
+            paymentReference,
+            verificationStatus: record.verificationStatus || 'Not Verified',
+            followUpStatus: record.followUpStatus || 'Pending',
+            pic: clampStr(record.pic ?? existingRec?.pic, 120),
+            remarks: clampStr(record.remarks ?? existingRec?.remarks, 2000),
+            updatedBy: actorEmail,
+            updatedAt: serverTimestamp(),
+          },
+        };
+      });
+
+      try {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+          const slice = prepared.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const item of slice) {
+            batch.update(doc(db, 'taxPayments', item.id), item.payload);
+          }
+          await batch.commit();
+        }
+
+        const firstItem = prepared[0];
+        const sampleIds = prepared
+          .slice(0, 5)
+          .map((item) => item.paymentId)
+          .join(', ');
+        void writeAuditLog({
+          module: 'Tax Payment Monitor',
+          action: 'Bulk Updated',
+          recordId:
+            prepared.length === 1 ? firstItem.paymentId : `LUMP-SUM (${prepared.length})`,
+          clientId: firstItem.clientId,
+          clientName: firstItem.clientName,
+          details:
+            auditSummary ||
+            `Batch updated ${prepared.length} tax payment record(s) (${sampleIds}${
+              prepared.length > 5 ? `, +${prepared.length - 5} more` : ''
+            })`,
+        });
+        return prepared.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, 'taxPayments/batch');
+      }
+    },
+    [user, taxPayments, writeAuditLog]
+  );
+
   // ---------------------- CORRESPONDENCE CRUD ----------------------
   const saveCorrespondence = useCallback(
     async (record: CorrespondenceSavePayload, existingId?: string): Promise<string> => {
@@ -4686,6 +4794,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         batchCreateOrUpdateCp204WithJobs,
         deleteCp204,
         saveTaxPayment,
+        batchUpdateTaxPayments,
         deleteTaxPayment,
         batchDeleteTaxPayments,
         saveCorrespondence,
