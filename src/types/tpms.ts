@@ -732,6 +732,7 @@ export const TAX_PAYMENT_FOLLOWUP_STATUSES = [
   'Partially Paid',
   'Paid - Pending Verification',
   'Verified Paid',
+  'Self-Payment',
   'Overdue',
   'On Hold',
 ] as const;

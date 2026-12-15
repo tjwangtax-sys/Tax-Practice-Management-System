@@ -61,14 +61,16 @@ const MONTH_SHORT_NAMES = [
 
 export type MonthlyControlStatus =
   | 'Paid/Remitted'
+  | 'Lump-Sum Paid'
+  | 'Self-Payment'
   | 'Pending'
-  | 'Revised/Lump-Sum'
   | 'Overdue/Nil';
 
 const MONTHLY_CONTROL_STATUS_OPTIONS: MonthlyControlStatus[] = [
   'Paid/Remitted',
+  'Lump-Sum Paid',
+  'Self-Payment',
   'Pending',
-  'Revised/Lump-Sum',
   'Overdue/Nil',
 ];
 
@@ -133,7 +135,7 @@ interface LumpSumDraftState {
   paymentDate: string;
   paymentReference: string;
   totalAmount: string;
-  status: 'Revised/Lump-Sum' | 'Paid/Remitted';
+  status: 'Lump-Sum Paid' | 'Paid/Remitted';
   saving: boolean;
 }
 
@@ -232,17 +234,96 @@ function isTaxPaymentVerified(p?: TaxPaymentRecord | null): boolean {
   return p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid';
 }
 
+function normalizeLumpDateKey(raw?: string | null): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  return s.toLowerCase();
+}
+
+function normalizeLumpRefKey(raw?: string | null): string {
+  return (raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 function detectLumpSumGroup(
   schedule: ScheduleSlot[],
   target: ScheduleSlot
 ): { startNo: number; endNo: number; totalPaid: number } | null {
   const targetPaid = safeNum(target.amountPaid);
-  const targetDate = (target.paymentDate || '').trim();
-  const targetRef = (target.paymentReference || '').trim().toLowerCase();
+  const targetDate = normalizeLumpDateKey(target.paymentDate);
+  const targetRef = normalizeLumpRefKey(target.paymentReference);
   const targetStatusLower = (target.followUpStatus || '').trim().toLowerCase();
   const targetRemarks = (target.remarks || '').trim();
 
-  // 1. Check explicit remark range tag e.g. "Lump-Sum #6-11"
+  const sorted = [...schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
+  const idx = sorted.findIndex((s) => s.instalmentNo === target.instalmentNo);
+
+  const expandRange = (matches: (cand: ScheduleSlot) => boolean) => {
+    if (idx < 0) return null;
+    let left = idx;
+    while (
+      left > 0 &&
+      sorted[left - 1].instalmentNo === sorted[left].instalmentNo - 1 &&
+      matches(sorted[left - 1])
+    ) {
+      left -= 1;
+    }
+    let right = idx;
+    while (
+      right < sorted.length - 1 &&
+      sorted[right + 1].instalmentNo === sorted[right].instalmentNo + 1 &&
+      matches(sorted[right + 1])
+    ) {
+      right += 1;
+    }
+    if (right > left) {
+      const members = sorted.slice(left, right + 1);
+      const totalPaid =
+        Math.round(members.reduce((sum, m) => sum + safeNum(m.amountPaid), 0) * 100) / 100;
+      return {
+        startNo: sorted[left].instalmentNo,
+        endNo: sorted[right].instalmentNo,
+        totalPaid,
+      };
+    }
+    return null;
+  };
+
+  // 1. Primary: Consecutive paid instalments sharing the same Bank-In Date & Payment Ref
+  //    (spans seamlessly across mixed LHDN Done / Verified Paid and Paid/Remitted rows, e.g. #1-#12)
+  if (targetPaid > 0 && targetDate && targetRef) {
+    const byDateAndRef = expandRange(
+      (cand) =>
+        safeNum(cand.amountPaid) > 0 &&
+        normalizeLumpDateKey(cand.paymentDate) === targetDate &&
+        normalizeLumpRefKey(cand.paymentReference) === targetRef
+    );
+    if (byDateAndRef) return byDateAndRef;
+  }
+
+  // 2. Secondary: Consecutive paid instalments sharing the same Bank-In Date when Payment Ref is blank
+  //    and marked as Lump-Sum (status or remark)
+  const targetHasLumpMarker =
+    targetStatusLower.includes('lump') || /lump[\s-]*sum/i.test(targetRemarks);
+  if (targetPaid > 0 && targetDate && !targetRef && targetHasLumpMarker) {
+    const byDateAndMarker = expandRange((cand) => {
+      if (safeNum(cand.amountPaid) <= 0) return false;
+      if (normalizeLumpDateKey(cand.paymentDate) !== targetDate) return false;
+      const candRef = normalizeLumpRefKey(cand.paymentReference);
+      if (candRef) return false;
+      return (
+        (cand.followUpStatus || '').trim().toLowerCase().includes('lump') ||
+        /lump[\s-]*sum/i.test(cand.remarks || '')
+      );
+    });
+    if (byDateAndMarker) return byDateAndMarker;
+  }
+
+  // 3. Fallback: Explicit remark range tag e.g. "Lump-Sum #6-11"
   const tagMatch = /lump[\s-]*sum\s*#?(\d{1,2})\s*[-–to]+\s*#?(\d{1,2})/i.exec(targetRemarks);
   if (tagMatch) {
     const startNo = Math.min(Number(tagMatch[1]), Number(tagMatch[2]));
@@ -264,53 +345,6 @@ function detectLumpSumGroup(
     }
   }
 
-  // 2. Detect consecutive paid instalments sharing identical paymentDate + paymentRef (or Lump-Sum status)
-  if (targetPaid <= 0 || !targetDate) return null;
-  const hasGroupingKey = Boolean(targetRef) || targetStatusLower.includes('lump');
-  if (!hasGroupingKey) return null;
-
-  const sorted = [...schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
-  const idx = sorted.findIndex((s) => s.instalmentNo === target.instalmentNo);
-  if (idx < 0) return null;
-
-  const matchesGroup = (cand: ScheduleSlot): boolean => {
-    if (safeNum(cand.amountPaid) <= 0) return false;
-    if ((cand.paymentDate || '').trim() !== targetDate) return false;
-    if (targetRef) {
-      return (cand.paymentReference || '').trim().toLowerCase() === targetRef;
-    }
-    return (cand.followUpStatus || '').trim().toLowerCase().includes('lump');
-  };
-
-  let left = idx;
-  while (
-    left > 0 &&
-    sorted[left - 1].instalmentNo === sorted[left].instalmentNo - 1 &&
-    matchesGroup(sorted[left - 1])
-  ) {
-    left -= 1;
-  }
-
-  let right = idx;
-  while (
-    right < sorted.length - 1 &&
-    sorted[right + 1].instalmentNo === sorted[right].instalmentNo + 1 &&
-    matchesGroup(sorted[right + 1])
-  ) {
-    right += 1;
-  }
-
-  if (right > left) {
-    const members = sorted.slice(left, right + 1);
-    const totalPaid =
-      Math.round(members.reduce((sum, m) => sum + safeNum(m.amountPaid), 0) * 100) / 100;
-    return {
-      startNo: sorted[left].instalmentNo,
-      endNo: sorted[right].instalmentNo,
-      totalPaid,
-    };
-  }
-
   return null;
 }
 
@@ -326,13 +360,24 @@ function deriveControlStatus(
   const fLower = (slot.followUpStatus || '').trim().toLowerCase();
 
   if (isTaxPaymentVerified(matchedTaxPayment) || slot.paymentVerified === 'Yes') {
-    return lumpSumRange ? 'Revised/Lump-Sum' : 'Paid/Remitted';
+    return lumpSumRange ? 'Lump-Sum Paid' : 'Paid/Remitted';
   }
-  if (fLower === 'revised/lump-sum' || fLower.includes('lump') || fLower.includes('revised')) {
-    return 'Revised/Lump-Sum';
+  if (
+    matchedTaxPayment?.followUpStatus === 'Self-Payment' ||
+    fLower === 'self-payment' ||
+    fLower === 'self payment'
+  ) {
+    return 'Self-Payment';
+  }
+  if (
+    fLower === 'lump-sum paid' ||
+    fLower === 'revised/lump-sum' ||
+    fLower.includes('lump')
+  ) {
+    return 'Lump-Sum Paid';
   }
   if (lumpSumRange && paid > 0) {
-    return 'Revised/Lump-Sum';
+    return 'Lump-Sum Paid';
   }
   if (
     fLower === 'paid/remitted' ||
@@ -362,7 +407,7 @@ function getStatusPillStyle(
 ): { label: string; className: string } {
   if (isLhdnVerified) {
     return {
-      label: status === 'Revised/Lump-Sum' ? 'LHDN Done · Lump' : 'LHDN Done',
+      label: status === 'Lump-Sum Paid' ? 'LHDN Done · Lump-Sum' : 'LHDN Done',
       className: 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold',
     };
   }
@@ -372,10 +417,15 @@ function getStatusPillStyle(
         label: 'Paid / Remitted',
         className: 'bg-emerald-50 text-emerald-800 border-emerald-200 font-semibold',
       };
-    case 'Revised/Lump-Sum':
+    case 'Lump-Sum Paid':
       return {
-        label: 'Revised / Lump-Sum',
-        className: 'bg-indigo-50 text-indigo-800 border-indigo-200 font-semibold',
+        label: 'Lump-Sum Paid',
+        className: 'bg-sky-50 text-sky-800 border-sky-200 font-semibold',
+      };
+    case 'Self-Payment':
+      return {
+        label: 'Self-Payment',
+        className: 'bg-slate-100 text-indigo-800 border-indigo-200 font-semibold',
       };
     case 'Overdue/Nil':
       return isNil
@@ -657,9 +707,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             ? (tp?.paymentReference || inst.paymentReference || '').trim()
             : (inst.paymentReference || tp?.paymentReference || '').trim(),
           paymentVerified: tpVerified || inst.paymentVerified === 'Yes' ? 'Yes' : 'No',
-          followUpStatus: preferTp
-            ? tp?.followUpStatus || inst.followUpStatus || ''
-            : inst.followUpStatus || tp?.followUpStatus || '',
+          followUpStatus:
+            tp?.followUpStatus === 'Self-Payment'
+              ? 'Self-Payment'
+              : preferTp
+              ? tp?.followUpStatus || inst.followUpStatus || ''
+              : inst.followUpStatus || tp?.followUpStatus || '',
           remarks: inst.remarks || tp?.remarks || '',
         };
       });
@@ -685,7 +738,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         const paid = Math.max(0, safeNum(slot.amountPaid));
         const out = Math.max(0, Math.round((due - paid) * 100) / 100);
         const isNil = due <= 0.005;
-        const isOverdue = !isNil && out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr;
+        const isOverdue =
+          status !== 'Self-Payment' &&
+          !isNil &&
+          out > 0.005 &&
+          Boolean(slot.dueDate) &&
+          slot.dueDate < todayStr;
         const noDisplay = lumpSumRange
           ? `${lumpSumRange.startNo}-${lumpSumRange.endNo}`
           : String(slot.instalmentNo);
@@ -869,7 +927,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           const paid = Math.max(0, safeNum(slot.amountPaid));
           const out = Math.max(0, Math.round((due - paid) * 100) / 100);
           const isNil = due <= 0.005;
-          const isOverdue = !isNil && out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr;
+          const isOverdue =
+            status !== 'Self-Payment' &&
+            !isNil &&
+            out > 0.005 &&
+            Boolean(slot.dueDate) &&
+            slot.dueDate < todayStr;
           const noDisplay = lumpSumRange
             ? `${lumpSumRange.startNo}-${lumpSumRange.endNo}`
             : String(slot.instalmentNo);
@@ -976,7 +1039,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       const status = deriveControlStatus(slot, tp, lumpSumRange, todayStr);
       const out = Math.max(0, Math.round((slot.amountDue - slot.amountPaid) * 100) / 100);
       const isNil = slot.amountDue <= 0.005;
-      const isOverdue = !isNil && out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr;
+      const isOverdue =
+        status !== 'Self-Payment' &&
+        !isNil &&
+        out > 0.005 &&
+        Boolean(slot.dueDate) &&
+        slot.dueDate < todayStr;
       const totalInstalments =
         tp.paymentType === 'CP500 Instalment' ? 6 : getCp204InstalmentCountForYa(tp.ya);
 
@@ -1048,7 +1116,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     });
   }, [monthRows, typeFilter, picFilter, statusFilter, search]);
 
-  // 4-Card Summary KPIs (always derived from engaged-only list unless Show Non-Engaged is toggled on)
+  // 4-Card Summary KPIs (always derived from engaged-only list unless Show Non-Engaged is toggled on; Self-Payment excluded from Pending & Overdue)
   const kpis = useMemo(() => {
     let totalDue = 0;
     let paidAmt = 0;
@@ -1057,6 +1125,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     let pendingAmt = 0;
     let pendingCount = 0;
     let lumpSumCount = 0;
+    let selfPaymentCount = 0;
     let overdueNilCount = 0;
     let overdueAmt = 0;
 
@@ -1068,9 +1137,11 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       }
       if (r.status === 'Paid/Remitted') {
         paidAmt += r.amountPaid > 0 ? r.amountPaid : r.amountDue;
-      } else if (r.status === 'Revised/Lump-Sum') {
+      } else if (r.status === 'Lump-Sum Paid') {
         lumpSumCount += 1;
         paidAmt += r.amountPaid > 0 ? r.amountPaid : 0;
+      } else if (r.status === 'Self-Payment') {
+        selfPaymentCount += 1;
       } else if (r.status === 'Overdue/Nil') {
         overdueNilCount += 1;
         overdueAmt += Math.max(0, r.amountDue - r.amountPaid);
@@ -1089,6 +1160,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       pendingAmt: Math.round(pendingAmt * 100) / 100,
       pendingCount,
       lumpSumCount,
+      selfPaymentCount,
       overdueNilCount,
       overdueAmt: Math.round(overdueAmt * 100) / 100,
     };
@@ -1113,6 +1185,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       paymentReference: string;
       existingTaxPayment: TaxPaymentRecord | null;
       markVerified?: boolean;
+      followUpStatusOverride?: TaxPaymentFollowUpStatus;
       extraRemark?: string;
     }>,
     auditLabel: string
@@ -1161,6 +1234,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
       const nextFollowUpStatus: TaxPaymentFollowUpStatus = item.markVerified
         ? 'Verified Paid'
+        : item.followUpStatusOverride
+        ? item.followUpStatusOverride
         : deriveTaxPaymentFollowUp(
             nextAmountDue,
             nextAmountPaid,
@@ -1207,7 +1282,14 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           },
         });
       } else {
-        if (!item.markVerified && nextAmountDue <= 0.005 && nextAmountPaid <= 0.005) continue;
+        if (
+          !item.markVerified &&
+          item.followUpStatusOverride !== 'Self-Payment' &&
+          nextAmountDue <= 0.005 &&
+          nextAmountPaid <= 0.005
+        ) {
+          continue;
+        }
 
         maxSeq += 1;
         const nextPaymentId = `TAXPAY-${String(maxSeq).padStart(4, '0')}`;
@@ -1334,7 +1416,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     const paid = Math.max(0, safeNum(targetSlot.amountPaid));
     const out = Math.max(0, Math.round((due - paid) * 100) / 100);
     const isNil = due <= 0.005;
-    const isOverdue = !isNil && out > 0.005 && Boolean(targetSlot.dueDate) && targetSlot.dueDate < todayStr;
+    const isOverdue =
+      status !== 'Self-Payment' &&
+      !isNil &&
+      out > 0.005 &&
+      Boolean(targetSlot.dueDate) &&
+      targetSlot.dueDate < todayStr;
     return {
       ...baseRow,
       slot: targetSlot,
@@ -1399,11 +1486,14 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
   const handleSaveBankInModal = async (andMarkLhdnDone: boolean) => {
     if (!bankInModal || isReadOnly) return;
     const { row, amountPaid, paymentDate, paymentReference, status } = bankInModal;
-    const paidNum = Math.max(0, Math.round(safeNum(amountPaid) * 100) / 100);
+    const isSelfPay = !andMarkLhdnDone && status === 'Self-Payment';
+    const paidNum = isSelfPay
+      ? Math.max(0, Math.round(safeNum(amountPaid) * 100) / 100)
+      : Math.max(0, Math.round(safeNum(amountPaid) * 100) / 100);
     const cleanDate = paymentDate.trim();
     const cleanRef = paymentReference.trim();
 
-    if (paidNum > 0 && !cleanDate) {
+    if (!isSelfPay && paidNum > 0 && !cleanDate) {
       showToast('Bank-In Date is required when Amount Paid > 0.', 'warning', 3200);
       return;
     }
@@ -1430,16 +1520,21 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             totalInstalments: row.totalInstalments,
             dueDate: row.slot.dueDate,
             amountDue: row.amountDue,
-            amountPaid: paidNum,
-            paymentDate: cleanDate,
-            paymentReference: cleanRef,
+            amountPaid: isSelfPay ? 0 : paidNum,
+            paymentDate: isSelfPay ? '' : cleanDate,
+            paymentReference: isSelfPay ? '' : cleanRef,
             existingTaxPayment: row.matchedTaxPayment,
             markVerified: andMarkLhdnDone,
+            followUpStatusOverride: isSelfPay ? 'Self-Payment' : undefined,
           },
         ],
-        `${andMarkLhdnDone ? 'Verified Paid (LHDN Done)' : 'Monthly Control Sheet Bank-In'}: ${
-          row.companyName
-        } YA ${row.ya} #${row.slot.instalmentNo}`
+        `${
+          andMarkLhdnDone
+            ? 'Verified Paid (LHDN Done)'
+            : isSelfPay
+            ? 'Marked Self-Payment'
+            : 'Monthly Control Sheet Bank-In'
+        }: ${row.companyName} YA ${row.ya} #${row.slot.instalmentNo}`
       );
 
       if (row.cp204Record && row.cp204FullSchedule.length > 0) {
@@ -1447,9 +1542,9 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           [
             row.slot.instalmentNo,
             {
-              amountPaid: paidNum,
-              paymentDate: cleanDate,
-              paymentReference: cleanRef,
+              amountPaid: isSelfPay ? 0 : paidNum,
+              paymentDate: isSelfPay ? '' : cleanDate,
+              paymentReference: isSelfPay ? '' : cleanRef,
               paymentVerified: andMarkLhdnDone ? ('Yes' as const) : undefined,
               followUpStatus: andMarkLhdnDone ? 'Paid/Remitted' : status,
             },
@@ -1462,6 +1557,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       showToast(
         andMarkLhdnDone
           ? `Marked ${row.companyName} (#${row.slot.instalmentNo}) as Paid to LHDN Done.`
+          : isSelfPay
+          ? `Marked ${row.companyName} (#${row.slot.instalmentNo}) as Self-Payment.`
           : `Saved Bank-In for ${row.companyName} (#${row.slot.instalmentNo})${
               row.cp204Record ? ' & synced to CP204' : ''
             }.`,
@@ -1478,32 +1575,56 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     }
   };
 
-  // Quick Lump-Sum Modal open & apply
-  const handleOpenLumpSumModal = (row: MonthlyControlRow) => {
-    const sorted = [...row.schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
-    const clickedNo = row.slot.instalmentNo;
-    const unpaidFromClicked = sorted.filter(
-      (s) =>
-        s.instalmentNo >= clickedNo &&
-        Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid)) > 0.005
+  const isSlotLhdnVerified = (row: MonthlyControlRow, slot: ScheduleSlot): boolean => {
+    const matchedTp = findMatchingTaxPayment(
+      row.clientId,
+      row.paymentType,
+      row.ya,
+      slot.instalmentNo,
+      slot.dueDate
     );
-    const defaultFromNo = row.lumpSumRange?.startNo || clickedNo;
-    const defaultToNo =
-      row.lumpSumRange?.endNo ||
-      (unpaidFromClicked.length > 0
-        ? unpaidFromClicked[unpaidFromClicked.length - 1].instalmentNo
-        : sorted[sorted.length - 1]?.instalmentNo || clickedNo);
+    return isTaxPaymentVerified(matchedTp);
+  };
 
-    const rangeSlots = sorted.filter(
-      (s) => s.instalmentNo >= defaultFromNo && s.instalmentNo <= defaultToNo
+  const computeRangeOpenSum = (
+    row: MonthlyControlRow,
+    startNo: number,
+    endNo: number
+  ): number => {
+    const rangeSlots = row.schedule.filter(
+      (s) => s.instalmentNo >= startNo && s.instalmentNo <= endNo
     );
-    const defaultTotal =
+    const openSlots = rangeSlots.filter((s) => !isSlotLhdnVerified(row, s));
+    const slotsToSum = openSlots.length > 0 ? openSlots : rangeSlots;
+    return (
       Math.round(
-        rangeSlots.reduce((sum, s) => {
+        slotsToSum.reduce((sum, s) => {
           const out = Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid));
           return sum + (out > 0.005 ? out : safeNum(s.amountDue));
         }, 0) * 100
-      ) / 100;
+      ) / 100
+    );
+  };
+
+  // Pay Multiple Months (Lump-Sum Payment) Modal open & apply
+  const handleOpenLumpSumModal = (row: MonthlyControlRow) => {
+    const sorted = [...row.schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
+    const firstUnpaid = sorted.find(
+      (s) =>
+        !isSlotLhdnVerified(row, s) &&
+        Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid)) > 0.005
+    );
+    const defaultFromNo = firstUnpaid
+      ? firstUnpaid.instalmentNo
+      : sorted[0]?.instalmentNo ?? row.slot.instalmentNo;
+    const defaultToNo =
+      sorted[sorted.length - 1]?.instalmentNo ?? row.slot.instalmentNo;
+
+    const defaultTotal = computeRangeOpenSum(
+      row,
+      defaultFromNo,
+      Math.max(defaultFromNo, defaultToNo)
+    );
 
     setLumpSumModal({
       row,
@@ -1512,7 +1633,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       paymentDate: row.paymentDate || todayStr,
       paymentReference: row.paymentReference || '',
       totalAmount: defaultTotal > 0 ? defaultTotal.toFixed(2) : '',
-      status: 'Revised/Lump-Sum',
+      status: 'Lump-Sum Paid',
       saving: false,
     });
   };
@@ -1522,16 +1643,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       if (!prev) return prev;
       const start = Math.min(nextFrom, nextTo);
       const end = Math.max(nextFrom, nextTo);
-      const rangeSlots = prev.row.schedule.filter(
-        (s) => s.instalmentNo >= start && s.instalmentNo <= end
-      );
-      const nextSum =
-        Math.round(
-          rangeSlots.reduce((sum, s) => {
-            const out = Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid));
-            return sum + (out > 0.005 ? out : safeNum(s.amountDue));
-          }, 0) * 100
-        ) / 100;
+      const nextSum = computeRangeOpenSum(prev.row, start, end);
       return {
         ...prev,
         fromNo: start,
@@ -1553,7 +1665,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       return;
     }
     if (totalNum <= 0) {
-      showToast('Please enter a Lump-Sum Amount greater than RM 0.00.', 'warning', 3000);
+      showToast('Please enter a Total Amount Paid greater than RM 0.00.', 'warning', 3000);
       return;
     }
 
@@ -1566,7 +1678,13 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       return;
     }
 
-    const allocationMap = allocateLumpSumAcrossSlots(targetSlots, totalNum);
+    const openTargetSlots = targetSlots.filter((slot) => !isSlotLhdnVerified(row, slot));
+    if (openTargetSlots.length === 0) {
+      showToast('All instalments in the selected range are already LHDN Done.', 'warning', 3200);
+      return;
+    }
+
+    const allocationMap = allocateLumpSumAcrossSlots(openTargetSlots, totalNum);
     const rangeTag =
       fromNo === toNo
         ? `Instalment #${fromNo} (${formatCurrencyRM(totalNum)})`
@@ -1574,7 +1692,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
     setLumpSumModal((prev) => (prev ? { ...prev, saving: true } : prev));
     try {
-      const taxItems = targetSlots.map((slot) => {
+      const taxItems = openTargetSlots.map((slot) => {
         const allocPaid = allocationMap.get(slot.instalmentNo) ?? 0;
         const matchedTp = findMatchingTaxPayment(
           row.clientId,
@@ -1603,7 +1721,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
       const tpRes = await persistTaxPaymentRows(
         taxItems,
-        `Monthly Control Sheet Lump-Sum ${row.companyName} YA ${row.ya} (#${fromNo}-#${toNo}, ${formatCurrencyRM(
+        `Pay Multiple Months ${row.companyName} YA ${row.ya} (#${fromNo}-#${toNo}, ${formatCurrencyRM(
           totalNum
         )})`
       );
@@ -1619,15 +1737,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             remarkTag: string;
           }
         >();
-        for (const slot of targetSlots) {
-          const matchedTp = findMatchingTaxPayment(
-            row.clientId,
-            row.paymentType,
-            row.ya,
-            slot.instalmentNo,
-            slot.dueDate
-          );
-          if (isTaxPaymentVerified(matchedTp)) continue;
+        for (const slot of openTargetSlots) {
           const allocPaid = allocationMap.get(slot.instalmentNo) ?? 0;
           patches.set(slot.instalmentNo, {
             amountPaid: allocPaid,
@@ -1644,17 +1754,18 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
       setLumpSumModal(null);
 
+      const skippedCount = targetSlots.length - openTargetSlots.length + tpRes.skippedVerified;
       const parts = [
         `Applied ${rangeTag} for ${row.companyName}`,
-        `${tpRes.updated} updated, ${tpRes.created} created`,
+        `${openTargetSlots.length} month${openTargetSlots.length === 1 ? '' : 's'} updated`,
       ];
-      if (tpRes.skippedVerified > 0) {
-        parts.push(`${tpRes.skippedVerified} LHDN Done row(s) preserved`);
+      if (skippedCount > 0) {
+        parts.push(`${skippedCount} already LHDN Done skipped`);
       }
       showToast(parts.join(' · '), 'success', 4200);
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to apply lump-sum allocation.',
+        err instanceof Error ? err.message : 'Failed to apply multi-month payment.',
         'error',
         4200
       );
@@ -1874,7 +1985,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             {formatCurrencyRM(kpis.pendingAmt)}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            {kpis.pendingCount} pending · {kpis.lumpSumCount} revised/lump-sum
+            {kpis.pendingCount} pending · {kpis.lumpSumCount} lump-sum
+            {kpis.selfPaymentCount > 0 ? ` · ${kpis.selfPaymentCount} self-pay` : ''}
           </div>
         </button>
 
@@ -2086,7 +2198,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                 <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[72px]">
                   PIC
                 </th>
-                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[176px]">
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[228px]">
                   Action
                 </th>
               </tr>
@@ -2337,11 +2449,11 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                               <button
                                 type="button"
                                 onClick={() => handleOpenLumpSumModal(row)}
-                                className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer"
-                                title="Allocate one lump-sum Bank-In across consecutive instalments (e.g. #6-#11)"
+                                className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded cursor-pointer"
+                                title="Pay Multiple Months with one lump-sum Bank-In (e.g. #1–#12)"
                               >
                                 <Layers className="w-3 h-3" />
-                                Lump-Sum
+                                Pay Multiple Months
                               </button>
                             )}
                             <button
@@ -2585,11 +2697,11 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                             nextEditableEntry ? nextEditableEntry.slotRow : activeScheduleRow
                           )
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md cursor-pointer"
-                        title="Allocate one lump-sum Bank-In across multiple consecutive instalments"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md cursor-pointer"
+                        title="Pay Multiple Months with one lump-sum Bank-In across consecutive instalments"
                       >
                         <Layers className="w-3.5 h-3.5" />
-                        Lump-Sum Allocation
+                        Pay Multiple Months
                       </button>
                     )}
                   </div>
@@ -2915,11 +3027,18 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                 </label>
                 <select
                   value={bankInModal.status}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as MonthlyControlStatus;
                     setBankInModal((p) =>
-                      p ? { ...p, status: e.target.value as MonthlyControlStatus } : p
-                    )
-                  }
+                      p
+                        ? {
+                            ...p,
+                            status: nextStatus,
+                            amountPaid: nextStatus === 'Self-Payment' ? '0.00' : p.amountPaid,
+                          }
+                        : p
+                    );
+                  }}
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 >
                   {MONTHLY_CONTROL_STATUS_OPTIONS.map((st) => (
@@ -2928,6 +3047,11 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                     </option>
                   ))}
                 </select>
+                {bankInModal.status === 'Self-Payment' && (
+                  <p className="mt-1 text-[11px] text-indigo-700">
+                    Client paid LHDN directly — excluded from Pending Collection &amp; Overdue totals.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -2941,9 +3065,9 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                     setBankInModal(null);
                     handleOpenLumpSumModal(targetRow);
                   }}
-                  className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                  className="text-[11px] font-semibold text-sky-700 hover:underline cursor-pointer"
                 >
-                  Use Lump-Sum Range →
+                  Pay Multiple Months →
                 </button>
               ) : (
                 <span />
@@ -2985,7 +3109,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         </div>
       )}
 
-      {/* Quick Lump-Sum Range Modal */}
+      {/* Pay Multiple Months (Lump-Sum Payment) Modal */}
       {lumpSumModal && (() => {
         const { row, fromNo, toNo, paymentDate, paymentReference, totalAmount, status, saving } =
           lumpSumModal;
@@ -2993,19 +3117,19 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         const targetSlots = sortedSchedule.filter(
           (s) => s.instalmentNo >= fromNo && s.instalmentNo <= toNo
         );
-        const targetDueSum =
-          Math.round(targetSlots.reduce((sum, s) => sum + safeNum(s.amountDue), 0) * 100) / 100;
+        const openTargetSlots = targetSlots.filter((slot) => !isSlotLhdnVerified(row, slot));
+        const targetOpenDueSum = computeRangeOpenSum(row, fromNo, toNo);
         const enteredTotal = Math.max(0, Math.round(safeNum(totalAmount) * 100) / 100);
-        const allocPreview = allocateLumpSumAcrossSlots(targetSlots, enteredTotal);
+        const allocPreview = allocateLumpSumAcrossSlots(openTargetSlots, enteredTotal);
 
         return (
           <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
             <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-indigo-50/60 flex items-start justify-between gap-3">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-sky-50/70 flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <Layers className="w-4 h-4 text-indigo-700" />
-                    Lump-Sum Bank-In (Consecutive Instalments)
+                    <Layers className="w-4 h-4 text-sky-700" />
+                    Pay Multiple Months (Lump-Sum Payment)
                   </h3>
                   <p className="text-[11px] text-slate-600 mt-0.5">
                     <strong className="text-slate-900">{row.companyName}</strong> ({row.clientId}) ·
@@ -3084,14 +3208,14 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                           p
                             ? {
                                 ...p,
-                                status: e.target.value as 'Revised/Lump-Sum' | 'Paid/Remitted',
+                                status: e.target.value as 'Lump-Sum Paid' | 'Paid/Remitted',
                               }
                             : p
                         )
                       }
                       className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
                     >
-                      <option value="Revised/Lump-Sum">Revised/Lump-Sum</option>
+                      <option value="Lump-Sum Paid">Lump-Sum Paid</option>
                       <option value="Paid/Remitted">Paid/Remitted</option>
                     </select>
                   </div>
@@ -3119,18 +3243,18 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-[11px] font-medium text-slate-600">
-                        Total Lump-Sum Amount (RM) <span className="text-rose-600">*</span>
+                        Total Amount Paid (RM) <span className="text-rose-600">*</span>
                       </label>
                       <button
                         type="button"
                         onClick={() =>
                           setLumpSumModal((p) =>
-                            p ? { ...p, totalAmount: targetDueSum.toFixed(2) } : p
+                            p ? { ...p, totalAmount: targetOpenDueSum.toFixed(2) } : p
                           )
                         }
-                        className="text-[10px] font-medium text-indigo-700 hover:underline cursor-pointer"
+                        className="text-[10px] font-medium text-sky-700 hover:underline cursor-pointer"
                       >
-                        Match Due ({formatCurrencyRM(targetDueSum)})
+                        Match Open Due ({formatCurrencyRM(targetOpenDueSum)})
                       </button>
                     </div>
                     <input
@@ -3149,14 +3273,14 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1.5">
                     <span className="font-semibold text-slate-800 flex items-center gap-1">
-                      <CalendarRange className="w-3.5 h-3.5 text-indigo-600" />
-                      Allocation Preview (#{fromNo}–#{toNo}, {targetSlots.length} row
-                      {targetSlots.length === 1 ? '' : 's'})
+                      <CalendarRange className="w-3.5 h-3.5 text-sky-600" />
+                      Months Included (#{fromNo}–#{toNo}, {openTargetSlots.length} open of{' '}
+                      {targetSlots.length})
                     </span>
                     <span>
-                      Scheduled Due:{' '}
+                      Open Range Total:{' '}
                       <strong className="font-mono text-slate-900">
-                        {formatCurrencyRM(targetDueSum)}
+                        {formatCurrencyRM(targetOpenDueSum)}
                       </strong>
                     </span>
                   </div>
@@ -3167,23 +3291,19 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                           <th className="px-2.5 py-1.5 text-center font-semibold">No.</th>
                           <th className="px-2.5 py-1.5 text-left font-semibold">Due Date</th>
                           <th className="px-2.5 py-1.5 text-right font-semibold">Amount Due</th>
-                          <th className="px-2.5 py-1.5 text-right font-semibold">New Paid</th>
-                          <th className="px-2.5 py-1.5 text-left font-semibold">Sync Action</th>
+                          <th className="px-2.5 py-1.5 text-right font-semibold">Amount Applied</th>
+                          <th className="px-2.5 py-1.5 text-left font-semibold">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {targetSlots.map((slot) => {
-                          const alloc = allocPreview.get(slot.instalmentNo) ?? 0;
-                          const matchedTp = findMatchingTaxPayment(
-                            row.clientId,
-                            row.paymentType,
-                            row.ya,
-                            slot.instalmentNo,
-                            slot.dueDate
-                          );
-                          const isProtected = isTaxPaymentVerified(matchedTp);
+                          const isProtected = isSlotLhdnVerified(row, slot);
+                          const alloc = isProtected ? 0 : allocPreview.get(slot.instalmentNo) ?? 0;
                           return (
-                            <tr key={slot.instalmentNo} className="hover:bg-slate-50/70">
+                            <tr
+                              key={slot.instalmentNo}
+                              className={isProtected ? 'bg-emerald-50/30' : 'hover:bg-slate-50/70'}
+                            >
                               <td className="px-2.5 py-1.5 text-center font-mono font-semibold">
                                 #{slot.instalmentNo}
                               </td>
@@ -3193,23 +3313,23 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                               <td className="px-2.5 py-1.5 text-right font-mono text-slate-700">
                                 {formatCurrencyRM(slot.amountDue)}
                               </td>
-                              <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-indigo-800">
-                                {formatCurrencyRM(alloc)}
+                              <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-sky-800">
+                                {isProtected ? '—' : formatCurrencyRM(alloc)}
                               </td>
                               <td className="px-2.5 py-1.5">
                                 {isProtected ? (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
                                     <ShieldCheck className="w-3 h-3" />
-                                    Protected (LHDN Done)
+                                    Already LHDN Done (Skipped)
                                   </span>
-                                ) : matchedTp ? (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-700">
+                                ) : alloc > 0 ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-700">
                                     <CheckCircle2 className="w-3 h-3" />
-                                    Update {matchedTp.paymentId}
+                                    Will apply {formatCurrencyRM(alloc)}
                                   </span>
                                 ) : (
-                                  <span className="text-[10px] font-medium text-teal-700">
-                                    Create &amp; sync
+                                  <span className="text-[10px] text-slate-400">
+                                    No amount allocated
                                   </span>
                                 )}
                               </td>
@@ -3224,7 +3344,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
               <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Saves to Tax Payment Monitor &amp; syncs back to CP204 schedule (skips LHDN Done).
+                  Updates the payment sheet and CP204 schedule (already LHDN Done months are skipped).
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -3237,12 +3357,17 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                   </button>
                   <button
                     type="button"
-                    disabled={saving || !paymentDate.trim() || enteredTotal <= 0}
+                    disabled={
+                      saving ||
+                      !paymentDate.trim() ||
+                      enteredTotal <= 0 ||
+                      openTargetSlots.length === 0
+                    }
                     onClick={() => void handleApplyLumpSum()}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-md disabled:opacity-50 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {saving ? 'Applying...' : `Apply Lump-Sum (#${fromNo}–#${toNo})`}
+                    {saving ? 'Saving...' : `Pay Months #${fromNo}–#${toNo}`}
                   </button>
                 </div>
               </div>

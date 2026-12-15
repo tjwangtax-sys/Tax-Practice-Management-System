@@ -19,6 +19,7 @@ import {
   Users,
   ArrowLeft,
   ArrowUpRight,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   BusinessHistoryItem,
@@ -1813,6 +1814,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                   <th class="num">Estimate / Revision</th>
                   <th class="num">Total Tax</th>
                   <th class="num">Less Paid / Balance</th>
+                  <th>Tax Payments (Inst. &amp; Bal)</th>
                   <th>Variance / Status</th>
                 </tr>
               </thead>
@@ -1932,6 +1934,64 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         ? statusParts.join('')
                         : '<span class="muted">—</span>';
 
+                    const ps = row.paymentSummary;
+                    const taxPayParts: string[] = [];
+                    if (ps.instalmentsPaidTotal > 0 || ps.instalmentsVerifiedCount > 0) {
+                      taxPayParts.push(
+                        `<div class="mono"><strong>${
+                          isIndividual ? 'CP500' : 'CP204'
+                        }: ${esc(formatCurrencyRM(ps.instalmentsPaidTotal))}</strong></div>`
+                      );
+                      if (ps.instalmentsTotalCount > 0) {
+                        const allDone = ps.instalmentsVerifiedCount >= ps.instalmentsTotalCount;
+                        taxPayParts.push(
+                          `<div style="margin-top:2px;"><span class="badge ${
+                            allDone ? 'badge-emerald' : 'badge-slate'
+                          }">${ps.instalmentsVerifiedCount}/${ps.instalmentsTotalCount} LHDN Done</span></div>`
+                        );
+                      }
+                      const instMeta = [
+                        ps.latestInstalmentPaymentDate
+                          ? fmtDate(ps.latestInstalmentPaymentDate)
+                          : '',
+                        ps.latestInstalmentPaymentRef,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      if (instMeta) {
+                        taxPayParts.push(`<div class="subline mono">Last: ${esc(instMeta)}</div>`);
+                      }
+                    }
+                    if (ps.instalmentsSelfPayCount > 0) {
+                      taxPayParts.push(
+                        `<div style="margin-top:2px;"><span class="badge badge-slate">${ps.instalmentsSelfPayCount} Self-Pay</span></div>`
+                      );
+                    }
+                    if (ps.balanceTaxPaidTotal > 0 || ps.hasBalanceTaxPaymentRecord) {
+                      const balLabel =
+                        ps.balanceTaxPaidTotal > 0
+                          ? `Bal Paid: ${formatCurrencyRM(ps.balanceTaxPaidTotal)}${
+                              ps.balanceTaxVerified ? ' ✓' : ''
+                            }`
+                          : ps.balanceTaxSelfPayment
+                          ? 'Bal: Self-Payment'
+                          : `Bal Due: ${formatCurrencyRM(ps.balanceTaxDueTotal)}`;
+                      taxPayParts.push(`<div class="subline mono"><strong>${esc(balLabel)}</strong></div>`);
+                      const balMeta = [
+                        ps.balanceTaxPaymentDate ? fmtDate(ps.balanceTaxPaymentDate) : '',
+                        ps.balanceTaxPaymentRef,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      if (balMeta) {
+                        taxPayParts.push(`<div class="subline mono">${esc(balMeta)}</div>`);
+                      }
+                    }
+                    const taxPayCell =
+                      taxPayParts.length > 0
+                        ? taxPayParts.join('')
+                        : '<span class="muted">—</span>';
+
                     return `
                       <tr>
                         <td class="mono">
@@ -1946,6 +2006,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                         <td class="num">${estCell}</td>
                         <td class="num">${totalTaxCell}</td>
                         <td class="num">${paidBalCell}</td>
+                        <td>${taxPayCell}</td>
                         <td>${statusCell}</td>
                       </tr>
                     `;
@@ -5046,6 +5107,9 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                             {isIndividual ? 'Balance Tax & s.107B' : 'Balance Tax & s.107C'}
                           </th>
                           <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                            Tax Payments (Instalments &amp; Balance)
+                          </th>
+                          <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
                             Form E (Employer)
                           </th>
                           <th className="px-3 py-2 text-left font-semibold">Remarks</th>
@@ -5241,7 +5305,14 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                       </span>
                                     )}
                                     {row.cp204Payment !== null && row.cp204Payment > 0 && (
-                                      <span className="font-mono tabular-nums text-[10px] text-teal-700">
+                                      <span
+                                        className="font-mono tabular-nums text-[10px] text-teal-700"
+                                        title={
+                                          row.cp204PaymentFromLiveSync
+                                            ? 'Auto-linked from Tax Payment Monitor & CP204/CP500 instalments'
+                                            : undefined
+                                        }
+                                      >
                                         {isIndividual ? 'Less CP500:' : 'Less CP204:'}{' '}
                                         {formatCurrencyRM(row.cp204Payment)}
                                       </span>
@@ -5278,6 +5349,120 @@ export const ClientModal: React.FC<ClientModalProps> = ({
                                 ) : (
                                   <span className="text-slate-400">—</span>
                                 )}
+                              </td>
+
+                              {/* 4b. Auto-Linked Tax Payments (Instalments & Balance) */}
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                {(() => {
+                                  const ps = row.paymentSummary;
+                                  if (!ps.hasAnyPaymentActivity) {
+                                    return <span className="text-slate-400">—</span>;
+                                  }
+                                  const allInstVerified =
+                                    ps.instalmentsTotalCount > 0 &&
+                                    ps.instalmentsVerifiedCount >= ps.instalmentsTotalCount;
+                                  const instMeta = [
+                                    ps.latestInstalmentPaymentDate
+                                      ? formatDateDDMMYYYY(ps.latestInstalmentPaymentDate)
+                                      : '',
+                                    ps.latestInstalmentPaymentRef,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ');
+                                  const balMeta = [
+                                    ps.balanceTaxPaymentDate
+                                      ? formatDateDDMMYYYY(ps.balanceTaxPaymentDate)
+                                      : '',
+                                    ps.balanceTaxPaymentRef,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ');
+
+                                  return (
+                                    <div className="flex flex-col items-start gap-1 max-w-[215px]">
+                                      {(ps.instalmentsPaidTotal > 0 ||
+                                        ps.instalmentsVerifiedCount > 0) && (
+                                        <div className="flex flex-col items-start gap-0.5">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            <span className="font-mono tabular-nums font-semibold text-slate-900">
+                                              {isIndividual ? 'CP500:' : 'CP204:'}{' '}
+                                              {formatCurrencyRM(ps.instalmentsPaidTotal)}
+                                            </span>
+                                            {ps.instalmentsTotalCount > 0 && (
+                                              <span
+                                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border leading-none ${
+                                                  allInstVerified
+                                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                                    : ps.instalmentsVerifiedCount > 0
+                                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                                                }`}
+                                              >
+                                                {allInstVerified && (
+                                                  <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                                                )}
+                                                {ps.instalmentsVerifiedCount}/
+                                                {ps.instalmentsTotalCount} LHDN Done
+                                              </span>
+                                            )}
+                                          </div>
+                                          {instMeta && (
+                                            <span
+                                              className="font-mono text-[10px] text-slate-500 truncate max-w-[205px]"
+                                              title={`Latest instalment payment: ${instMeta}`}
+                                            >
+                                              Last: {instMeta}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {ps.instalmentsSelfPayCount > 0 && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-indigo-800 border border-indigo-200 leading-none">
+                                          {ps.instalmentsSelfPayCount} Self-Payment
+                                        </span>
+                                      )}
+
+                                      {(ps.balanceTaxPaidTotal > 0 ||
+                                        ps.hasBalanceTaxPaymentRecord) && (
+                                        <div className="flex flex-col items-start gap-0.5 pt-0.5 border-t border-slate-100 w-full">
+                                          <div className="flex items-center gap-1 flex-wrap">
+                                            {ps.balanceTaxPaidTotal > 0 ? (
+                                              <span
+                                                className={`inline-flex items-center gap-0.5 font-mono tabular-nums text-[10px] font-semibold ${
+                                                  ps.balanceTaxVerified
+                                                    ? 'text-emerald-700'
+                                                    : 'text-slate-700'
+                                                }`}
+                                              >
+                                                {ps.balanceTaxVerified && (
+                                                  <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                                                )}
+                                                Bal Paid: {formatCurrencyRM(ps.balanceTaxPaidTotal)}
+                                              </span>
+                                            ) : ps.balanceTaxSelfPayment ? (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-indigo-800 border border-indigo-200 leading-none">
+                                                Bal: Self-Payment
+                                              </span>
+                                            ) : (
+                                              <span className="font-mono tabular-nums text-[10px] text-amber-700">
+                                                Bal Due: {formatCurrencyRM(ps.balanceTaxDueTotal)}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {balMeta && (
+                                            <span
+                                              className="font-mono text-[10px] text-slate-500 truncate max-w-[205px]"
+                                              title={`Balance tax payment: ${balMeta}`}
+                                            >
+                                              {balMeta}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               {/* 5. Form E (Employer Return) */}

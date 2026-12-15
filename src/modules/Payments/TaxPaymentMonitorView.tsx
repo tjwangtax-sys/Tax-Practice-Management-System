@@ -224,6 +224,8 @@ function getFollowUpSelectClasses(status: TaxPaymentFollowUpStatus): string {
   switch (status) {
     case 'Verified Paid':
       return 'bg-emerald-50 text-emerald-800 border-emerald-200 focus:border-emerald-500';
+    case 'Self-Payment':
+      return 'bg-slate-100 text-indigo-800 border-indigo-200 focus:border-indigo-500';
     case 'Paid - Pending Verification':
       return 'bg-sky-50 text-sky-800 border-sky-200 focus:border-sky-500';
     case 'Reminder Sent':
@@ -766,7 +768,7 @@ const LumpSumAllocationModal: React.FC<LumpSumAllocationModalProps> = ({ open, o
     const counts = new Map<string, { clientId: string; clientName: string; count: number; total: number }>();
     for (const p of taxPayments) {
       if (p.paymentType !== 'CP204 Instalment' && p.paymentType !== 'CP500 Instalment') continue;
-      if (safeNum(p.outstandingAmount) <= 0.005 || isPaidToLhdnDone(p)) continue;
+      if (safeNum(p.outstandingAmount) <= 0.005 || isPaidToLhdnDone(p) || isSelfPayment(p)) continue;
       const key = normalizeClientIdKey(p.clientId);
       if (!key) continue;
       const prev = counts.get(key) || {
@@ -791,7 +793,7 @@ const LumpSumAllocationModal: React.FC<LumpSumAllocationModalProps> = ({ open, o
     return taxPayments
       .filter((p) => {
         if (normalizeClientIdKey(p.clientId) !== normCid) return false;
-        if (safeNum(p.outstandingAmount) <= 0.005 || isPaidToLhdnDone(p)) return false;
+        if (safeNum(p.outstandingAmount) <= 0.005 || isPaidToLhdnDone(p) || isSelfPayment(p)) return false;
         if (
           !includeNonInstalments &&
           p.paymentType !== 'CP204 Instalment' &&
@@ -817,6 +819,7 @@ const LumpSumAllocationModal: React.FC<LumpSumAllocationModalProps> = ({ open, o
         normalizeClientIdKey(p.clientId) === normCid &&
         safeNum(p.outstandingAmount) > 0.005 &&
         !isPaidToLhdnDone(p) &&
+        !isSelfPayment(p) &&
         p.paymentType !== 'CP204 Instalment' &&
         p.paymentType !== 'CP500 Instalment'
     ).length;
@@ -1547,6 +1550,10 @@ function isPaidToLhdnDone(
   return p.followUpStatus === 'Verified Paid' || p.verificationStatus === 'Verified';
 }
 
+function isSelfPayment(p: Pick<TaxPaymentRecord, 'followUpStatus'>): boolean {
+  return p.followUpStatus === 'Self-Payment';
+}
+
 interface TaxPaymentMonitorViewProps {
   initialFilter?: NavigationFilterPreset | null;
 }
@@ -1758,6 +1765,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         const isOverdueUnpaid =
           safeNum(p.outstandingAmount) > 0 &&
           !isPaidToLhdnDone(p) &&
+          !isSelfPayment(p) &&
           Boolean(p.dueDate) &&
           p.dueDate < todayStr;
         if (!isOverdueUnpaid) return false;
@@ -1872,7 +1880,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       totalPaid += safeNum(p.amountPaid);
       const out = safeNum(p.outstandingAmount);
       totalOutstanding += out;
-      if (out > 0 && p.dueDate) {
+      if (out > 0 && p.dueDate && !isPaidToLhdnDone(p) && !isSelfPayment(p)) {
         if (p.dueDate < todayStr) {
           overdueCount += 1;
           overdueAmount += out;
@@ -1905,6 +1913,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     let collectedPendingLhdnCount = 0;
     let paidToLhdnAmount = 0;
     let paidToLhdnCount = 0;
+    let selfPaymentCount = 0;
 
     for (const p of baseFilteredPayments) {
       const due = safeNum(p.amountDue);
@@ -1915,6 +1924,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       if (isPaidToLhdnDone(p)) {
         paidToLhdnCount += 1;
         paidToLhdnAmount += paid > 0 ? paid : due;
+      } else if (isSelfPayment(p)) {
+        selfPaymentCount += 1;
       } else {
         if (paid > 0) {
           collectedPendingLhdnCount += 1;
@@ -1948,6 +1959,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       collectedPendingLhdnCount,
       paidToLhdnAmount,
       paidToLhdnCount,
+      selfPaymentCount,
     };
   }, [baseFilteredPayments, todayStr, in14DaysStr]);
 
@@ -1977,6 +1989,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       const out = safeNum(p.outstandingAmount);
       if (isPaidToLhdnDone(p)) {
         paidToLhdnAmount += paid > 0 ? paid : safeNum(p.amountDue);
+      } else if (isSelfPayment(p)) {
+        // Excluded from Pending Client Collection & Overdue totals
       } else {
         if (paid > 0) {
           collectedPendingLhdnAmount += paid;
@@ -3454,6 +3468,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     switch (status) {
       case 'Verified Paid':
         return '#047857';
+      case 'Self-Payment':
+        return '#4f46e5';
       case 'Paid - Pending Verification':
         return '#0369a1';
       case 'Reminder Sent':
@@ -3771,6 +3787,9 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
           <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
             {stageTotals.pendingCollectionCount} unpaid · {stageTotals.overdueCount} overdue (
             {formatCurrencyRM(stageTotals.overdueAmount)})
+            {stageTotals.selfPaymentCount > 0
+              ? ` · ${stageTotals.selfPaymentCount} self-pay`
+              : ''}
           </div>
         </button>
 
@@ -4397,7 +4416,12 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                 </tr>
               ) : (
                 paginatedPayments.map((p) => {
-                  const isOverdue = p.outstandingAmount > 0 && Boolean(p.dueDate) && p.dueDate < todayStr;
+                  const isOverdue =
+                    !isPaidToLhdnDone(p) &&
+                    !isSelfPayment(p) &&
+                    p.outstandingAmount > 0 &&
+                    Boolean(p.dueDate) &&
+                    p.dueDate < todayStr;
                   const isSelected = Boolean(selectedIds[p.id]);
                   const stickyRowBg = isSelected
                     ? 'bg-teal-50/70 group-hover:bg-teal-50'
@@ -4676,7 +4700,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                               </button>
                             )}
                             {safeNum(p.outstandingAmount) > 0 &&
-                              p.followUpStatus !== 'Verified Paid' && (
+                              p.followUpStatus !== 'Verified Paid' &&
+                              !isSelfPayment(p) && (
                                 <button
                                   type="button"
                                   onClick={(e) => {

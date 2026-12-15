@@ -21,10 +21,29 @@ import {
 } from '../../lib/jobUtils';
 import {
   computeCp204CurrentEstimatedTax,
+  getCp204InstalmentCountForYa,
   isEffectiveRevisionStatus,
+  normalizeCp204Instalments,
   normalizeCp204Revisions,
 } from '../CP204/cp204Utils';
 import { printHtml } from '../../lib/exportUtils';
+
+export interface YaPaymentSummary {
+  instalmentsPaidTotal: number;
+  instalmentsVerifiedCount: number;
+  instalmentsTotalCount: number;
+  instalmentsSelfPayCount: number;
+  latestInstalmentPaymentDate: string;
+  latestInstalmentPaymentRef: string;
+  balanceTaxPaidTotal: number;
+  balanceTaxDueTotal: number;
+  balanceTaxPaymentDate: string;
+  balanceTaxPaymentRef: string;
+  balanceTaxVerified: boolean;
+  balanceTaxSelfPayment: boolean;
+  hasBalanceTaxPaymentRecord: boolean;
+  hasAnyPaymentActivity: boolean;
+}
 
 export interface ConsolidatedYaRow {
   rowKey: string;
@@ -58,6 +77,9 @@ export interface ConsolidatedYaRow {
   finalTaxPayable: number | null;
   hasSection107CVariance: boolean;
   variancePct: number | null;
+  // Auto-linked Tax Payments summary (Instalments & Balance Tax)
+  paymentSummary: YaPaymentSummary;
+  cp204PaymentFromLiveSync?: boolean;
   // Form E pillar
   formEStatus: string;
   formESubmissionDate: string;
@@ -94,6 +116,55 @@ function parseOptionalMoney(raw?: string | number | null): number | null {
   if (!cleaned) return null;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : null;
+}
+
+function createEmptyPaymentSummary(): YaPaymentSummary {
+  return {
+    instalmentsPaidTotal: 0,
+    instalmentsVerifiedCount: 0,
+    instalmentsTotalCount: 0,
+    instalmentsSelfPayCount: 0,
+    latestInstalmentPaymentDate: '',
+    latestInstalmentPaymentRef: '',
+    balanceTaxPaidTotal: 0,
+    balanceTaxDueTotal: 0,
+    balanceTaxPaymentDate: '',
+    balanceTaxPaymentRef: '',
+    balanceTaxVerified: false,
+    balanceTaxSelfPayment: false,
+    hasBalanceTaxPaymentRecord: false,
+    hasAnyPaymentActivity: false,
+  };
+}
+
+function extractInstalmentNoFromRef(ref?: string): number | null {
+  if (!ref) return null;
+  const m =
+    /#0*(\d{1,2})(?:\s*\/\s*\d{1,2})?/i.exec(ref) ||
+    /instalment\s*(?:no\.?\s*)?0*(\d{1,2})/i.exec(ref);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 1 && n <= 36 ? n : null;
+}
+
+function isTaxPaymentVerifiedRecord(p?: TaxPaymentRecord | null): boolean {
+  if (!p) return false;
+  return p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid';
+}
+
+function isBalanceTaxPaymentRecord(p: TaxPaymentRecord): boolean {
+  if (
+    p.paymentType === 'Form C Balance Tax' ||
+    p.paymentType === 'Form C Balance' ||
+    p.paymentType === 'Final Tax'
+  ) {
+    return true;
+  }
+  if (p.paymentType === 'Other Tax Payment') {
+    const hay = `${p.referenceCaseNo || ''} ${p.remarks || ''}`.toLowerCase();
+    return /\b(balance\s*tax|form\s*(?:b|be|c|m)\b|final\s*tax)/i.test(hay);
+  }
+  return false;
 }
 
 function getLatestApprovedRevisionLabel(rec: Cp204Record): string {
@@ -272,7 +343,8 @@ export function buildConsolidatedYaSchedule(params: {
   const cp204JobsByYa = new Map<string, TaxJob>();
   const cp204RecordsByYa = new Map<string, Cp204Record>();
   const cp500JobsByYa = new Map<string, TaxJob[]>();
-  const cp500PaymentsByYa = new Map<string, TaxPaymentRecord[]>();
+  const instalmentPaymentsByYa = new Map<string, TaxPaymentRecord[]>();
+  const balancePaymentsByYa = new Map<string, TaxPaymentRecord[]>();
   const manualByYa = new Map<string, YaMonitoringItem>();
   const blankYaManuals: YaMonitoringItem[] = [];
 
@@ -312,15 +384,18 @@ export function buildConsolidatedYaSchedule(params: {
     }
   }
 
-  if (isIndividual) {
-    for (const p of taxPayments) {
-      if (p.paymentType !== 'CP500 Instalment') continue;
-      if (!taxPaymentMatchesClient(p)) continue;
-      const yaKey = normalizeYaKey(p.ya);
-      if (!yaKey) continue;
-      const list = cp500PaymentsByYa.get(yaKey) ?? [];
+  for (const p of taxPayments) {
+    if (!taxPaymentMatchesClient(p)) continue;
+    const yaKey = normalizeYaKey(p.ya);
+    if (!yaKey) continue;
+    if (p.paymentType === 'CP204 Instalment' || p.paymentType === 'CP500 Instalment') {
+      const list = instalmentPaymentsByYa.get(yaKey) ?? [];
       list.push(p);
-      cp500PaymentsByYa.set(yaKey, list);
+      instalmentPaymentsByYa.set(yaKey, list);
+    } else if (isBalanceTaxPaymentRecord(p)) {
+      const list = balancePaymentsByYa.get(yaKey) ?? [];
+      list.push(p);
+      balancePaymentsByYa.set(yaKey, list);
     }
   }
 
@@ -338,7 +413,9 @@ export function buildConsolidatedYaSchedule(params: {
     ...formEJobsByYa.keys(),
     ...cp204JobsByYa.keys(),
     ...cp204RecordsByYa.keys(),
-    ...(isIndividual ? [...cp500JobsByYa.keys(), ...cp500PaymentsByYa.keys()] : []),
+    ...(isIndividual ? [...cp500JobsByYa.keys()] : []),
+    ...instalmentPaymentsByYa.keys(),
+    ...balancePaymentsByYa.keys(),
     ...manualByYa.keys(),
   ]);
 
@@ -350,7 +427,11 @@ export function buildConsolidatedYaSchedule(params: {
     const cp204Rec = cp204RecordsByYa.get(yaKey);
     const cp204Job = cp204JobsByYa.get(yaKey);
     const cp500Jobs = isIndividual ? cp500JobsByYa.get(yaKey) ?? [] : [];
-    const cp500Payments = isIndividual ? cp500PaymentsByYa.get(yaKey) ?? [] : [];
+    const yaInstalmentPayments = instalmentPaymentsByYa.get(yaKey) ?? [];
+    const cp500Payments = isIndividual
+      ? yaInstalmentPayments.filter((p) => p.paymentType === 'CP500 Instalment')
+      : [];
+    const yaBalancePayments = balancePaymentsByYa.get(yaKey) ?? [];
     const manual = manualByYa.get(yaKey);
 
     const hasLinkedRecords = Boolean(
@@ -358,7 +439,9 @@ export function buildConsolidatedYaSchedule(params: {
         formEJob ||
         cp204Rec ||
         cp204Job ||
-        (isIndividual && (cp500Jobs.length > 0 || cp500Payments.length > 0))
+        yaInstalmentPayments.length > 0 ||
+        yaBalancePayments.length > 0 ||
+        (isIndividual && cp500Jobs.length > 0)
     );
     const source: 'Linked' | 'Manual / Prior Agent' = hasLinkedRecords
       ? 'Linked'
@@ -613,12 +696,179 @@ export function buildConsolidatedYaSchedule(params: {
       finalTaxPayable = parseOptionalMoney(manual.taxPayable);
     }
 
-    // For Individual clients, fall back to linked CP500 Instalment paid total if CP500 Paid isn't explicitly set
-    if (isIndividual && cp204Payment === null && cp500PaymentsTotalPaid > 0) {
-      cp204Payment = cp500PaymentsTotalPaid;
+    // Aggregate merged instalment payments (CP204 / CP500) + Balance Tax payments for this YA
+    const mergedInstalmentSlots = new Map<
+      string,
+      {
+        instNo: number;
+        dueMonth: string;
+        amountPaid: number;
+        paymentDate: string;
+        paymentRef: string;
+        isVerified: boolean;
+        isSelfPayment: boolean;
+      }
+    >();
+
+    const cp204StoredInstalments = cp204Rec ? normalizeCp204Instalments(cp204Rec.instalments) : [];
+    for (const inst of cp204StoredInstalments) {
+      mergedInstalmentSlots.set(`#${inst.instalmentNo}`, {
+        instNo: inst.instalmentNo,
+        dueMonth: (inst.dueDate || '').slice(0, 7),
+        amountPaid: Math.max(0, safeNum(inst.amountPaid)),
+        paymentDate: (inst.paymentDate || '').trim(),
+        paymentRef: (inst.paymentReference || '').trim(),
+        isVerified: inst.paymentVerified === 'Yes',
+        isSelfPayment: (inst.followUpStatus || '').trim().toLowerCase() === 'self-payment',
+      });
+    }
+
+    for (const tp of yaInstalmentPayments) {
+      const parsedInstNo = extractInstalmentNoFromRef(tp.referenceCaseNo);
+      const dueYm = (tp.dueDate || '').slice(0, 7);
+      let slotKey = parsedInstNo !== null ? `#${parsedInstNo}` : '';
+      if (!slotKey && dueYm.length === 7) {
+        for (const [k, v] of mergedInstalmentSlots.entries()) {
+          if (v.dueMonth === dueYm) {
+            slotKey = k;
+            break;
+          }
+        }
+      }
+      if (!slotKey) {
+        slotKey = `tp:${tp.id}`;
+      }
+
+      const existing = mergedInstalmentSlots.get(slotKey);
+      const tpPaid = Math.max(0, safeNum(tp.amountPaid));
+      const tpVerified = isTaxPaymentVerifiedRecord(tp);
+      const tpSelfPay = tp.followUpStatus === 'Self-Payment';
+      const tpDate = (tp.paymentDate || '').trim();
+      const tpRef = (tp.paymentReference || '').trim();
+
+      if (existing) {
+        const preferTp =
+          tpVerified || (tpPaid > 0 && existing.amountPaid <= 0) || tpPaid > existing.amountPaid;
+        existing.amountPaid = preferTp ? tpPaid : Math.max(existing.amountPaid, tpPaid);
+        existing.isVerified = existing.isVerified || tpVerified;
+        existing.isSelfPayment = existing.isSelfPayment || tpSelfPay;
+        if (preferTp) {
+          existing.paymentDate = tpDate || existing.paymentDate;
+          existing.paymentRef = tpRef || existing.paymentRef;
+        } else {
+          existing.paymentDate = existing.paymentDate || tpDate;
+          existing.paymentRef = existing.paymentRef || tpRef;
+        }
+      } else {
+        mergedInstalmentSlots.set(slotKey, {
+          instNo: parsedInstNo ?? 99,
+          dueMonth: dueYm,
+          amountPaid: tpPaid,
+          paymentDate: tpDate,
+          paymentRef: tpRef,
+          isVerified: tpVerified,
+          isSelfPayment: tpSelfPay,
+        });
+      }
+    }
+
+    let instalmentsPaidTotal = 0;
+    let instalmentsVerifiedCount = 0;
+    let instalmentsSelfPayCount = 0;
+    let latestInstalmentPaymentDate = '';
+    let latestInstalmentPaymentRef = '';
+    let latestInstalmentNo = -1;
+
+    for (const slot of mergedInstalmentSlots.values()) {
+      instalmentsPaidTotal += slot.amountPaid;
+      if (slot.isVerified) instalmentsVerifiedCount += 1;
+      if (slot.isSelfPayment) instalmentsSelfPayCount += 1;
+      if (slot.amountPaid > 0 && (slot.paymentDate || slot.paymentRef)) {
+        const isLaterDate =
+          slot.paymentDate &&
+          (!latestInstalmentPaymentDate || slot.paymentDate > latestInstalmentPaymentDate);
+        const isSameDateBetter =
+          slot.paymentDate === latestInstalmentPaymentDate &&
+          ((Boolean(slot.paymentRef) && !latestInstalmentPaymentRef) ||
+            slot.instNo >= latestInstalmentNo);
+        if (isLaterDate || isSameDateBetter || (!latestInstalmentPaymentDate && !latestInstalmentPaymentRef)) {
+          latestInstalmentPaymentDate = slot.paymentDate;
+          latestInstalmentPaymentRef = slot.paymentRef;
+          latestInstalmentNo = slot.instNo;
+        }
+      }
+    }
+    instalmentsPaidTotal = Math.round(instalmentsPaidTotal * 100) / 100;
+
+    const instalmentsTotalCount = cp204Rec
+      ? cp204StoredInstalments.length > 0
+        ? cp204StoredInstalments.length
+        : getCp204InstalmentCountForYa(yaKey)
+      : isIndividual
+      ? mergedInstalmentSlots.size > 0 || cp500Jobs.length > 0
+        ? Math.max(6, mergedInstalmentSlots.size)
+        : 0
+      : mergedInstalmentSlots.size;
+
+    let balanceTaxPaidTotal = 0;
+    let balanceTaxDueTotal = 0;
+    let balanceTaxPaymentDate = '';
+    let balanceTaxPaymentRef = '';
+    for (const bp of yaBalancePayments) {
+      const paid = Math.max(0, safeNum(bp.amountPaid));
+      balanceTaxPaidTotal += paid;
+      balanceTaxDueTotal += Math.max(0, safeNum(bp.amountDue));
+      const bDate = (bp.paymentDate || '').trim();
+      const bRef = (bp.paymentReference || '').trim();
+      if (paid > 0 || bDate || bRef) {
+        if (
+          !balanceTaxPaymentDate ||
+          (bDate && bDate > balanceTaxPaymentDate) ||
+          (bDate === balanceTaxPaymentDate && bRef && !balanceTaxPaymentRef)
+        ) {
+          balanceTaxPaymentDate = bDate || balanceTaxPaymentDate;
+          balanceTaxPaymentRef = bRef || balanceTaxPaymentRef;
+        }
+      }
+    }
+    balanceTaxPaidTotal = Math.round(balanceTaxPaidTotal * 100) / 100;
+    balanceTaxDueTotal = Math.round(balanceTaxDueTotal * 100) / 100;
+    const balanceTaxVerified =
+      yaBalancePayments.length > 0 && yaBalancePayments.every((p) => isTaxPaymentVerifiedRecord(p));
+    const balanceTaxSelfPayment =
+      yaBalancePayments.length > 0 && yaBalancePayments.some((p) => p.followUpStatus === 'Self-Payment');
+
+    const paymentSummary: YaPaymentSummary = {
+      instalmentsPaidTotal,
+      instalmentsVerifiedCount,
+      instalmentsTotalCount,
+      instalmentsSelfPayCount,
+      latestInstalmentPaymentDate,
+      latestInstalmentPaymentRef,
+      balanceTaxPaidTotal,
+      balanceTaxDueTotal,
+      balanceTaxPaymentDate,
+      balanceTaxPaymentRef,
+      balanceTaxVerified,
+      balanceTaxSelfPayment,
+      hasBalanceTaxPaymentRecord: yaBalancePayments.length > 0,
+      hasAnyPaymentActivity:
+        instalmentsPaidTotal > 0 ||
+        instalmentsVerifiedCount > 0 ||
+        instalmentsSelfPayCount > 0 ||
+        balanceTaxPaidTotal > 0 ||
+        yaBalancePayments.length > 0,
+    };
+
+    // Live fallback for both Corporate (CP204) and Individual (CP500): use linked instalment paid total when cp204Payment is not manually entered on the job
+    let cp204PaymentFromLiveSync = false;
+    const effectiveLinkedInstalmentPaid =
+      instalmentsPaidTotal > 0 ? instalmentsPaidTotal : cp500PaymentsTotalPaid;
+    if (cp204Payment === null && effectiveLinkedInstalmentPaid > 0) {
+      cp204Payment = effectiveLinkedInstalmentPaid;
+      cp204PaymentFromLiveSync = true;
     }
     if (
-      isIndividual &&
       finalTaxPayable === null &&
       totalTax !== null &&
       cp204Payment !== null
@@ -725,6 +975,8 @@ export function buildConsolidatedYaSchedule(params: {
       finalTaxPayable,
       hasSection107CVariance,
       variancePct,
+      paymentSummary,
+      cp204PaymentFromLiveSync,
       formEStatus,
       formESubmissionDate,
       hasFormE,
@@ -794,6 +1046,8 @@ export function buildConsolidatedYaSchedule(params: {
       finalTaxPayable: parseOptionalMoney(m.taxPayable),
       hasSection107CVariance: false,
       variancePct: null,
+      paymentSummary: createEmptyPaymentSummary(),
+      cp204PaymentFromLiveSync: false,
       formEStatus: m.formEStatus || '',
       formESubmissionDate: m.formESubmissionDate || '',
       hasFormE: Boolean((m.formEStatus || '').trim()),
@@ -866,7 +1120,7 @@ export function printClientComplianceHistory(
 
   const rowsHtml =
     rows.length === 0
-      ? `<tr><td colspan="6" style="text-align:center;padding:18px;color:#64748b;">No YA compliance history recorded for this client.</td></tr>`
+      ? `<tr><td colspan="7" style="text-align:center;padding:18px;color:#64748b;">No YA compliance history recorded for this client.</td></tr>`
       : rows
           .map((row) => {
             // Col 1: YA & Sequence + Source
@@ -1025,7 +1279,86 @@ export function printClientComplianceHistory(
               `
               : '<span style="color:#94a3b8;">—</span>';
 
-            // Col 5: Form E
+            // Col 5: Tax Payments (Instalments & Balance)
+            const ps = row.paymentSummary;
+            const paymentParts: string[] = [];
+            if (ps.instalmentsPaidTotal > 0 || ps.instalmentsVerifiedCount > 0) {
+              paymentParts.push(
+                `<div class="mono" style="font-weight:700;color:#0f172a;">${
+                  isIndividual ? 'CP500' : 'CP204'
+                }: ${escapeHtml(formatCurrencyRM(ps.instalmentsPaidTotal))}</div>`
+              );
+              if (ps.instalmentsTotalCount > 0) {
+                const allDone = ps.instalmentsVerifiedCount >= ps.instalmentsTotalCount;
+                paymentParts.push(
+                  `<div style="margin-top:2px;">${pillHtml(
+                    `${ps.instalmentsVerifiedCount}/${ps.instalmentsTotalCount} LHDN Done`,
+                    allDone ? '#d1fae5' : '#e0f2fe',
+                    allDone ? '#6ee7b7' : '#7dd3fc',
+                    allDone ? '#047857' : '#0369a1'
+                  )}</div>`
+                );
+              }
+              if (ps.latestInstalmentPaymentDate || ps.latestInstalmentPaymentRef) {
+                const meta = [
+                  ps.latestInstalmentPaymentDate
+                    ? formatDateDDMMYYYY(ps.latestInstalmentPaymentDate)
+                    : '',
+                  ps.latestInstalmentPaymentRef,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                paymentParts.push(
+                  `<div class="mono" style="font-size:7.5px;color:#64748b;margin-top:1px;">Last: ${escapeHtml(
+                    meta
+                  )}</div>`
+                );
+              }
+            }
+            if (ps.instalmentsSelfPayCount > 0) {
+              paymentParts.push(
+                `<div style="margin-top:2px;">${pillHtml(
+                  `${ps.instalmentsSelfPayCount} Self-Pay`,
+                  '#eef2ff',
+                  '#c7d2fe',
+                  '#3730a3'
+                )}</div>`
+              );
+            }
+            if (ps.balanceTaxPaidTotal > 0 || ps.hasBalanceTaxPaymentRecord) {
+              const balLine =
+                ps.balanceTaxPaidTotal > 0
+                  ? `Bal Paid: ${formatCurrencyRM(ps.balanceTaxPaidTotal)}`
+                  : ps.balanceTaxSelfPayment
+                  ? 'Bal: Self-Payment'
+                  : `Bal Due: ${formatCurrencyRM(ps.balanceTaxDueTotal)}`;
+              paymentParts.push(
+                `<div class="mono" style="font-size:8px;font-weight:600;color:${
+                  ps.balanceTaxVerified ? '#047857' : '#334155'
+                };margin-top:3px;">${escapeHtml(balLine)}${
+                  ps.balanceTaxVerified ? ' ✓' : ''
+                }</div>`
+              );
+              if (ps.balanceTaxPaymentDate || ps.balanceTaxPaymentRef) {
+                const balMeta = [
+                  ps.balanceTaxPaymentDate ? formatDateDDMMYYYY(ps.balanceTaxPaymentDate) : '',
+                  ps.balanceTaxPaymentRef,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                paymentParts.push(
+                  `<div class="mono" style="font-size:7.5px;color:#64748b;">${escapeHtml(
+                    balMeta
+                  )}</div>`
+                );
+              }
+            }
+            const taxPaymentsCol =
+              paymentParts.length > 0
+                ? paymentParts.join('')
+                : '<span style="color:#94a3b8;">—</span>';
+
+            // Col 6: Form E
             let formECol = '<span style="color:#94a3b8;">—</span>';
             if (row.hasFormE) {
               const datePart =
@@ -1041,7 +1374,7 @@ export function printClientComplianceHistory(
               formECol = statusPillHtml(label);
             }
 
-            // Col 6: Remarks
+            // Col 7: Remarks
             const remarksCol = row.remarks
               ? escapeHtml(row.remarks)
               : '<span style="color:#94a3b8;">—</span>';
@@ -1052,6 +1385,7 @@ export function printClientComplianceHistory(
                 <td>${formCCol}</td>
                 <td style="text-align:right;">${cp204Col}</td>
                 <td style="text-align:right;">${finalTaxCol}</td>
+                <td>${taxPaymentsCol}</td>
                 <td>${formECol}</td>
                 <td>${remarksCol}</td>
               </tr>
@@ -1206,12 +1540,13 @@ export function printClientComplianceHistory(
   <table>
     <thead>
       <tr>
-        <th style="width:12%;">YA &amp; Source</th>
-        <th style="width:27%;">${isIndividual ? 'Personal Return (B / BE / M)' : 'Form C &amp; MITRS'}</th>
-        <th style="width:15%;text-align:right;">${isIndividual ? 'CP500 / CP502 Est.' : 'CP204 / CP204A Est.'}</th>
-        <th style="width:15%;text-align:right;">${isIndividual ? 'Balance Tax &amp; s.107B' : 'Balance Tax &amp; s.107C'}</th>
-        <th style="width:13%;">Form E</th>
-        <th style="width:18%;">Remarks</th>
+        <th style="width:10%;">YA &amp; Source</th>
+        <th style="width:22%;">${isIndividual ? 'Personal Return (B / BE / M)' : 'Form C &amp; MITRS'}</th>
+        <th style="width:13%;text-align:right;">${isIndividual ? 'CP500 / CP502 Est.' : 'CP204 / CP204A Est.'}</th>
+        <th style="width:14%;text-align:right;">${isIndividual ? 'Balance Tax &amp; s.107B' : 'Balance Tax &amp; s.107C'}</th>
+        <th style="width:17%;">Tax Payments (Inst. &amp; Bal)</th>
+        <th style="width:10%;">Form E</th>
+        <th style="width:14%;">Remarks</th>
       </tr>
     </thead>
     <tbody>
