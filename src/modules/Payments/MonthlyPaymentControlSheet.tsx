@@ -4,13 +4,14 @@ import {
   ChevronRight,
   Download,
   Save,
-  RotateCcw,
   Layers,
   ShieldCheck,
   Search,
   X,
   CheckCircle2,
   CalendarRange,
+  Pencil,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -88,6 +89,7 @@ interface MonthlyControlRow {
   paymentType: 'CP204 Instalment' | 'CP500 Instalment';
   cp204Record: Cp204Record | null;
   client: ClientRecord | null;
+  isTaxPaymentEngaged: boolean;
   slot: ScheduleSlot;
   schedule: ScheduleSlot[];
   cp204FullSchedule: Cp204Instalment[];
@@ -115,11 +117,13 @@ interface MonthlyControlRow {
   hasEffectiveRevision: boolean;
 }
 
-interface InlineRowEdit {
+interface RowBankInModalState {
+  row: MonthlyControlRow;
   amountPaid: string;
   paymentDate: string;
   paymentReference: string;
   status: MonthlyControlStatus;
+  saving: boolean;
 }
 
 interface LumpSumDraftState {
@@ -351,19 +355,44 @@ function deriveControlStatus(
   return 'Pending';
 }
 
-function getStatusSelectClasses(status: MonthlyControlStatus, isNil: boolean): string {
+function getStatusPillStyle(
+  status: MonthlyControlStatus,
+  isNil: boolean,
+  isLhdnVerified: boolean
+): { label: string; className: string } {
+  if (isLhdnVerified) {
+    return {
+      label: status === 'Revised/Lump-Sum' ? 'LHDN Done · Lump' : 'LHDN Done',
+      className: 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold',
+    };
+  }
   switch (status) {
     case 'Paid/Remitted':
-      return 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold';
+      return {
+        label: 'Paid / Remitted',
+        className: 'bg-emerald-50 text-emerald-800 border-emerald-200 font-semibold',
+      };
     case 'Revised/Lump-Sum':
-      return 'bg-indigo-50 text-indigo-800 border-indigo-300 font-semibold';
+      return {
+        label: 'Revised / Lump-Sum',
+        className: 'bg-indigo-50 text-indigo-800 border-indigo-200 font-semibold',
+      };
     case 'Overdue/Nil':
       return isNil
-        ? 'bg-slate-100 text-slate-600 border-slate-300 font-medium'
-        : 'bg-rose-50 text-rose-800 border-rose-300 font-semibold';
+        ? {
+            label: 'Nil',
+            className: 'bg-slate-100 text-slate-600 border-slate-200 font-medium',
+          }
+        : {
+            label: 'Overdue',
+            className: 'bg-rose-50 text-rose-800 border-rose-200 font-semibold',
+          };
     case 'Pending':
     default:
-      return 'bg-amber-50 text-amber-800 border-amber-300 font-semibold';
+      return {
+        label: 'Pending',
+        className: 'bg-amber-50 text-amber-800 border-amber-200 font-semibold',
+      };
   }
 }
 
@@ -457,6 +486,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
   const [selectedMonth, setSelectedMonth] = useState<string>(
     initialMonth && /^\d{4}-\d{2}$/.test(initialMonth) ? initialMonth : currentMonthStr
   );
+  const [showNonEngaged, setShowNonEngaged] = useState<boolean>(false);
   const [typeFilter, setTypeFilter] = useState<
     'all' | 'CP204 Instalment' | 'CP500 Instalment'
   >('all');
@@ -470,12 +500,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     }
   }, [initialMonth]);
 
-  // Inline edits keyed by rowKey
-  const [editsByRowKey, setEditsByRowKey] = useState<Record<string, InlineRowEdit>>({});
-  const [savingRowKeys, setSavingRowKeys] = useState<Record<string, boolean>>({});
-  const [savingAll, setSavingAll] = useState<boolean>(false);
-
-  // Quick Lump-Sum Modal & Quick LHDN Done Verify Modal
+  // Clean pop-up modals for Full Schedule, Row Bank-In Edit, Lump-Sum Range, and Quick LHDN Done Verify
+  const [scheduleModal, setScheduleModal] = useState<{
+    rowKey: string;
+    fallbackRow: MonthlyControlRow;
+  } | null>(null);
+  const [bankInModal, setBankInModal] = useState<RowBankInModalState | null>(null);
   const [lumpSumModal, setLumpSumModal] = useState<LumpSumDraftState | null>(null);
   const [verifyModal, setVerifyModal] = useState<QuickVerifyModalState | null>(null);
 
@@ -529,6 +559,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
   };
 
   // Derive selected month's rows directly in memory from active CP204 + CP500 schedules merged with existing `taxPayments`
+  // Strictly restricted to Tax Payment Service engaged clients (`taxPaymentService === 'Yes'`) unless `showNonEngaged` is checked
   const monthRows = useMemo<MonthlyControlRow[]>(() => {
     const rows: MonthlyControlRow[] = [];
     const seenTaxPaymentIds = new Set<string>();
@@ -543,6 +574,9 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           clientId: rec.clientId,
           clientName: rec.clientName,
         }) || null;
+
+      const isEngaged = matchedClient?.taxPaymentService === 'Yes';
+      if (!showNonEngaged && !isEngaged) continue;
 
       if (matchedClient && isExcludedComplianceClientStatus(matchedClient.clientStatus)) {
         continue;
@@ -595,7 +629,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         return s === 'submitted' || s === 'approved' || s.includes('self-submit');
       });
 
-      // Merge each CP204 instalment slot with any matching taxPayment record (verified taxPayments take priority)
       const mergedSchedule: ScheduleSlot[] = cp204FullSchedule.map((inst) => {
         const tp = findMatchingTaxPayment(
           effectiveClientId,
@@ -662,6 +695,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           paymentType: 'CP204 Instalment',
           cp204Record: rec,
           client: matchedClient,
+          isTaxPaymentEngaged: isEngaged,
           slot,
           schedule: mergedSchedule,
           cp204FullSchedule,
@@ -696,6 +730,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     // -------------------------------------------------------------------------
     for (const client of clients) {
       if (client.category !== 'Individual') continue;
+      const isEngaged = client.taxPaymentService === 'Yes';
+      if (!showNonEngaged && !isEngaged) continue;
       if (isExcludedComplianceClientStatus(client.clientStatus)) continue;
 
       const normCid = normalizeClientIdKey(client.clientId);
@@ -843,6 +879,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             paymentType: 'CP500 Instalment',
             cp204Record: null,
             client,
+            isTaxPaymentEngaged: isEngaged,
             slot,
             schedule: mergedSchedule,
             cp204FullSchedule: [],
@@ -875,7 +912,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
     // -------------------------------------------------------------------------
     // 3. Standalone existing taxPayments (CP204 / CP500) due in selectedMonth
-    //    not already merged above (e.g. manually recorded instalment entries)
     // -------------------------------------------------------------------------
     for (const tp of taxPayments) {
       if (tp.paymentType !== 'CP204 Instalment' && tp.paymentType !== 'CP500 Instalment') continue;
@@ -887,6 +923,9 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           clientId: tp.clientId,
           clientName: tp.clientName,
         }) || null;
+      const isEngaged = matchedClient?.taxPaymentService === 'Yes';
+      if (!showNonEngaged && !isEngaged) continue;
+
       const instNo = extractInstalmentNumber(tp.referenceCaseNo) || 1;
       const resolvedFye = matchedClient?.fye || '';
       const fyeMonthNum = extractFyeMonth(resolvedFye);
@@ -910,7 +949,30 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         followUpStatus: tp.followUpStatus || '',
         remarks: tp.remarks || '',
       };
-      const lumpSumRange = detectLumpSumGroup([slot], slot);
+      const normTpCid = normalizeClientIdKey(matchedClient?.clientId || tp.clientId);
+      const tpYaNorm = (tp.ya || '').trim();
+      const siblingSlots: ScheduleSlot[] = taxPayments
+        .filter(
+          (cand) =>
+            cand.paymentType === tp.paymentType &&
+            normalizeClientIdKey(cand.clientId) === normTpCid &&
+            (cand.ya || '').trim() === tpYaNorm
+        )
+        .map((cand) => ({
+          instalmentNo: extractInstalmentNumber(cand.referenceCaseNo) || 1,
+          dueDate: cand.dueDate || '',
+          amountDue: Math.max(0, safeNum(cand.amountDue)),
+          amountPaid: Math.max(0, safeNum(cand.amountPaid)),
+          paymentDate: (cand.paymentDate || '').trim(),
+          paymentReference: (cand.paymentReference || '').trim(),
+          paymentVerified: (isTaxPaymentVerified(cand) ? 'Yes' : 'No') as 'Yes' | 'No',
+          followUpStatus: cand.followUpStatus || '',
+          remarks: cand.remarks || '',
+        }))
+        .sort((a, b) => a.instalmentNo - b.instalmentNo);
+
+      const resolvedSchedule = siblingSlots.length > 0 ? siblingSlots : [slot];
+      const lumpSumRange = detectLumpSumGroup(resolvedSchedule, slot);
       const status = deriveControlStatus(slot, tp, lumpSumRange, todayStr);
       const out = Math.max(0, Math.round((slot.amountDue - slot.amountPaid) * 100) / 100);
       const isNil = slot.amountDue <= 0.005;
@@ -923,13 +985,14 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         paymentType: tp.paymentType,
         cp204Record: null,
         client: matchedClient,
+        isTaxPaymentEngaged: isEngaged,
         slot,
-        schedule: [slot],
+        schedule: resolvedSchedule,
         cp204FullSchedule: [],
         isDerivedSchedule: false,
         totalInstalments,
         monthLabel,
-        ya: (tp.ya || '').trim() || '—',
+        ya: tpYaNorm || '—',
         yeShort,
         yeTwoDigit,
         companyName: matchedClient?.clientName || tp.clientName,
@@ -960,7 +1023,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       return a.slot.instalmentNo - b.slot.instalmentNo;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cp204Records, clients, jobs, taxPayments, taxPaymentLookups, selectedMonth, todayStr]);
+  }, [cp204Records, clients, jobs, taxPayments, taxPaymentLookups, selectedMonth, showNonEngaged, todayStr]);
 
   const distinctPics = useMemo(() => {
     const set = new Set<string>();
@@ -985,11 +1048,10 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     });
   }, [monthRows, typeFilter, picFilter, statusFilter, search]);
 
-  // 4-Card Summary KPIs
+  // 4-Card Summary KPIs (always derived from engaged-only list unless Show Non-Engaged is toggled on)
   const kpis = useMemo(() => {
     let totalDue = 0;
     let paidAmt = 0;
-    let paidCount = 0;
     let lhdnDoneAmt = 0;
     let lhdnDoneCount = 0;
     let pendingAmt = 0;
@@ -1005,7 +1067,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         lhdnDoneAmt += r.amountPaid > 0 ? r.amountPaid : r.amountDue;
       }
       if (r.status === 'Paid/Remitted') {
-        paidCount += 1;
         paidAmt += r.amountPaid > 0 ? r.amountPaid : r.amountDue;
       } else if (r.status === 'Revised/Lump-Sum') {
         lumpSumCount += 1;
@@ -1023,7 +1084,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       totalCount: monthRows.length,
       totalDue: Math.round(totalDue * 100) / 100,
       paidAmt: Math.round(paidAmt * 100) / 100,
-      paidCount,
       lhdnDoneAmt: Math.round(lhdnDoneAmt * 100) / 100,
       lhdnDoneCount,
       pendingAmt: Math.round(pendingAmt * 100) / 100,
@@ -1034,87 +1094,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     };
   }, [monthRows]);
 
-  const getEffectiveEdit = (row: MonthlyControlRow): InlineRowEdit => {
-    const existing = editsByRowKey[row.rowKey];
-    if (existing) return existing;
-    return {
-      amountPaid: row.amountPaid > 0 ? row.amountPaid.toFixed(2) : '',
-      paymentDate: row.paymentDate,
-      paymentReference: row.paymentReference,
-      status: row.status,
-    };
-  };
-
-  const patchRowEdit = (row: MonthlyControlRow, patch: Partial<InlineRowEdit>) => {
-    if (row.isLhdnVerified) return;
-    setEditsByRowKey((prev) => {
-      const cur = prev[row.rowKey] || {
-        amountPaid: row.amountPaid > 0 ? row.amountPaid.toFixed(2) : '',
-        paymentDate: row.paymentDate,
-        paymentReference: row.paymentReference,
-        status: row.status,
-      };
-      const next: InlineRowEdit = { ...cur, ...patch };
-
-      // 1. Entering Bank-In Date on unpaid row auto-fills Amount Paid = Due & Paid/Remitted
-      if (
-        patch.paymentDate !== undefined &&
-        patch.paymentDate.trim() !== '' &&
-        safeNum(cur.amountPaid) <= 0 &&
-        row.amountDue > 0 &&
-        patch.amountPaid === undefined
-      ) {
-        next.amountPaid = row.amountDue.toFixed(2);
-        if (next.status === 'Pending' || next.status === 'Overdue/Nil') {
-          next.status = 'Paid/Remitted';
-        }
-      }
-
-      // 2. Switching Status to Paid/Remitted auto-fills Amount Paid & today's Date if blank
-      if (patch.status === 'Paid/Remitted') {
-        if (safeNum(next.amountPaid) <= 0 && row.amountDue > 0) {
-          next.amountPaid = row.amountDue.toFixed(2);
-        }
-        if (!next.paymentDate.trim()) {
-          next.paymentDate = todayStr;
-        }
-      }
-
-      // 3. Entering Amount Paid > 0 auto-defaults Payment Date to today if blank
-      if (patch.amountPaid !== undefined) {
-        const numPaid = Math.max(0, safeNum(patch.amountPaid));
-        if (numPaid > 0 && !next.paymentDate.trim()) {
-          next.paymentDate = todayStr;
-        }
-        if (
-          numPaid >= row.amountDue - 0.005 &&
-          row.amountDue > 0 &&
-          (next.status === 'Pending' || next.status === 'Overdue/Nil')
-        ) {
-          next.status = 'Paid/Remitted';
-        }
-      }
-
-      return { ...prev, [row.rowKey]: next };
-    });
-  };
-
-  const clearRowEdit = (rowKey: string) => {
-    setEditsByRowKey((prev) => {
-      if (!(rowKey in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[rowKey];
-      return copy;
-    });
-  };
-
-  const dirtyRows = useMemo(
-    () => monthRows.filter((r) => Boolean(editsByRowKey[r.rowKey]) && !r.isLhdnVerified),
-    [monthRows, editsByRowKey]
-  );
-
   /**
-   * Upserts/updates matching TaxPaymentRecord rows (never overwriting already-Verified rows unless `forceVerify` is true for explicit LHDN Done action).
+   * Upserts/updates matching TaxPaymentRecord rows (never overwriting already-Verified rows unless `markVerified` is true).
    */
   const persistTaxPaymentRows = async (
     items: Array<{
@@ -1188,7 +1169,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           );
 
       if (existing) {
-        // Hard guard: never overwrite already-verified rows on regular inline/lump-sum saves
         if (!item.markVerified && isTaxPaymentVerified(existing)) {
           skippedVerified += 1;
           continue;
@@ -1198,7 +1178,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           ? existing.remarks && !existing.remarks.includes(item.extraRemark)
             ? `${existing.remarks} | ${item.extraRemark}`
             : item.extraRemark
-          : existing.remarks || `Updated from Monthly Control Sheet (${formatYearMonthShort(selectedMonth)})`;
+          : existing.remarks ||
+            `Updated from Monthly Control Sheet (${formatYearMonthShort(selectedMonth)})`;
 
         updatesToRun.push({
           id: existing.id,
@@ -1226,7 +1207,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           },
         });
       } else {
-        // Do not create RM 0 Nil rows in Tax Payment Monitor
         if (!item.markVerified && nextAmountDue <= 0.005 && nextAmountPaid <= 0.005) continue;
 
         maxSeq += 1;
@@ -1324,25 +1304,119 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     await saveCp204(buildCp204SavePayloadFromRecord(rec, nextInstalments), rec.id);
   };
 
-  // Save a single inline edited row
-  const handleSaveSingleRow = async (row: MonthlyControlRow) => {
-    const edit = editsByRowKey[row.rowKey];
-    if (!edit || isReadOnly || row.isLhdnVerified) return;
+  // Live-resolved row for the Full Schedule Modal (updates automatically after Bank-In / Lump-Sum / LHDN Done saves)
+  const activeScheduleRow = useMemo<MonthlyControlRow | null>(() => {
+    if (!scheduleModal) return null;
+    return (
+      monthRows.find((r) => r.rowKey === scheduleModal.rowKey) || scheduleModal.fallbackRow
+    );
+  }, [scheduleModal, monthRows]);
 
-    const amountPaid = Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100);
-    const paymentDate = (edit.paymentDate || '').trim();
-    const paymentReference = (edit.paymentReference || '').trim();
+  const handleOpenScheduleModal = (row: MonthlyControlRow) => {
+    setScheduleModal({ rowKey: row.rowKey, fallbackRow: row });
+  };
 
-    if (amountPaid > 0 && !paymentDate) {
+  // Build a MonthlyControlRow targeted at any specific instalment slot from the full schedule modal
+  const buildRowForScheduleSlot = (
+    baseRow: MonthlyControlRow,
+    targetSlot: ScheduleSlot
+  ): MonthlyControlRow => {
+    const matchedTp = findMatchingTaxPayment(
+      baseRow.clientId,
+      baseRow.paymentType,
+      baseRow.ya,
+      targetSlot.instalmentNo,
+      targetSlot.dueDate
+    );
+    const lumpSumRange = detectLumpSumGroup(baseRow.schedule, targetSlot);
+    const status = deriveControlStatus(targetSlot, matchedTp, lumpSumRange, todayStr);
+    const due = Math.max(0, safeNum(targetSlot.amountDue));
+    const paid = Math.max(0, safeNum(targetSlot.amountPaid));
+    const out = Math.max(0, Math.round((due - paid) * 100) / 100);
+    const isNil = due <= 0.005;
+    const isOverdue = !isNil && out > 0.005 && Boolean(targetSlot.dueDate) && targetSlot.dueDate < todayStr;
+    return {
+      ...baseRow,
+      slot: targetSlot,
+      monthLabel: formatYearMonthShort((targetSlot.dueDate || '').slice(0, 7)),
+      noDisplay: lumpSumRange
+        ? `${lumpSumRange.startNo}-${lumpSumRange.endNo}`
+        : String(targetSlot.instalmentNo),
+      lumpSumRange,
+      amountDue: due,
+      amountPaid: paid,
+      paymentDate: targetSlot.paymentDate,
+      paymentReference: targetSlot.paymentReference,
+      status,
+      isNil,
+      isOverdue,
+      matchedTaxPayment: matchedTp,
+      isLhdnVerified: isTaxPaymentVerified(matchedTp),
+    };
+  };
+
+  // Close topmost modal on Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (verifyModal && !verifyModal.saving) {
+        setVerifyModal(null);
+      } else if (lumpSumModal && !lumpSumModal.saving) {
+        setLumpSumModal(null);
+      } else if (bankInModal && !bankInModal.saving) {
+        setBankInModal(null);
+      } else if (scheduleModal) {
+        setScheduleModal(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [scheduleModal, bankInModal, lumpSumModal, verifyModal]);
+
+  // Open compact Edit / Bank-In modal for a row
+  const handleOpenBankInModal = (row: MonthlyControlRow) => {
+    if (isReadOnly || row.isLhdnVerified) return;
+    setBankInModal({
+      row,
+      amountPaid:
+        row.amountPaid > 0
+          ? row.amountPaid.toFixed(2)
+          : row.amountDue > 0
+          ? row.amountDue.toFixed(2)
+          : '',
+      paymentDate: row.paymentDate || todayStr,
+      paymentReference: row.paymentReference || '',
+      status:
+        row.amountPaid > 0
+          ? row.status
+          : row.amountDue > 0
+          ? 'Paid/Remitted'
+          : row.status,
+      saving: false,
+    });
+  };
+
+  const handleSaveBankInModal = async (andMarkLhdnDone: boolean) => {
+    if (!bankInModal || isReadOnly) return;
+    const { row, amountPaid, paymentDate, paymentReference, status } = bankInModal;
+    const paidNum = Math.max(0, Math.round(safeNum(amountPaid) * 100) / 100);
+    const cleanDate = paymentDate.trim();
+    const cleanRef = paymentReference.trim();
+
+    if (paidNum > 0 && !cleanDate) {
+      showToast('Bank-In Date is required when Amount Paid > 0.', 'warning', 3200);
+      return;
+    }
+    if (andMarkLhdnDone && (paidNum <= 0 || !cleanDate || !cleanRef)) {
       showToast(
-        `${row.companyName} (#${row.slot.instalmentNo}): Bank-In Date is required when Amount Paid > 0.`,
+        'Amount Paid (> 0), Bank-In Date, and Payment Reference are all required to mark LHDN Done.',
         'warning',
         3600
       );
       return;
     }
 
-    setSavingRowKeys((prev) => ({ ...prev, [row.rowKey]: true }));
+    setBankInModal((prev) => (prev ? { ...prev, saving: true } : prev));
     try {
       await persistTaxPaymentRows(
         [
@@ -1356,154 +1430,51 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             totalInstalments: row.totalInstalments,
             dueDate: row.slot.dueDate,
             amountDue: row.amountDue,
-            amountPaid,
-            paymentDate,
-            paymentReference,
+            amountPaid: paidNum,
+            paymentDate: cleanDate,
+            paymentReference: cleanRef,
             existingTaxPayment: row.matchedTaxPayment,
+            markVerified: andMarkLhdnDone,
           },
         ],
-        `Monthly Control Sheet update: ${row.companyName} YA ${row.ya} #${row.slot.instalmentNo}`
+        `${andMarkLhdnDone ? 'Verified Paid (LHDN Done)' : 'Monthly Control Sheet Bank-In'}: ${
+          row.companyName
+        } YA ${row.ya} #${row.slot.instalmentNo}`
       );
 
-      // Sync unverified payment update back to CP204 record's instalments array
       if (row.cp204Record && row.cp204FullSchedule.length > 0) {
         const patches = new Map([
           [
             row.slot.instalmentNo,
             {
-              amountPaid,
-              paymentDate,
-              paymentReference,
-              followUpStatus: edit.status,
+              amountPaid: paidNum,
+              paymentDate: cleanDate,
+              paymentReference: cleanRef,
+              paymentVerified: andMarkLhdnDone ? ('Yes' as const) : undefined,
+              followUpStatus: andMarkLhdnDone ? 'Paid/Remitted' : status,
             },
           ],
         ]);
         await syncBackToCp204Record(row.cp204Record, row.cp204FullSchedule, patches);
       }
 
-      clearRowEdit(row.rowKey);
+      setBankInModal(null);
       showToast(
-        `Saved ${row.companyName} (#${row.slot.instalmentNo})${
-          row.cp204Record ? ' & synced to CP204 schedule' : ''
-        }.`,
+        andMarkLhdnDone
+          ? `Marked ${row.companyName} (#${row.slot.instalmentNo}) as Paid to LHDN Done.`
+          : `Saved Bank-In for ${row.companyName} (#${row.slot.instalmentNo})${
+              row.cp204Record ? ' & synced to CP204' : ''
+            }.`,
         'success',
-        3000
+        3200
       );
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to save payment update.',
+        err instanceof Error ? err.message : 'Failed to save Bank-In update.',
         'error',
         4000
       );
-    } finally {
-      setSavingRowKeys((prev) => {
-        const copy = { ...prev };
-        delete copy[row.rowKey];
-        return copy;
-      });
-    }
-  };
-
-  // Batch save all dirty inline rows
-  const handleSaveAllDirtyRows = async () => {
-    if (dirtyRows.length === 0 || isReadOnly) return;
-
-    for (const row of dirtyRows) {
-      const edit = editsByRowKey[row.rowKey];
-      const amountPaid = Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100);
-      if (amountPaid > 0 && !(edit.paymentDate || '').trim()) {
-        showToast(
-          `${row.companyName} (#${row.slot.instalmentNo}): Bank-In Date is required when Amount Paid > 0.`,
-          'warning',
-          4000
-        );
-        return;
-      }
-    }
-
-    setSavingAll(true);
-    try {
-      const taxItems = dirtyRows.map((row) => {
-        const edit = editsByRowKey[row.rowKey];
-        return {
-          paymentType: row.paymentType,
-          clientId: row.clientId,
-          clientName: row.companyName,
-          ya: row.ya,
-          pic: row.pic,
-          instalmentNo: row.slot.instalmentNo,
-          totalInstalments: row.totalInstalments,
-          dueDate: row.slot.dueDate,
-          amountDue: row.amountDue,
-          amountPaid: Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100),
-          paymentDate: (edit.paymentDate || '').trim(),
-          paymentReference: (edit.paymentReference || '').trim(),
-          existingTaxPayment: row.matchedTaxPayment,
-        };
-      });
-
-      const tpRes = await persistTaxPaymentRows(
-        taxItems,
-        `Monthly Control Sheet batch save (${formatYearMonthShort(selectedMonth)}, ${
-          dirtyRows.length
-        } item(s))`
-      );
-
-      // Group CP204 rows by cp204Record.id and sync back to each CP204 record once
-      const cp204Groups = new Map<
-        string,
-        {
-          rec: Cp204Record;
-          baseSchedule: Cp204Instalment[];
-          patches: Map<
-            number,
-            {
-              amountPaid: number;
-              paymentDate: string;
-              paymentReference: string;
-              followUpStatus: string;
-            }
-          >;
-        }
-      >();
-
-      for (const row of dirtyRows) {
-        if (!row.cp204Record || row.cp204FullSchedule.length === 0) continue;
-        const edit = editsByRowKey[row.rowKey];
-        const grp = cp204Groups.get(row.cp204Record.id) || {
-          rec: row.cp204Record,
-          baseSchedule: row.cp204FullSchedule,
-          patches: new Map(),
-        };
-        grp.patches.set(row.slot.instalmentNo, {
-          amountPaid: Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100),
-          paymentDate: (edit.paymentDate || '').trim(),
-          paymentReference: (edit.paymentReference || '').trim(),
-          followUpStatus: edit.status,
-        });
-        cp204Groups.set(row.cp204Record.id, grp);
-      }
-
-      for (const grp of cp204Groups.values()) {
-        await syncBackToCp204Record(grp.rec, grp.baseSchedule, grp.patches);
-      }
-
-      setEditsByRowKey({});
-      showToast(
-        `Saved ${dirtyRows.length} instalment(s) (${tpRes.updated} updated, ${tpRes.created} created${
-          cp204Groups.size > 0 ? ` · synced ${cp204Groups.size} CP204 schedule(s)` : ''
-        }).`,
-        'success',
-        4000
-      );
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Failed to save changes.',
-        'error',
-        4200
-      );
-    } finally {
-      setSavingAll(false);
+      setBankInModal((prev) => (prev ? { ...prev, saving: false } : prev));
     }
   };
 
@@ -1534,13 +1505,12 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         }, 0) * 100
       ) / 100;
 
-    const edit = editsByRowKey[row.rowKey];
     setLumpSumModal({
       row,
       fromNo: defaultFromNo,
       toNo: Math.max(defaultFromNo, defaultToNo),
-      paymentDate: edit?.paymentDate || row.paymentDate || todayStr,
-      paymentReference: edit?.paymentReference || row.paymentReference || '',
+      paymentDate: row.paymentDate || todayStr,
+      paymentReference: row.paymentReference || '',
       totalAmount: defaultTotal > 0 ? defaultTotal.toFixed(2) : '',
       status: 'Revised/Lump-Sum',
       saving: false,
@@ -1638,7 +1608,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         )})`
       );
 
-      // Sync unverified CP204 slots back to CP204Record.instalments
       if (row.cp204Record && row.cp204FullSchedule.length > 0) {
         const patches = new Map<
           number,
@@ -1673,7 +1642,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         }
       }
 
-      clearRowEdit(row.rowKey);
       setLumpSumModal(null);
 
       const parts = [
@@ -1696,18 +1664,17 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
   // Quick LHDN Done Verification Modal
   const handleOpenVerifyModal = (row: MonthlyControlRow) => {
-    const edit = getEffectiveEdit(row);
     const defaultAmt =
-      safeNum(edit.amountPaid) > 0
-        ? safeNum(edit.amountPaid).toFixed(2)
+      row.amountPaid > 0
+        ? row.amountPaid.toFixed(2)
         : row.amountDue > 0
         ? row.amountDue.toFixed(2)
         : '';
     setVerifyModal({
       row,
       amountPaid: defaultAmt,
-      paymentDate: edit.paymentDate.trim() || row.paymentDate || todayStr,
-      paymentReference: edit.paymentReference.trim() || row.paymentReference || '',
+      paymentDate: row.paymentDate || todayStr,
+      paymentReference: row.paymentReference || '',
       saving: false,
     });
   };
@@ -1768,7 +1735,6 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         await syncBackToCp204Record(row.cp204Record, row.cp204FullSchedule, patches);
       }
 
-      clearRowEdit(row.rowKey);
       setVerifyModal(null);
       showToast(
         `Marked ${row.companyName} (#${row.slot.instalmentNo}) as Paid to LHDN Done.`,
@@ -1802,23 +1768,19 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     ];
 
     const exportRows = filteredRows.map((row) => {
-      const edit = editsByRowKey[row.rowKey];
-      const effectivePaid = edit ? Math.max(0, safeNum(edit.amountPaid)) : row.amountPaid;
-      const effectiveDate = edit ? edit.paymentDate.trim() : row.paymentDate;
-      const effectiveRef = edit ? edit.paymentReference.trim() : row.paymentReference;
       const effectiveAmount = row.lumpSumRange
         ? row.lumpSumRange.totalPaid
-        : effectivePaid > 0
-        ? effectivePaid
+        : row.amountPaid > 0
+        ? row.amountPaid
         : row.amountDue;
 
       let bankInStr = '';
-      if (effectiveDate) {
-        bankInStr = `${formatDateDDMMYYYY(effectiveDate)}${
-          effectiveRef ? ` (${effectiveRef})` : ''
+      if (row.paymentDate) {
+        bankInStr = `${formatDateDDMMYYYY(row.paymentDate)}${
+          row.paymentReference ? ` (${row.paymentReference})` : ''
         }`;
-      } else if (effectiveRef) {
-        bankInStr = effectiveRef;
+      } else if (row.paymentReference) {
+        bankInStr = row.paymentReference;
       }
 
       return {
@@ -1851,7 +1813,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
   return (
     <div className="space-y-3">
-      {/* 4-Card Monthly Summary Strip */}
+      {/* 4-Card Monthly Summary Strip (Engaged Clients Only by Default) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
           type="button"
@@ -1869,7 +1831,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
             {formatCurrencyRM(kpis.totalDue)}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            {kpis.totalCount} active instalment{kpis.totalCount === 1 ? '' : 's'}
+            {kpis.totalCount} {showNonEngaged ? 'total' : 'engaged'} instalment
+            {kpis.totalCount === 1 ? '' : 's'}
           </div>
         </button>
 
@@ -1939,7 +1902,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       </div>
 
       {/* Control Sheet Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="bg-white border border-slate-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {/* Month Switcher */}
           <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 overflow-hidden">
@@ -1976,7 +1939,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
               onClick={() => setSelectedMonth(currentMonthStr)}
               className="px-2 py-1.5 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md cursor-pointer"
             >
-              This Month ({formatYearMonthShort(currentMonthStr)})
+              This Month
             </button>
           )}
 
@@ -1989,7 +1952,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
               )
             }
             aria-label="Filter by Instalment Type"
-            className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+            className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
           >
             <option value="all">CP204 &amp; CP500</option>
             <option value="CP204 Instalment">CP204 Only</option>
@@ -2021,7 +1984,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           <select
             value={picFilter}
             onChange={(e) => setPicFilter(e.target.value)}
-            className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+            className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
           >
             <option value="">All PIC</option>
             {distinctPics.map((p) => (
@@ -2035,7 +1998,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+            className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
           >
             <option value="">All Statuses</option>
             {MONTHLY_CONTROL_STATUS_OPTIONS.map((st) => (
@@ -2044,6 +2007,20 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
               </option>
             ))}
           </select>
+
+          {/* Optional Show Non-Engaged Toggle (unchecked by default) */}
+          <label
+            className="inline-flex items-center gap-1.5 px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer select-none"
+            title="By default, only clients with Tax Payment Service = Yes in Client Master are shown"
+          >
+            <input
+              type="checkbox"
+              checked={showNonEngaged}
+              onChange={(e) => setShowNonEngaged(e.target.checked)}
+              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600/30"
+            />
+            <span>Show Non-Engaged</span>
+          </label>
 
           {(typeFilter !== 'all' || picFilter || statusFilter || search.trim()) && (
             <button
@@ -2054,99 +2031,62 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                 setStatusFilter('');
                 setSearch('');
               }}
-              className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+              className="px-1.5 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
             >
               Reset
             </button>
           )}
         </div>
 
-        {/* Right Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          {!isReadOnly && dirtyRows.length > 0 && (
-            <>
-              <button
-                type="button"
-                disabled={savingAll}
-                onClick={() => setEditsByRowKey({})}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md disabled:opacity-50"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Discard ({dirtyRows.length})
-              </button>
-              <button
-                type="button"
-                disabled={savingAll}
-                onClick={() => void handleSaveAllDirtyRows()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingAll ? 'Saving...' : `Save All Changes (${dirtyRows.length})`}
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExportMonthlySheet}
-            disabled={filteredRows.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export Monthly Sheet (.xlsx)
-          </button>
-        </div>
+        {/* Export Button */}
+        <button
+          type="button"
+          onClick={handleExportMonthlySheet}
+          disabled={filteredRows.length === 0}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 cursor-pointer whitespace-nowrap"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Export Monthly Sheet (.xlsx)
+        </button>
       </div>
 
-      {/* Info Line */}
-      <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          Live monthly view for <strong className="text-slate-900">{monthLabel}</strong> derived
-          directly from active CP204 &amp; CP500 schedules merged with recorded tax payments —{' '}
-          <strong className="text-slate-900">{filteredRows.length}</strong> of{' '}
-          <strong className="text-slate-900">{monthRows.length}</strong> shown. Saving inline edits,
-          Lump-Sum allocations, or LHDN Done automatically updates both Tax Payment Monitor and the
-          client&apos;s CP204 instalment schedule.
-        </span>
-      </div>
-
-      {/* Excel-Style Monthly Control Table */}
+      {/* Clean Single-Line Excel-Style Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="max-h-[calc(100vh-140px)] overflow-auto relative">
           <table className="w-full text-xs border-collapse">
             <thead className="sticky top-0 z-20 bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[76px]">
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[68px]">
                   Month
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[52px]">
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[48px]">
                   YA
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[52px]">
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[44px]">
                   YE
                 </th>
-                <th className="sticky left-0 z-30 bg-slate-100 px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[200px] max-w-[240px] shadow-[inset_-1px_0_0_#e2e8f0]">
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[195px]">
                   Company Name
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[114px]">
+                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[106px]">
                   Tax No.
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[72px]">
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[58px]">
                   No.
                 </th>
-                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap min-w-[136px]">
-                  Amount
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[100px]">
+                  Amount Due
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[238px]">
-                  BANK IN
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[155px]">
+                  Paid / Bank-In
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[146px]">
+                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[118px]">
                   Status
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[80px]">
+                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[72px]">
                   PIC
                 </th>
-                <th className="sticky right-0 z-30 bg-slate-100 px-2.5 py-2 text-right font-semibold whitespace-nowrap border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[178px]">
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[176px]">
                   Action
                 </th>
               </tr>
@@ -2156,18 +2096,15 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                 <tr>
                   <td colSpan={11} className="px-4 py-12 text-center text-slate-500">
                     {monthRows.length === 0
-                      ? `No active CP204 / CP500 instalments are due in ${monthLabel}. Use the month switcher above to inspect another month.`
-                      : 'No rows match the current Type, PIC, Status, or Search filter.'}
+                      ? showNonEngaged
+                        ? `No active CP204 / CP500 instalments are due in ${monthLabel}.`
+                        : `No Tax Payment Service engaged CP204 / CP500 instalments are due in ${monthLabel}. Switch months or check "Show Non-Engaged" above.`
+                      : 'No rows match the current filters.'}
                   </td>
                 </tr>
               ) : (
                 filteredRows.map((row) => {
-                  const isDirty = Boolean(editsByRowKey[row.rowKey]) && !row.isLhdnVerified;
-                  const isSaving = Boolean(savingRowKeys[row.rowKey]) || savingAll;
-                  const edit = getEffectiveEdit(row);
-                  const editPaidNum = Math.max(0, safeNum(edit.amountPaid));
-                  const missingDateWarning =
-                    !row.isLhdnVerified && editPaidNum > 0 && !edit.paymentDate.trim();
+                  const statusPill = getStatusPillStyle(row.status, row.isNil, row.isLhdnVerified);
 
                   const clientAlertLookup = {
                     clientDocId: row.client?.id,
@@ -2186,23 +2123,40 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                     settings
                   );
 
+                  const hasBankIn =
+                    row.amountPaid > 0 || Boolean(row.paymentDate) || Boolean(row.paymentReference);
+                  const bankInDisplay = hasBankIn
+                    ? [
+                        row.paymentDate ? formatDateDDMMYYYY(row.paymentDate) : '',
+                        row.paymentReference || '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || formatCurrencyRM(row.amountPaid)
+                    : '';
+                  const isPartialPaid =
+                    row.amountPaid > 0 &&
+                    row.amountDue > 0 &&
+                    Math.abs(row.amountPaid - row.amountDue) > 0.01;
+
                   return (
                     <tr
                       key={row.rowKey}
-                      className={`group align-top transition-colors ${
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement)?.closest('a, button, input, select')) return;
+                        if (!isReadOnly && !row.isLhdnVerified) handleOpenBankInModal(row);
+                      }}
+                      className={`group transition-colors ${
                         row.isLhdnVerified
-                          ? 'bg-emerald-50/20 hover:bg-emerald-50/40'
-                          : isDirty
-                          ? 'bg-amber-50/40 hover:bg-amber-50/70'
-                          : 'hover:bg-slate-50/80'
+                          ? 'bg-emerald-50/25 hover:bg-emerald-50/50'
+                          : 'hover:bg-slate-50/90'
                       }`}
                     >
                       {/* Month */}
-                      <td className="px-2.5 py-2 whitespace-nowrap font-mono text-[11px] text-slate-700">
-                        <div className="font-semibold">{row.monthLabel}</div>
-                        <div className="text-[10px] text-slate-400">
-                          {formatDateDDMMYYYY(row.slot.dueDate)}
-                        </div>
+                      <td
+                        className="px-2.5 py-2 whitespace-nowrap font-mono text-[11px] font-medium text-slate-700"
+                        title={`Due ${formatDateDDMMYYYY(row.slot.dueDate)}`}
+                      >
+                        {row.monthLabel}
                       </td>
 
                       {/* YA */}
@@ -2211,41 +2165,39 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                       </td>
 
                       {/* YE */}
-                      <td className="px-2 py-2 text-center whitespace-nowrap">
-                        <span
-                          className="font-mono text-slate-800 font-medium"
-                          title={`FYE Month ${row.yeTwoDigit || '—'}`}
-                        >
-                          {row.yeShort}
-                        </span>
+                      <td
+                        className="px-2 py-2 text-center font-mono text-slate-700 whitespace-nowrap"
+                        title={`FYE Month ${row.yeTwoDigit || '—'}`}
+                      >
+                        {row.yeShort}
                       </td>
 
-                      {/* Company Name */}
-                      <td
-                        className={`sticky left-0 z-10 px-2.5 py-2 min-w-[200px] max-w-[240px] shadow-[inset_-1px_0_0_#e2e8f0] ${
-                          row.isLhdnVerified
-                            ? 'bg-emerald-50/40 group-hover:bg-emerald-50/70'
-                            : isDirty
-                            ? 'bg-amber-50/90 group-hover:bg-amber-50'
-                            : 'bg-white group-hover:bg-slate-50'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onOpenClientProfile(row.clientId, row.companyName)}
-                          className={`text-left font-medium leading-snug line-clamp-2 hover:underline cursor-pointer block ${clientNameClass}`}
-                          title={
-                            attentionHint
-                              ? `${row.companyName} — ${attentionHint}`
-                              : `${row.companyName} — Open Client Profile`
-                          }
-                        >
-                          {row.companyName}
-                        </button>
-                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono text-slate-400">
-                          <span>{row.clientId}</span>
+                      {/* Company Name (click to view full 11/12-month or 6-instalment schedule) */}
+                      <td className="px-2.5 py-2 max-w-[240px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenScheduleModal(row)}
+                            className={`group/name inline-flex items-center gap-1 text-left font-medium min-w-0 hover:text-teal-800 hover:underline cursor-pointer ${clientNameClass}`}
+                            title={
+                              attentionHint
+                                ? `${
+                                    row.paymentType === 'CP500 Instalment'
+                                      ? 'View full 6-instalment CP500 schedule'
+                                      : 'View full 11/12-month schedule'
+                                  } — ${row.companyName} (${row.clientId}) · ${attentionHint}`
+                                : `${
+                                    row.paymentType === 'CP500 Instalment'
+                                      ? 'View full 6-instalment CP500 schedule'
+                                      : 'View full 11/12-month schedule'
+                                  } — ${row.companyName} (${row.clientId})`
+                            }
+                          >
+                            <span className="truncate">{row.companyName}</span>
+                            <CalendarRange className="w-3 h-3 shrink-0 text-teal-600 opacity-0 group-hover/name:opacity-100 transition-opacity" />
+                          </button>
                           <span
-                            className={`px-1 py-0.2 rounded font-sans font-semibold border ${
+                            className={`shrink-0 px-1.5 py-0.2 rounded text-[10px] font-semibold border leading-tight ${
                               row.paymentType === 'CP500 Instalment'
                                 ? 'bg-violet-50 text-violet-700 border-violet-200'
                                 : 'bg-teal-50 text-teal-800 border-teal-200'
@@ -2253,193 +2205,119 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                           >
                             {row.paymentType === 'CP500 Instalment' ? 'CP500' : 'CP204'}
                           </span>
-                          {row.hasEffectiveRevision && (
-                            <span className="px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-sans font-semibold">
-                              Rev
+                          {showNonEngaged && !row.isTaxPaymentEngaged && (
+                            <span
+                              className="shrink-0 px-1 py-0.2 rounded text-[9px] font-medium bg-slate-100 text-slate-500 border border-slate-200 leading-tight"
+                              title="Tax Payment Service is not enabled in Client Master"
+                            >
+                              Non-Eng
                             </span>
                           )}
                         </div>
                       </td>
 
                       {/* Tax No. */}
-                      <td className="px-2.5 py-2 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                      <td className="px-2 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                         {row.tin || '—'}
                       </td>
 
-                      {/* No. */}
+                      {/* No. (click badge to view full 11/12-month or 6-instalment schedule) */}
                       <td className="px-2 py-2 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center justify-center px-2 py-0.5 rounded font-mono text-[11px] font-semibold border ${
+                        <button
+                          type="button"
+                          onClick={() => handleOpenScheduleModal(row)}
+                          className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold border leading-none cursor-pointer transition-colors ${
                             row.lumpSumRange
-                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                              : 'bg-slate-100 text-slate-800 border-slate-200'
+                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100 hover:border-indigo-400'
+                              : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-teal-50 hover:text-teal-900 hover:border-teal-400'
                           }`}
                           title={
                             row.lumpSumRange
-                              ? `Lump-sum range #${row.lumpSumRange.startNo} to #${row.lumpSumRange.endNo} (Total ${formatCurrencyRM(
+                              ? `View full 11/12-month schedule · Lump-sum #${row.lumpSumRange.startNo}–#${row.lumpSumRange.endNo} (${formatCurrencyRM(
                                   row.lumpSumRange.totalPaid
                                 )})`
-                              : `Instalment #${row.slot.instalmentNo} of ${row.totalInstalments}`
+                              : `${
+                                  row.paymentType === 'CP500 Instalment'
+                                    ? 'View full 6-instalment CP500 schedule'
+                                    : 'View full 11/12-month schedule'
+                                } · Instalment #${row.slot.instalmentNo} of ${row.totalInstalments}`
                           }
                         >
                           {row.noDisplay}
-                        </span>
-                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                          #{row.slot.instalmentNo}/{row.totalInstalments}
-                        </div>
+                        </button>
                       </td>
 
-                      {/* Amount */}
-                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1 mb-1">
-                          <span className="text-[10px] text-slate-400">Due</span>
-                          <span className="font-mono tabular-nums font-semibold text-slate-900">
-                            {formatCurrencyRM(row.amountDue)}
-                          </span>
-                        </div>
-                        {isReadOnly || row.isLhdnVerified ? (
-                          <div className="font-mono tabular-nums text-[11px] text-emerald-700 font-semibold">
-                            Paid {formatCurrencyRM(row.amountPaid)}
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-end gap-1">
-                            <span className="text-[10px] text-slate-400">Paid</span>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0}
-                              value={edit.amountPaid}
-                              onChange={(e) =>
-                                patchRowEdit(row, { amountPaid: e.target.value })
-                              }
-                              placeholder={row.amountDue.toFixed(2)}
-                              aria-label={`Amount Paid for ${row.companyName}`}
-                              className="w-24 px-1.5 py-1 text-[11px] font-mono text-right bg-white border border-slate-200 rounded focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
-                            />
-                          </div>
-                        )}
-                        {row.lumpSumRange && (
-                          <div className="text-[10px] font-mono text-indigo-700 mt-0.5">
-                            Sum: {formatCurrencyRM(row.lumpSumRange.totalPaid)}
-                          </div>
-                        )}
+                      {/* Amount Due */}
+                      <td
+                        className="px-2.5 py-2 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap"
+                        title={
+                          row.lumpSumRange
+                            ? `Instalment Due: ${formatCurrencyRM(
+                                row.amountDue
+                              )} · Lump-Sum Paid (#${row.lumpSumRange.startNo}–#${
+                                row.lumpSumRange.endNo
+                              }): ${formatCurrencyRM(row.lumpSumRange.totalPaid)}`
+                            : `Amount Due: ${formatCurrencyRM(row.amountDue)} · Paid: ${formatCurrencyRM(
+                                row.amountPaid
+                              )}`
+                        }
+                      >
+                        {formatCurrencyRM(row.amountDue)}
                       </td>
 
-                      {/* BANK IN */}
-                      <td className="px-2.5 py-1.5 whitespace-nowrap">
-                        {isReadOnly || row.isLhdnVerified ? (
-                          <div className="font-mono text-[11px] text-slate-800">
-                            <div>
-                              {row.paymentDate ? formatDateDDMMYYYY(row.paymentDate) : '—'}
-                            </div>
-                            {row.paymentReference && (
-                              <div
-                                className="text-[10px] text-slate-500 truncate max-w-[210px]"
-                                title={row.paymentReference}
-                              >
-                                {row.paymentReference}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="flex flex-col gap-1">
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="date"
-                                value={edit.paymentDate}
-                                onChange={(e) =>
-                                  patchRowEdit(row, { paymentDate: e.target.value })
-                                }
-                                aria-label={`Bank-In Date for ${row.companyName}`}
-                                className={`w-[118px] px-1.5 py-1 text-[11px] font-mono bg-white border rounded focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 ${
-                                  missingDateWarning
-                                    ? 'border-rose-400 bg-rose-50/40'
-                                    : 'border-slate-200'
-                                }`}
-                              />
-                              <input
-                                type="text"
-                                maxLength={80}
-                                value={edit.paymentReference}
-                                onChange={(e) =>
-                                  patchRowEdit(row, { paymentReference: e.target.value })
-                                }
-                                placeholder="Bank-In / FPX Ref"
-                                aria-label={`Payment Ref for ${row.companyName}`}
-                                className="w-[116px] px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-200 rounded focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
-                              />
-                            </div>
-                            {missingDateWarning && (
-                              <span className="text-[10px] text-rose-600">
-                                Bank-In Date required
+                      {/* Paid / Bank-In (clean single-line display; click to edit) */}
+                      <td className="px-2.5 py-2 whitespace-nowrap max-w-[195px]">
+                        {hasBankIn ? (
+                          <button
+                            type="button"
+                            disabled={isReadOnly || row.isLhdnVerified}
+                            onClick={() => handleOpenBankInModal(row)}
+                            className={`text-left font-mono text-[11px] truncate block max-w-full ${
+                              isReadOnly || row.isLhdnVerified
+                                ? 'text-slate-700 cursor-default'
+                                : 'text-slate-800 hover:text-teal-800 hover:underline cursor-pointer'
+                            }`}
+                            title={`Paid: ${formatCurrencyRM(row.amountPaid)}${
+                              row.paymentDate ? ` on ${formatDateDDMMYYYY(row.paymentDate)}` : ''
+                            }${row.paymentReference ? ` · Ref: ${row.paymentReference}` : ''}`}
+                          >
+                            {isPartialPaid ? (
+                              <span className="text-amber-700 font-semibold mr-1">
+                                {formatCurrencyRM(row.amountPaid)} ·
                               </span>
-                            )}
-                          </div>
+                            ) : null}
+                            {bankInDisplay}
+                          </button>
+                        ) : !isReadOnly && !row.isLhdnVerified ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenBankInModal(row)}
+                            className="text-[11px] text-slate-400 hover:text-teal-700 hover:underline cursor-pointer"
+                          >
+                            + Record Bank-In
+                          </button>
+                        ) : (
+                          <span className="text-slate-400">—</span>
                         )}
                       </td>
 
-                      {/* Status */}
-                      <td className="px-2.5 py-1.5 whitespace-nowrap">
-                        <div className="flex flex-col gap-1">
-                          {isReadOnly || row.isLhdnVerified ? (
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] border w-fit ${getStatusSelectClasses(
-                                row.status,
-                                row.isNil
-                              )}`}
-                            >
-                              {row.status === 'Overdue/Nil'
-                                ? row.isNil
-                                  ? 'Nil'
-                                  : 'Overdue'
-                                : row.status}
-                            </span>
-                          ) : (
-                            <select
-                              value={edit.status}
-                              onChange={(e) =>
-                                patchRowEdit(row, {
-                                  status: e.target.value as MonthlyControlStatus,
-                                })
-                              }
-                              aria-label={`Status for ${row.companyName}`}
-                              className={`w-full px-2 py-1 text-[11px] rounded border focus:outline-none focus:ring-2 focus:ring-teal-600/20 ${getStatusSelectClasses(
-                                edit.status,
-                                row.isNil
-                              )}`}
-                            >
-                              {MONTHLY_CONTROL_STATUS_OPTIONS.map((st) => (
-                                <option key={st} value={st} className="bg-white text-slate-800">
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-
-                          {row.isLhdnVerified && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
-                              <ShieldCheck className="w-3 h-3 shrink-0" />
-                              LHDN Done
-                            </span>
-                          )}
-                        </div>
+                      {/* Status (compact color-coded pill) */}
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] border leading-tight ${statusPill.className}`}
+                        >
+                          {row.isLhdnVerified && <ShieldCheck className="w-3 h-3 shrink-0" />}
+                          {statusPill.label}
+                        </span>
                       </td>
 
                       {/* PIC */}
-                      <td className="px-2.5 py-2 text-slate-700 whitespace-nowrap truncate max-w-[84px]">
+                      <td className="px-2 py-2 text-slate-700 whitespace-nowrap truncate max-w-[76px]">
                         <span title={row.pic || '—'}>{row.pic || '—'}</span>
                       </td>
 
                       {/* Action */}
-                      <td
-                        className={`sticky right-0 z-10 px-2.5 py-1.5 text-right whitespace-nowrap border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] ${
-                          row.isLhdnVerified
-                            ? 'bg-emerald-50/40 group-hover:bg-emerald-50/70'
-                            : isDirty
-                            ? 'bg-amber-50/90 group-hover:bg-amber-50'
-                            : 'bg-white group-hover:bg-slate-50'
-                        }`}
-                      >
+                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                         {row.isLhdnVerified ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
                             <CheckCircle2 className="w-3 h-3" />
@@ -2447,35 +2325,19 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                           </span>
                         ) : !isReadOnly ? (
                           <div className="inline-flex items-center gap-1">
-                            {isDirty && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isSaving}
-                                  onClick={() => void handleSaveSingleRow(row)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50 cursor-pointer"
-                                  title="Save inline edits & sync to CP204"
-                                >
-                                  <Save className="w-3 h-3" />
-                                  Save
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isSaving}
-                                  onClick={() => clearRowEdit(row.rowKey)}
-                                  className="p-1 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 rounded"
-                                  title="Reset edits"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                </button>
-                              </>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenBankInModal(row)}
+                              className="p-1 text-slate-500 hover:text-teal-800 hover:bg-teal-50 border border-transparent hover:border-teal-200 rounded cursor-pointer"
+                              title="Edit Bank-In Date, Ref, Amount Paid & Status"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
                             {row.schedule.length > 1 && (
                               <button
                                 type="button"
-                                disabled={isSaving}
                                 onClick={() => handleOpenLumpSumModal(row)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer"
                                 title="Allocate one lump-sum Bank-In across consecutive instalments (e.g. #6-#11)"
                               >
                                 <Layers className="w-3 h-3" />
@@ -2484,9 +2346,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                             )}
                             <button
                               type="button"
-                              disabled={isSaving}
                               onClick={() => handleOpenVerifyModal(row)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded disabled:opacity-50 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded cursor-pointer"
                               title="Verify receipt & mark Paid to LHDN Done"
                             >
                               <ShieldCheck className="w-3 h-3" />
@@ -2506,6 +2367,624 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         </div>
       </div>
 
+      {/* Full 11/12-Month CP204 / 6-Instalment CP500 Schedule Modal */}
+      {activeScheduleRow && (() => {
+        const sortedSchedule = [...activeScheduleRow.schedule].sort(
+          (a, b) => a.instalmentNo - b.instalmentNo
+        );
+        const scheduleTotalDue =
+          Math.round(
+            sortedSchedule.reduce((sum, s) => sum + Math.max(0, safeNum(s.amountDue)), 0) * 100
+          ) / 100;
+        const cp204CurrentEst = activeScheduleRow.cp204Record
+          ? safeNum(activeScheduleRow.cp204Record.currentEstimatedTax) > 0
+            ? Math.round(safeNum(activeScheduleRow.cp204Record.currentEstimatedTax) * 100) / 100
+            : computeCp204CurrentEstimatedTax(
+                activeScheduleRow.cp204Record.originalEstimatedTax,
+                activeScheduleRow.cp204Record.revisions
+              )
+          : 0;
+        const totalEstimate = cp204CurrentEst > 0 ? cp204CurrentEst : scheduleTotalDue;
+        const totalPaid =
+          Math.round(
+            sortedSchedule.reduce((sum, s) => sum + Math.max(0, safeNum(s.amountPaid)), 0) * 100
+          ) / 100;
+        const remainingBalance = Math.max(
+          0,
+          Math.round((scheduleTotalDue - totalPaid) * 100) / 100
+        );
+
+        const slotEntries = sortedSchedule.map((slot) => {
+          const slotRow = buildRowForScheduleSlot(activeScheduleRow, slot);
+          const outstanding = Math.max(
+            0,
+            Math.round((slotRow.amountDue - slotRow.amountPaid) * 100) / 100
+          );
+          const isCurrentMonthSlot =
+            (slot.dueDate || '').slice(0, 7) === selectedMonth ||
+            slot.instalmentNo === activeScheduleRow.slot.instalmentNo;
+          return { slot, slotRow, outstanding, isCurrentMonthSlot };
+        });
+
+        const verifiedCount = slotEntries.filter((e) => e.slotRow.isLhdnVerified).length;
+        const paidSlotCount = slotEntries.filter(
+          (e) => e.slotRow.amountPaid > 0 && e.outstanding <= 0.005
+        ).length;
+
+        const nextEditableEntry =
+          slotEntries.find((e) => e.isCurrentMonthSlot && !e.slotRow.isLhdnVerified) ||
+          slotEntries.find((e) => !e.slotRow.isLhdnVerified && e.outstanding > 0.005) ||
+          slotEntries.find((e) => !e.slotRow.isLhdnVerified) ||
+          null;
+
+        const scheduleTypeLabel =
+          activeScheduleRow.paymentType === 'CP500 Instalment'
+            ? `${sortedSchedule.length}-Instalment CP500 Schedule`
+            : sortedSchedule.length === 11
+            ? '11-Month CP204 Schedule (Transitional YA)'
+            : `${sortedSchedule.length}-Month CP204 Schedule`;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setScheduleModal(null);
+            }}
+          >
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
+              {/* Modal Header */}
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CalendarRange className="w-4 h-4 text-teal-700 shrink-0" />
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                      {activeScheduleRow.companyName}
+                    </h3>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border leading-none ${
+                        activeScheduleRow.paymentType === 'CP500 Instalment'
+                          ? 'bg-violet-50 text-violet-700 border-violet-200'
+                          : 'bg-teal-50 text-teal-800 border-teal-200'
+                      }`}
+                    >
+                      {activeScheduleRow.paymentType === 'CP500 Instalment' ? 'CP500' : 'CP204'}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200/70 text-slate-700 leading-none">
+                      {scheduleTypeLabel}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                    <span>
+                      Client ID:{' '}
+                      <strong className="font-mono text-slate-800">
+                        {activeScheduleRow.clientId || '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      TIN:{' '}
+                      <strong className="font-mono text-slate-800">
+                        {activeScheduleRow.tin || '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      YA:{' '}
+                      <strong className="font-mono text-slate-900">
+                        {activeScheduleRow.ya}
+                      </strong>
+                    </span>
+                    <span>
+                      FYE:{' '}
+                      <strong className="font-mono text-slate-800">
+                        {activeScheduleRow.yeShort}
+                      </strong>
+                    </span>
+                    {activeScheduleRow.pic && (
+                      <span>
+                        PIC: <strong className="text-slate-800">{activeScheduleRow.pic}</strong>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScheduleModal(null);
+                        onOpenClientProfile(
+                          activeScheduleRow.clientId,
+                          activeScheduleRow.companyName
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 text-teal-700 hover:text-teal-900 hover:underline font-medium cursor-pointer"
+                    >
+                      Open Client Profile
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScheduleModal(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer shrink-0"
+                  aria-label="Close schedule modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Top Summary Bar + Quick Actions */}
+              <div className="px-5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3">
+                <div className="grid grid-cols-3 gap-2.5 flex-1 min-w-[280px]">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Total Estimate (YA {activeScheduleRow.ya})
+                    </div>
+                    <div className="mt-0.5 font-mono tabular-nums text-sm font-bold text-slate-900">
+                      {formatCurrencyRM(totalEstimate)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      {sortedSchedule.length} instalment{sortedSchedule.length === 1 ? '' : 's'}
+                      {activeScheduleRow.hasEffectiveRevision ? ' · Revised' : ''}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                      Total Paid
+                    </div>
+                    <div className="mt-0.5 font-mono tabular-nums text-sm font-bold text-emerald-800">
+                      {formatCurrencyRM(totalPaid)}
+                    </div>
+                    <div className="text-[10px] text-emerald-700/80 mt-0.5">
+                      {paidSlotCount}/{sortedSchedule.length} settled · {verifiedCount} LHDN Done
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-lg border px-3 py-2 ${
+                      remainingBalance <= 0.005
+                        ? 'border-emerald-200 bg-emerald-50/30'
+                        : 'border-amber-200 bg-amber-50/40'
+                    }`}
+                  >
+                    <div
+                      className={`text-[10px] font-semibold uppercase tracking-wide ${
+                        remainingBalance <= 0.005 ? 'text-emerald-700' : 'text-amber-800'
+                      }`}
+                    >
+                      Remaining Balance
+                    </div>
+                    <div
+                      className={`mt-0.5 font-mono tabular-nums text-sm font-bold ${
+                        remainingBalance <= 0.005 ? 'text-emerald-800' : 'text-amber-900'
+                      }`}
+                    >
+                      {formatCurrencyRM(remainingBalance)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      {remainingBalance <= 0.005 ? 'Fully settled' : 'Balance across YA'}
+                    </div>
+                  </div>
+                </div>
+
+                {!isReadOnly && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {nextEditableEntry && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenBankInModal(nextEditableEntry.slotRow)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer"
+                        title={`Record or edit Bank-In for Instalment #${nextEditableEntry.slot.instalmentNo}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Record Bank-In (#{nextEditableEntry.slot.instalmentNo})
+                      </button>
+                    )}
+                    {sortedSchedule.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenLumpSumModal(
+                            nextEditableEntry ? nextEditableEntry.slotRow : activeScheduleRow
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md cursor-pointer"
+                        title="Allocate one lump-sum Bank-In across multiple consecutive instalments"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        Lump-Sum Allocation
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Full Merged Schedule Table */}
+              <div className="flex-1 overflow-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-slate-700">
+                    <tr>
+                      <th className="px-3 py-2 text-center font-semibold whitespace-nowrap w-[68px]">
+                        No.
+                      </th>
+                      <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                        Due Date
+                      </th>
+                      <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                        Amount Due
+                      </th>
+                      <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                        Amount Paid
+                      </th>
+                      <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                        Outstanding
+                      </th>
+                      <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                        Bank-In Date
+                      </th>
+                      <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                        Payment Ref
+                      </th>
+                      <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                        Status
+                      </th>
+                      <th className="px-3 py-2 text-right font-semibold whitespace-nowrap w-[124px]">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {slotEntries.map(({ slot, slotRow, outstanding, isCurrentMonthSlot }) => {
+                      const pill = getStatusPillStyle(
+                        slotRow.status,
+                        slotRow.isNil,
+                        slotRow.isLhdnVerified
+                      );
+                      const dueShort = formatYearMonthShort((slot.dueDate || '').slice(0, 7));
+
+                      return (
+                        <tr
+                          key={slot.instalmentNo}
+                          className={`transition-colors ${
+                            isCurrentMonthSlot
+                              ? 'bg-teal-50/50 hover:bg-teal-50/80'
+                              : slotRow.isLhdnVerified
+                              ? 'bg-emerald-50/20 hover:bg-emerald-50/40'
+                              : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          <td className="px-3 py-2 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold border leading-none ${
+                                isCurrentMonthSlot
+                                  ? 'bg-teal-700 text-white border-teal-700'
+                                  : slotRow.lumpSumRange
+                                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  : 'bg-slate-100 text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              #{slot.instalmentNo}
+                            </span>
+                          </td>
+
+                          <td className="px-3 py-2 whitespace-nowrap font-mono text-[11px] text-slate-700">
+                            <span>{slot.dueDate ? formatDateDDMMYYYY(slot.dueDate) : '—'}</span>
+                            <span className="ml-1.5 text-[10px] text-slate-400">({dueShort})</span>
+                            {isCurrentMonthSlot && (
+                              <span className="ml-1.5 px-1 py-0.2 rounded bg-teal-100 text-teal-800 text-[9px] font-sans font-semibold">
+                                Selected
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
+                            {formatCurrencyRM(slotRow.amountDue)}
+                          </td>
+
+                          <td
+                            className={`px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                              slotRow.amountPaid > 0
+                                ? 'font-semibold text-emerald-800'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {slotRow.amountPaid > 0 ? formatCurrencyRM(slotRow.amountPaid) : '—'}
+                          </td>
+
+                          <td
+                            className={`px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                              outstanding <= 0.005
+                                ? 'text-slate-400'
+                                : slotRow.isOverdue
+                                ? 'font-semibold text-rose-700'
+                                : 'font-medium text-amber-800'
+                            }`}
+                          >
+                            {outstanding <= 0.005 ? 'RM 0.00' : formatCurrencyRM(outstanding)}
+                          </td>
+
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                            {slotRow.paymentDate ? formatDateDDMMYYYY(slotRow.paymentDate) : '—'}
+                          </td>
+
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-700 max-w-[180px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="truncate"
+                                title={slotRow.paymentReference || undefined}
+                              >
+                                {slotRow.paymentReference || '—'}
+                              </span>
+                              {slotRow.lumpSumRange && (
+                                <span
+                                  className="shrink-0 px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-sans font-semibold"
+                                  title={`Part of Lump-Sum #${slotRow.lumpSumRange.startNo}–#${slotRow.lumpSumRange.endNo} (${formatCurrencyRM(
+                                    slotRow.lumpSumRange.totalPaid
+                                  )})`}
+                                >
+                                  #{slotRow.lumpSumRange.startNo}-{slotRow.lumpSumRange.endNo}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] border leading-tight ${pill.className}`}
+                            >
+                              {slotRow.isLhdnVerified && (
+                                <ShieldCheck className="w-3 h-3 shrink-0" />
+                              )}
+                              {pill.label}
+                            </span>
+                          </td>
+
+                          <td className="px-3 py-1.5 text-right whitespace-nowrap">
+                            {slotRow.isLhdnVerified ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Verified
+                              </span>
+                            ) : !isReadOnly ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenBankInModal(slotRow)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:text-teal-800 bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 rounded cursor-pointer"
+                                  title={`Edit Bank-In for Instalment #${slot.instalmentNo}`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenVerifyModal(slotRow)}
+                                  className="p-1 text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded cursor-pointer"
+                                  title={`Mark Instalment #${slot.instalmentNo} as Paid to LHDN Done`}
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Read-only</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="sticky bottom-0 bg-slate-100 border-t border-slate-300 text-slate-900 font-semibold">
+                    <tr>
+                      <td colSpan={2} className="px-3 py-2 text-left text-[11px]">
+                        Total ({sortedSchedule.length} Instalments)
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                        {formatCurrencyRM(scheduleTotalDue)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-800">
+                        {formatCurrencyRM(totalPaid)}
+                      </td>
+                      <td
+                        className={`px-3 py-2 text-right font-mono tabular-nums ${
+                          remainingBalance <= 0.005 ? 'text-emerald-800' : 'text-amber-900'
+                        }`}
+                      >
+                        {formatCurrencyRM(remainingBalance)}
+                      </td>
+                      <td colSpan={4} className="px-3 py-2 text-right text-[11px] font-normal text-slate-500">
+                        {verifiedCount} of {sortedSchedule.length} verified Paid to LHDN Done
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  Merged live in memory from{' '}
+                  {activeScheduleRow.paymentType === 'CP500 Instalment'
+                    ? 'CP500 schedule'
+                    : 'CP204 schedule'}{' '}
+                  &amp; Tax Payment Monitor.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setScheduleModal(null)}
+                  className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Compact Row Edit / Bank-In Modal */}
+      {bankInModal && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Pencil className="w-3.5 h-3.5 text-teal-700" />
+                  Update Bank-In &amp; Status
+                </h3>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  <strong className="text-slate-900">{bankInModal.row.companyName}</strong> · YA{' '}
+                  {bankInModal.row.ya} · Instalment #{bankInModal.row.slot.instalmentNo} (Due{' '}
+                  {formatCurrencyRM(bankInModal.row.amountDue)})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !bankInModal.saving && setBankInModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-medium text-slate-600">
+                      Amount Paid (RM)
+                    </label>
+                    {bankInModal.row.amountDue > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBankInModal((p) =>
+                            p
+                              ? { ...p, amountPaid: p.row.amountDue.toFixed(2) }
+                              : p
+                          )
+                        }
+                        className="text-[10px] font-medium text-teal-700 hover:underline cursor-pointer"
+                      >
+                        Full Due
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={bankInModal.amountPaid}
+                    onChange={(e) =>
+                      setBankInModal((p) => (p ? { ...p, amountPaid: e.target.value } : p))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono font-semibold text-right bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Bank-In Date
+                  </label>
+                  <input
+                    type="date"
+                    value={bankInModal.paymentDate}
+                    onChange={(e) =>
+                      setBankInModal((p) => (p ? { ...p, paymentDate: e.target.value } : p))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Payment Ref / FPX Receipt No.
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={bankInModal.paymentReference}
+                  onChange={(e) =>
+                    setBankInModal((p) => (p ? { ...p, paymentReference: e.target.value } : p))
+                  }
+                  placeholder="e.g. FPX / ByrHASiL Receipt No."
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Status
+                </label>
+                <select
+                  value={bankInModal.status}
+                  onChange={(e) =>
+                    setBankInModal((p) =>
+                      p ? { ...p, status: e.target.value as MonthlyControlStatus } : p
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                >
+                  {MONTHLY_CONTROL_STATUS_OPTIONS.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              {bankInModal.row.schedule.length > 1 ? (
+                <button
+                  type="button"
+                  disabled={bankInModal.saving}
+                  onClick={() => {
+                    const targetRow = bankInModal.row;
+                    setBankInModal(null);
+                    handleOpenLumpSumModal(targetRow);
+                  }}
+                  className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Use Lump-Sum Range →
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={bankInModal.saving}
+                  onClick={() => setBankInModal(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={bankInModal.saving}
+                  onClick={() => void handleSaveBankInModal(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {bankInModal.saving ? 'Saving...' : 'Save'}
+                </button>
+                {safeNum(bankInModal.amountPaid) > 0 &&
+                  Boolean(bankInModal.paymentDate.trim()) &&
+                  Boolean(bankInModal.paymentReference.trim()) && (
+                    <button
+                      type="button"
+                      disabled={bankInModal.saving}
+                      onClick={() => void handleSaveBankInModal(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      LHDN Done
+                    </button>
+                  )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Quick Lump-Sum Range Modal */}
       {lumpSumModal && (() => {
         const { row, fromNo, toNo, paymentDate, paymentReference, totalAmount, status, saving } =
@@ -2520,7 +2999,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
         const allocPreview = allocateLumpSumAcrossSlots(targetSlots, enteredTotal);
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
             <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 bg-indigo-50/60 flex items-start justify-between gap-3">
                 <div>
@@ -2774,7 +3253,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
 
       {/* Quick Verify "LHDN Done" Modal */}
       {verifyModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-emerald-50/70 flex items-start justify-between gap-3">
               <div>
