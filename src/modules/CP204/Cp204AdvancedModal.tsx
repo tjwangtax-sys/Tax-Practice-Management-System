@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Pencil,
   RotateCcw,
+  Wand2,
 } from 'lucide-react';
 import {
   CP204_REVISION_MONTHS,
@@ -59,6 +60,8 @@ interface Cp204AdvancedModalProps {
 
 const inputCls =
   'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
+const tableControlBaseCls =
+  'py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
 const labelCls = 'block text-[11px] font-medium text-slate-600 mb-1';
 
 export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
@@ -108,6 +111,17 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
     acknowledgementUrl: '',
     remarks: '',
   });
+
+  // Tab 4: Lump-Sum Fill helper state
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const [lumpSumOpen, setLumpSumOpen] = useState(false);
+  const [lumpSumDate, setLumpSumDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [lumpSumRef, setLumpSumRef] = useState('');
+  const [lumpSumAmount, setLumpSumAmount] = useState('');
+  const [lumpSumVerified, setLumpSumVerified] = useState<'Yes' | 'No'>('No');
+  const [lumpSumRangeFrom, setLumpSumRangeFrom] = useState('1');
+  const [lumpSumRangeTo, setLumpSumRangeTo] = useState('6');
+  const [lumpSumSelectedNos, setLumpSumSelectedNos] = useState<number[]>([]);
 
   const corporateClients = useMemo(
     () => clients.filter((c) => c.category === 'Corporate' || c.category === 'Other'),
@@ -256,6 +270,12 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
     const fresh = makeFreshRevisionForm(nextDraft, clientPic, picInherited);
     setRevForm(fresh.rev);
     setRevPicInherited(fresh.picInherited);
+    setLumpSumOpen(false);
+    setLumpSumDate(todayStr);
+    setLumpSumRef('');
+    setLumpSumAmount('');
+    setLumpSumVerified('No');
+    setLumpSumSelectedNos([]);
   };
 
   useEffect(() => {
@@ -731,6 +751,184 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
   const removeInstalment = (idx: number) => {
     if (!draft || isReadOnly) return;
     setDraft({ ...draft, instalments: draft.instalments.filter((_, i) => i !== idx) });
+  };
+
+  // Tab 4: Lump-Sum Fill helpers (in-memory draft update only; saved when user clicks "Save CP204 Changes")
+  const getUnpaidInstalmentRows = (instalments: Cp204Instalment[]) =>
+    instalments
+      .map((inst, idx) => {
+        const due = Math.max(0, Math.round(safeNum(inst.amountDue) * 100) / 100);
+        const paid = Math.max(0, Math.round(safeNum(inst.amountPaid) * 100) / 100);
+        const outstanding = Math.max(0, Math.round((due - paid) * 100) / 100);
+        return { inst, idx, due, paid, outstanding };
+      })
+      .filter((row) => row.outstanding > 0.005);
+
+  const handleToggleLumpSumPanel = () => {
+    if (!draft || isReadOnly) return;
+    if (!lumpSumOpen) {
+      const unpaid = getUnpaidInstalmentRows(draft.instalments);
+      setLumpSumDate(todayStr);
+      setLumpSumRef('');
+      setLumpSumAmount('');
+      setLumpSumVerified('No');
+      setLumpSumSelectedNos([]);
+      if (unpaid.length > 0) {
+        setLumpSumRangeFrom(String(unpaid[0].inst.instalmentNo));
+        setLumpSumRangeTo(String(unpaid[Math.min(5, unpaid.length - 1)].inst.instalmentNo));
+      } else {
+        setLumpSumRangeFrom('1');
+        setLumpSumRangeTo(String(Math.min(6, Math.max(1, draft.instalments.length))));
+      }
+      setError(null);
+    }
+    setLumpSumOpen((prev) => !prev);
+  };
+
+  const handleSelectLumpSumRange = () => {
+    if (!draft) return;
+    const fromNo = Math.max(1, Math.floor(safeNum(lumpSumRangeFrom)));
+    const toNo = Math.max(fromNo, Math.floor(safeNum(lumpSumRangeTo)));
+    const unpaid = getUnpaidInstalmentRows(draft.instalments);
+    const matchedNos = unpaid
+      .filter((r) => r.inst.instalmentNo >= fromNo && r.inst.instalmentNo <= toNo)
+      .map((r) => r.inst.instalmentNo);
+    setLumpSumSelectedNos(matchedNos);
+  };
+
+  const handleToggleLumpSumNo = (instNo: number) => {
+    setLumpSumSelectedNos((prev) =>
+      prev.includes(instNo) ? prev.filter((n) => n !== instNo) : [...prev, instNo].sort((a, b) => a - b)
+    );
+  };
+
+  const handleFillSelectedLumpSumAmount = () => {
+    if (!draft) return;
+    const unpaid = getUnpaidInstalmentRows(draft.instalments);
+    const targets =
+      lumpSumSelectedNos.length > 0
+        ? unpaid.filter((r) => lumpSumSelectedNos.includes(r.inst.instalmentNo))
+        : unpaid;
+    const totalOut =
+      Math.round(targets.reduce((sum, r) => sum + r.outstanding, 0) * 100) / 100;
+    setLumpSumAmount(totalOut > 0 ? totalOut.toFixed(2) : '');
+    if (lumpSumSelectedNos.length === 0 && targets.length > 0) {
+      setLumpSumSelectedNos(targets.map((r) => r.inst.instalmentNo));
+    }
+  };
+
+  const handleApplyLumpSumFill = () => {
+    if (!draft || isReadOnly) return;
+    setError(null);
+    setSuccessMsg(null);
+
+    if (!lumpSumDate.trim()) {
+      setError('Enter a Payment Date before applying Lump-Sum Fill.');
+      return;
+    }
+
+    const unpaid = getUnpaidInstalmentRows(draft.instalments);
+    if (unpaid.length === 0) {
+      setError('All instalment rows are already fully paid.');
+      return;
+    }
+
+    const targets =
+      lumpSumSelectedNos.length > 0
+        ? unpaid.filter((r) => lumpSumSelectedNos.includes(r.inst.instalmentNo))
+        : unpaid;
+
+    if (targets.length === 0) {
+      setError('No unpaid instalments match the selected instalment numbers.');
+      return;
+    }
+
+    const enteredAmt = Math.max(0, Math.round(safeNum(lumpSumAmount) * 100) / 100);
+    const targetOutstandingSum =
+      Math.round(targets.reduce((sum, r) => sum + r.outstanding, 0) * 100) / 100;
+
+    // If staff selected specific instalments and left Lump-Sum Amount blank, settle those selected rows in full
+    const amountToDistribute =
+      enteredAmt > 0 ? enteredAmt : lumpSumSelectedNos.length > 0 ? targetOutstandingSum : 0;
+
+    if (amountToDistribute <= 0) {
+      setError(
+        'Enter a Lump-Sum Amount Paid greater than RM 0.00, or select instalment numbers (e.g. #1 to #6) to settle in full.'
+      );
+      return;
+    }
+
+    let remaining = amountToDistribute;
+    const allocByIdx = new Map<number, number>();
+    for (const row of targets) {
+      if (remaining <= 0.005) break;
+      const take = Math.min(row.outstanding, Math.round(remaining * 100) / 100);
+      if (take > 0) {
+        allocByIdx.set(row.idx, take);
+        remaining = Math.max(0, Math.round((remaining - take) * 100) / 100);
+      }
+    }
+
+    if (allocByIdx.size === 0) {
+      setError('Unable to allocate lump-sum amount across the selected instalment rows.');
+      return;
+    }
+
+    const trimmedDate = lumpSumDate.trim();
+    const trimmedRef = lumpSumRef.trim();
+    const appliedTotal =
+      Math.round(
+        Array.from(allocByIdx.values()).reduce((sum, v) => sum + v, 0) * 100
+      ) / 100;
+
+    const nextInstalments = draft.instalments.map((inst, idx) => {
+      const alloc = allocByIdx.get(idx);
+      if (!alloc) return inst;
+      const due = Math.max(0, Math.round(safeNum(inst.amountDue) * 100) / 100);
+      const prevPaid = Math.max(0, Math.round(safeNum(inst.amountPaid) * 100) / 100);
+      const nextPaid = Math.round((prevPaid + alloc) * 100) / 100;
+      const nextOutstanding = Math.max(0, Math.round((due - nextPaid) * 100) / 100);
+      const isFull = nextOutstanding <= 0.005;
+
+      const prevRef = (inst.paymentReference || '').trim();
+      const nextRef = !trimmedRef
+        ? prevRef
+        : !prevRef || prevRef === trimmedRef
+        ? trimmedRef
+        : `${prevRef} / ${trimmedRef}`;
+
+      const nextVerified: 'Yes' | 'No' =
+        lumpSumVerified === 'Yes' && isFull ? 'Yes' : inst.paymentVerified === 'Yes' ? 'Yes' : 'No';
+      const nextFollowUp = isFull
+        ? nextVerified === 'Yes'
+          ? 'Verified Paid'
+          : 'Paid - Pending Verification'
+        : 'Partially Paid';
+
+      return {
+        ...inst,
+        amountDue: due,
+        amountPaid: nextPaid,
+        outstandingAmount: nextOutstanding,
+        paymentDate: trimmedDate,
+        paymentReference: nextRef,
+        paymentVerified: nextVerified,
+        followUpStatus: nextFollowUp,
+      };
+    });
+
+    setDraft({ ...draft, instalments: nextInstalments });
+    setLumpSumOpen(false);
+
+    const excessNote =
+      remaining > 0.005
+        ? ` (${formatCurrencyRM(remaining)} unallocated — exceeded selected instalments' outstanding balance)`
+        : '';
+    const msg = `Lump-Sum Fill applied ${formatCurrencyRM(appliedTotal)} across ${
+      allocByIdx.size
+    } instalment row${allocByIdx.size === 1 ? '' : 's'}${excessNote}. Click "Save CP204 Changes" to save.`;
+    setSuccessMsg(msg);
+    showToast(msg, remaining > 0.005 ? 'warning' : 'success', 4200);
   };
 
   return (
@@ -1843,6 +2041,20 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                         </button>
                         <button
                           type="button"
+                          onClick={handleToggleLumpSumPanel}
+                          disabled={draft.instalments.length === 0}
+                          title="Auto-distribute a single lump-sum payment date, reference, and amount across selected or unpaid instalment rows"
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap disabled:opacity-50 cursor-pointer transition-colors ${
+                            lumpSumOpen
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'text-emerald-800 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                          }`}
+                        >
+                          <Wand2 className="w-3.5 h-3.5" />
+                          Lump-Sum Fill
+                        </button>
+                        <button
+                          type="button"
                           onClick={addInstalmentRow}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap cursor-pointer"
                         >
@@ -1852,6 +2064,254 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {!isReadOnly && lumpSumOpen && (() => {
+                    const unpaidRows = getUnpaidInstalmentRows(draft.instalments);
+                    const targetRows =
+                      lumpSumSelectedNos.length > 0
+                        ? unpaidRows.filter((r) =>
+                            lumpSumSelectedNos.includes(r.inst.instalmentNo)
+                          )
+                        : unpaidRows;
+                    const targetOutSum =
+                      Math.round(targetRows.reduce((s, r) => s + r.outstanding, 0) * 100) / 100;
+                    const enteredNum = Math.max(0, Math.round(safeNum(lumpSumAmount) * 100) / 100);
+                    const effectiveAmt =
+                      enteredNum > 0
+                        ? enteredNum
+                        : lumpSumSelectedNos.length > 0
+                        ? targetOutSum
+                        : 0;
+                    const surplus =
+                      effectiveAmt > targetOutSum + 0.005
+                        ? Math.round((effectiveAmt - targetOutSum) * 100) / 100
+                        : 0;
+
+                    return (
+                      <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/40 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-200/70">
+                          <div>
+                            <h4 className="text-xs font-semibold text-emerald-950 flex items-center gap-1.5">
+                              <Wand2 className="w-3.5 h-3.5 text-emerald-700" />
+                              Lump-Sum Instalment Fill
+                            </h4>
+                            <p className="text-[11px] text-slate-600 mt-0.5">
+                              Enter one Payment Date, Payment Ref, and Lump-Sum Amount Paid (or pick
+                              instalment numbers e.g. #1 to #6) to auto-distribute across unpaid
+                              rows, then click <strong>Save CP204 Changes</strong>.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setLumpSumOpen(false)}
+                            className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-white/70"
+                            aria-label="Close Lump-Sum Fill panel"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className={labelCls}>
+                              Payment Date <span className="text-rose-600">*</span>
+                            </label>
+                            <input
+                              type="date"
+                              value={lumpSumDate}
+                              onChange={(e) => setLumpSumDate(e.target.value)}
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Payment Ref / Receipt No.</label>
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={lumpSumRef}
+                              onChange={(e) => setLumpSumRef(e.target.value)}
+                              placeholder="e.g. FPX / ByrHASiL Receipt"
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>
+                              Lump-Sum Amount Paid (RM)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              value={lumpSumAmount}
+                              onChange={(e) => setLumpSumAmount(e.target.value)}
+                              placeholder={
+                                lumpSumSelectedNos.length > 0
+                                  ? `Auto (${targetOutSum.toFixed(2)})`
+                                  : '0.00'
+                              }
+                              className={`${inputCls} font-mono text-right font-semibold`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Mark Settled Rows Verified</label>
+                            <select
+                              value={lumpSumVerified}
+                              onChange={(e) =>
+                                setLumpSumVerified(e.target.value as 'Yes' | 'No')
+                              }
+                              className={inputCls}
+                            >
+                              <option value="No">No (Paid - Pending Verification)</option>
+                              <option value="Yes">Yes (Verified Paid)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Instalment Number Picker & Quick Range */}
+                        <div className="space-y-2 pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-slate-700">
+                              Target Instalments{' '}
+                              <span className="font-normal text-slate-500">
+                                (optional — leave unselected to auto-fill all unpaid rows from oldest)
+                              </span>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-500">Range #</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={36}
+                                value={lumpSumRangeFrom}
+                                onChange={(e) => setLumpSumRangeFrom(e.target.value)}
+                                aria-label="Range start instalment number"
+                                className="w-12 px-1.5 py-0.5 text-[11px] font-mono bg-white border border-slate-200 rounded text-center"
+                              />
+                              <span className="text-slate-500">to #</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={36}
+                                value={lumpSumRangeTo}
+                                onChange={(e) => setLumpSumRangeTo(e.target.value)}
+                                aria-label="Range end instalment number"
+                                className="w-12 px-1.5 py-0.5 text-[11px] font-mono bg-white border border-slate-200 rounded text-center"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleSelectLumpSumRange}
+                                className="px-2 py-0.5 font-medium text-teal-800 bg-white border border-teal-200 hover:bg-teal-50 rounded cursor-pointer"
+                              >
+                                Select Range
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLumpSumSelectedNos(
+                                    unpaidRows.map((r) => r.inst.instalmentNo)
+                                  )
+                                }
+                                className="px-2 py-0.5 font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded cursor-pointer"
+                              >
+                                All Unpaid ({unpaidRows.length})
+                              </button>
+                              {lumpSumSelectedNos.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setLumpSumSelectedNos([])}
+                                  className="px-1.5 py-0.5 text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {draft.instalments.map((inst, idx) => {
+                              const due = Math.max(0, safeNum(inst.amountDue));
+                              const paid = Math.max(0, safeNum(inst.amountPaid));
+                              const out = Math.max(0, Math.round((due - paid) * 100) / 100);
+                              const isPaid = out <= 0.005;
+                              const isSelected = lumpSumSelectedNos.includes(inst.instalmentNo);
+                              return (
+                                <button
+                                  key={inst.instalmentId || idx}
+                                  type="button"
+                                  disabled={isPaid}
+                                  onClick={() => handleToggleLumpSumNo(inst.instalmentNo)}
+                                  title={
+                                    isPaid
+                                      ? `#${inst.instalmentNo} already fully paid`
+                                      : `#${inst.instalmentNo} · Outstanding ${formatCurrencyRM(out)}`
+                                  }
+                                  className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors ${
+                                    isPaid
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
+                                      : isSelected
+                                      ? 'bg-emerald-700 text-white border-emerald-700 font-semibold cursor-pointer'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/50 cursor-pointer'
+                                  }`}
+                                >
+                                  #{inst.instalmentNo}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-emerald-200/70">
+                          <div className="text-[11px] text-slate-600">
+                            {unpaidRows.length === 0 ? (
+                              <span className="text-amber-700 font-medium">
+                                All instalments are already fully paid.
+                              </span>
+                            ) : (
+                              <>
+                                Target:{' '}
+                                <strong className="text-slate-900">
+                                  {targetRows.length} unpaid row{targetRows.length === 1 ? '' : 's'}
+                                </strong>{' '}
+                                (Outstanding:{' '}
+                                <strong className="font-mono text-slate-900">
+                                  {formatCurrencyRM(targetOutSum)}
+                                </strong>
+                                )
+                                {surplus > 0 && (
+                                  <span className="ml-2 text-amber-700 font-medium">
+                                    · {formatCurrencyRM(surplus)} exceeds target outstanding
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={targetRows.length === 0}
+                              onClick={handleFillSelectedLumpSumAmount}
+                              className="px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-white border border-emerald-300 hover:bg-emerald-50 rounded-md disabled:opacity-40 cursor-pointer"
+                            >
+                              Fill Target Outstanding ({formatCurrencyRM(targetOutSum)})
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                unpaidRows.length === 0 ||
+                                !lumpSumDate.trim() ||
+                                effectiveAmt <= 0
+                              }
+                              onClick={handleApplyLumpSumFill}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+                            >
+                              <Wand2 className="w-3.5 h-3.5" />
+                              Apply Lump-Sum Fill
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <p className="text-[11px] text-slate-500">
                     Rule: Payment Date is mandatory whenever Amount Paid &gt; 0. Verified cannot be
@@ -1864,14 +2324,18 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                     <table className="w-full text-xs">
                       <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
                         <tr>
-                          <th className="px-2 py-2 text-left font-semibold w-14">No.</th>
+                          <th className="px-2 py-2 text-center font-semibold w-14 min-w-[3.25rem]">
+                            No.
+                          </th>
                           <th className="px-2 py-2 text-left font-semibold">Due Date</th>
                           <th className="px-2 py-2 text-right font-semibold">Amount Due</th>
                           <th className="px-2 py-2 text-right font-semibold">Amount Paid</th>
                           <th className="px-2 py-2 text-right font-semibold">Outstanding</th>
                           <th className="px-2 py-2 text-left font-semibold">Payment Date</th>
                           <th className="px-2 py-2 text-left font-semibold">Payment Ref</th>
-                          <th className="px-2 py-2 text-left font-semibold">Verified</th>
+                          <th className="px-2 py-2 text-left font-semibold min-w-[4.25rem]">
+                            Verified
+                          </th>
                           <th className="px-2 py-2 text-left font-semibold">Follow-Up</th>
                           <th className="px-2 py-2 text-left font-semibold">Remarks</th>
                           {!isReadOnly && <th className="px-2 py-2 w-8" />}
@@ -1892,7 +2356,7 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                               safeNum(inst.amountPaid) > 0 && Boolean((inst.paymentDate || '').trim());
                             return (
                               <tr key={inst.instalmentId || idx} className="hover:bg-slate-50/70">
-                                <td className="px-2 py-1.5">
+                                <td className="px-2 py-1.5 w-14 min-w-[3.25rem]">
                                   <input
                                     type="number"
                                     min={1}
@@ -1904,7 +2368,7 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                                         instalmentNo: Number(e.target.value),
                                       })
                                     }
-                                    className={`${inputCls} font-mono w-14`}
+                                    className={`${tableControlBaseCls} w-14 min-w-[3.25rem] px-1 text-center font-mono`}
                                   />
                                 </td>
                                 <td className="px-2 py-1.5">
@@ -1980,7 +2444,7 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                                     className={`${inputCls} font-mono w-28`}
                                   />
                                 </td>
-                                <td className="px-2 py-1.5">
+                                <td className="px-2 py-1.5 min-w-[4.25rem]">
                                   <select
                                     disabled={isReadOnly}
                                     value={inst.paymentVerified}
@@ -1995,7 +2459,7 @@ export const Cp204AdvancedModal: React.FC<Cp204AdvancedModalProps> = ({
                                       setError(null);
                                       updateInstalment(idx, { paymentVerified: val });
                                     }}
-                                    className={`${inputCls} w-20`}
+                                    className={`${tableControlBaseCls} w-20 min-w-[4.25rem] px-1.5`}
                                   >
                                     <option value="No">No</option>
                                     <option value="Yes">Yes</option>
