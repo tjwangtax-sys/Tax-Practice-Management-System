@@ -43,6 +43,12 @@ import {
   getCp204InstalmentCountForYa,
   normalizeCp204Instalments,
 } from '../CP204/cp204Utils';
+import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
+import {
+  ActiveFilterChipsBar,
+  buildExcelColumnFilterChips,
+} from '../../components/ActiveFilterChipsBar';
+import { ColumnValueGetter, useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 
 const MONTH_SHORT_NAMES = [
   'Jan',
@@ -445,6 +451,33 @@ function getStatusPillStyle(
       };
   }
 }
+
+function formatRowBankInDisplay(row: MonthlyControlRow): string {
+  const hasBankIn =
+    row.amountPaid > 0 || Boolean(row.paymentDate) || Boolean(row.paymentReference);
+  if (!hasBankIn) return '';
+  return (
+    [
+      row.paymentDate ? formatDateDDMMYYYY(row.paymentDate) : '',
+      row.paymentReference || '',
+    ]
+      .filter(Boolean)
+      .join(' · ') || formatCurrencyRM(row.amountPaid)
+  );
+}
+
+const MONTHLY_CONTROL_EXCEL_COLUMNS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'month', label: 'Month' },
+  { key: 'ya', label: 'YA' },
+  { key: 'ye', label: 'YE' },
+  { key: 'companyName', label: 'Company Name' },
+  { key: 'taxNo', label: 'Tax No.' },
+  { key: 'no', label: 'No.' },
+  { key: 'amountDue', label: 'Amount Due' },
+  { key: 'bankIn', label: 'Paid / Bank-In' },
+  { key: 'status', label: 'Status' },
+  { key: 'pic', label: 'PIC' },
+];
 
 function buildCp204SavePayloadFromRecord(
   rec: Cp204Record,
@@ -1102,7 +1135,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [monthRows, picFilter]);
 
-  const filteredRows = useMemo(() => {
+  const baseFilteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return monthRows.filter((row) => {
       if (typeFilter !== 'all' && row.paymentType !== typeFilter) return false;
@@ -1115,6 +1148,56 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       return true;
     });
   }, [monthRows, typeFilter, picFilter, statusFilter, search]);
+
+  const excelValueGetters = useMemo<Record<string, ColumnValueGetter<MonthlyControlRow>>>(
+    () => ({
+      month: (row) => row.monthLabel,
+      ya: (row) => row.ya,
+      ye: (row) => row.yeShort,
+      companyName: (row) => row.companyName,
+      taxNo: (row) => row.tin,
+      no: (row) => row.noDisplay,
+      amountDue: (row) => formatCurrencyRM(row.amountDue),
+      bankIn: (row) => formatRowBankInDisplay(row),
+      status: (row) => getStatusPillStyle(row.status, row.isNil, row.isLhdnVerified).label,
+      pic: (row) => row.pic,
+    }),
+    []
+  );
+
+  const {
+    rows: visibleRows,
+    columnFilters,
+    sortState,
+    setColumnFilter,
+    setColumnSort,
+    resetColumnFilters,
+    hasActiveColumnFilters,
+    getColumnValues,
+  } = useExcelTableFilters(baseFilteredRows, excelValueGetters);
+
+  // Clear stale Month column filter if user switches the top Month picker
+  useEffect(() => {
+    setColumnFilter('month', undefined);
+  }, [selectedMonth, setColumnFilter]);
+
+  const columnFilterChips = useMemo(
+    () =>
+      buildExcelColumnFilterChips(
+        columnFilters,
+        setColumnFilter,
+        MONTHLY_CONTROL_EXCEL_COLUMNS,
+        sortState,
+        setColumnSort
+      ),
+    [columnFilters, setColumnFilter, sortState, setColumnSort]
+  );
+
+  const activeColumnFilterCount = useMemo(
+    () =>
+      Object.values(columnFilters).filter((v) => v !== undefined).length + (sortState ? 1 : 0),
+    [columnFilters, sortState]
+  );
 
   // 4-Card Summary KPIs (always derived from engaged-only list unless Show Non-Engaged is toggled on; Self-Payment excluded from Pending & Overdue)
   const kpis = useMemo(() => {
@@ -1878,7 +1961,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
       { key: 'pic', label: 'PIC' },
     ];
 
-    const exportRows = filteredRows.map((row) => {
+    const exportRows = visibleRows.map((row) => {
       const effectiveAmount = row.lumpSumRange
         ? row.lumpSumRange.totalPaid
         : row.amountPaid > 0
@@ -2148,19 +2231,50 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
               Reset
             </button>
           )}
+
+          {hasActiveColumnFilters && (
+            <button
+              type="button"
+              onClick={resetColumnFilters}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-full cursor-pointer whitespace-nowrap"
+              title="Clear all active column filters and sort"
+            >
+              <X className="w-3 h-3 shrink-0" />
+              Clear Column Filters
+              {activeColumnFilterCount > 1 && (
+                <span className="font-mono text-[10px] text-teal-700">
+                  ({activeColumnFilterCount})
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Export Button */}
-        <button
-          type="button"
-          onClick={handleExportMonthlySheet}
-          disabled={filteredRows.length === 0}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 cursor-pointer whitespace-nowrap"
-        >
-          <Download className="w-3.5 h-3.5" />
-          Export Monthly Sheet (.xlsx)
-        </button>
+        <div className="flex items-center gap-2">
+          {visibleRows.length !== monthRows.length && (
+            <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
+              Showing {visibleRows.length} of {monthRows.length}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleExportMonthlySheet}
+            disabled={visibleRows.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export Monthly Sheet (.xlsx)
+          </button>
+        </div>
       </div>
+
+      {/* Active Column Filter / Sort Chips */}
+      <ActiveFilterChipsBar
+        chips={columnFilterChips}
+        onClearAll={resetColumnFilters}
+        label="Column Filters:"
+      />
 
       {/* Clean Single-Line Excel-Style Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -2168,35 +2282,119 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
           <table className="w-full text-xs border-collapse">
             <thead className="sticky top-0 z-20 bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[68px]">
-                  Month
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[84px]">
+                  <ExcelColumnFilter
+                    columnKey="month"
+                    title="Month"
+                    values={getColumnValues('month')}
+                    selectedValues={columnFilters.month}
+                    onChangeSelected={(next) => setColumnFilter('month', next)}
+                    sortDirection={sortState?.key === 'month' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('month', dir)}
+                  />
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[48px]">
-                  YA
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[64px]">
+                  <ExcelColumnFilter
+                    columnKey="ya"
+                    title="YA"
+                    align="center"
+                    values={getColumnValues('ya')}
+                    selectedValues={columnFilters.ya}
+                    onChangeSelected={(next) => setColumnFilter('ya', next)}
+                    sortDirection={sortState?.key === 'ya' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('ya', dir)}
+                  />
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[44px]">
-                  YE
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[62px]">
+                  <ExcelColumnFilter
+                    columnKey="ye"
+                    title="YE"
+                    align="center"
+                    values={getColumnValues('ye')}
+                    selectedValues={columnFilters.ye}
+                    onChangeSelected={(next) => setColumnFilter('ye', next)}
+                    sortDirection={sortState?.key === 'ye' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('ye', dir)}
+                  />
                 </th>
                 <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[195px]">
-                  Company Name
+                  <ExcelColumnFilter
+                    columnKey="companyName"
+                    title="Company Name"
+                    values={getColumnValues('companyName')}
+                    selectedValues={columnFilters.companyName}
+                    onChangeSelected={(next) => setColumnFilter('companyName', next)}
+                    sortDirection={sortState?.key === 'companyName' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('companyName', dir)}
+                  />
                 </th>
-                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[106px]">
-                  Tax No.
+                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[116px]">
+                  <ExcelColumnFilter
+                    columnKey="taxNo"
+                    title="Tax No."
+                    values={getColumnValues('taxNo')}
+                    selectedValues={columnFilters.taxNo}
+                    onChangeSelected={(next) => setColumnFilter('taxNo', next)}
+                    sortDirection={sortState?.key === 'taxNo' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('taxNo', dir)}
+                  />
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[58px]">
-                  No.
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[72px]">
+                  <ExcelColumnFilter
+                    columnKey="no"
+                    title="No."
+                    align="center"
+                    values={getColumnValues('no')}
+                    selectedValues={columnFilters.no}
+                    onChangeSelected={(next) => setColumnFilter('no', next)}
+                    sortDirection={sortState?.key === 'no' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('no', dir)}
+                  />
                 </th>
-                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[100px]">
-                  Amount Due
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[116px]">
+                  <ExcelColumnFilter
+                    columnKey="amountDue"
+                    title="Amount Due"
+                    align="right"
+                    values={getColumnValues('amountDue')}
+                    selectedValues={columnFilters.amountDue}
+                    onChangeSelected={(next) => setColumnFilter('amountDue', next)}
+                    sortDirection={sortState?.key === 'amountDue' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('amountDue', dir)}
+                  />
                 </th>
                 <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[155px]">
-                  Paid / Bank-In
+                  <ExcelColumnFilter
+                    columnKey="bankIn"
+                    title="Paid / Bank-In"
+                    values={getColumnValues('bankIn')}
+                    selectedValues={columnFilters.bankIn}
+                    onChangeSelected={(next) => setColumnFilter('bankIn', next)}
+                    sortDirection={sortState?.key === 'bankIn' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('bankIn', dir)}
+                  />
                 </th>
-                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[118px]">
-                  Status
+                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[126px]">
+                  <ExcelColumnFilter
+                    columnKey="status"
+                    title="Status"
+                    values={getColumnValues('status')}
+                    selectedValues={columnFilters.status}
+                    onChangeSelected={(next) => setColumnFilter('status', next)}
+                    sortDirection={sortState?.key === 'status' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('status', dir)}
+                  />
                 </th>
-                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[72px]">
-                  PIC
+                <th className="px-2 py-2 text-left font-semibold whitespace-nowrap w-[84px]">
+                  <ExcelColumnFilter
+                    columnKey="pic"
+                    title="PIC"
+                    values={getColumnValues('pic')}
+                    selectedValues={columnFilters.pic}
+                    onChangeSelected={(next) => setColumnFilter('pic', next)}
+                    sortDirection={sortState?.key === 'pic' ? sortState.direction : null}
+                    onSort={(dir) => setColumnSort('pic', dir)}
+                  />
                 </th>
                 <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap w-[228px]">
                   Action
@@ -2204,7 +2402,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRows.length === 0 ? (
+              {visibleRows.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="px-4 py-12 text-center text-slate-500">
                     {monthRows.length === 0
@@ -2215,7 +2413,7 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((row) => {
+                visibleRows.map((row) => {
                   const statusPill = getStatusPillStyle(row.status, row.isNil, row.isLhdnVerified);
 
                   const clientAlertLookup = {
@@ -2235,16 +2433,8 @@ export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProp
                     settings
                   );
 
-                  const hasBankIn =
-                    row.amountPaid > 0 || Boolean(row.paymentDate) || Boolean(row.paymentReference);
-                  const bankInDisplay = hasBankIn
-                    ? [
-                        row.paymentDate ? formatDateDDMMYYYY(row.paymentDate) : '',
-                        row.paymentReference || '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || formatCurrencyRM(row.amountPaid)
-                    : '';
+                  const bankInDisplay = formatRowBankInDisplay(row);
+                  const hasBankIn = Boolean(bankInDisplay);
                   const isPartialPaid =
                     row.amountPaid > 0 &&
                     row.amountDue > 0 &&

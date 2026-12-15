@@ -33,6 +33,7 @@ import {
   isClientInactive,
   NavigationFilterPreset,
   safeNum,
+  SettingValue,
   TAX_PAYMENT_FOLLOWUP_STATUSES,
   TAX_PAYMENT_TYPES,
   TAX_PAYMENT_VERIFICATION_STATUSES,
@@ -220,12 +221,67 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function getFollowUpSelectClasses(status: TaxPaymentFollowUpStatus): string {
+const LEGACY_GENERIC_PAYMENT_STATUS_CODES = new Set([
+  'UNPAID',
+  'PARTIAL',
+  'PAID',
+  'OVERDUE',
+]);
+
+function normalizePaymentStatusToken(val?: string | null): string {
+  return String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function isSelfPaymentStatusValue(status?: string | null): boolean {
+  return normalizePaymentStatusToken(status) === 'self payment';
+}
+
+function buildPaymentFollowUpOptions(
+  paymentStatusSettings: SettingValue[],
+  currentValue?: string | null
+): string[] {
+  const options: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string | null) => {
+    const val = (raw || '').trim();
+    if (!val) return;
+    const key = val.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(val);
+  };
+
+  for (const st of TAX_PAYMENT_FOLLOWUP_STATUSES) {
+    add(st);
+  }
+
+  for (const item of paymentStatusSettings) {
+    if (!item.active) continue;
+    const codeUpper = (item.code || '').trim().toUpperCase();
+    const label = (item.displayName || item.code || '').trim();
+    if (!label) continue;
+    if (LEGACY_GENERIC_PAYMENT_STATUS_CODES.has(codeUpper)) continue;
+    add(label);
+  }
+
+  if (currentValue) {
+    add(currentValue);
+  }
+
+  return options;
+}
+
+function getFollowUpSelectClasses(status: string): string {
+  if (isSelfPaymentStatusValue(status)) {
+    return 'bg-slate-100 text-indigo-800 border-indigo-200 focus:border-indigo-500';
+  }
   switch (status) {
     case 'Verified Paid':
       return 'bg-emerald-50 text-emerald-800 border-emerald-200 focus:border-emerald-500';
-    case 'Self-Payment':
-      return 'bg-slate-100 text-indigo-800 border-indigo-200 focus:border-indigo-500';
     case 'Paid - Pending Verification':
       return 'bg-sky-50 text-sky-800 border-sky-200 focus:border-sky-500';
     case 'Reminder Sent':
@@ -262,7 +318,7 @@ interface TaxPaymentModalProps {
 
 const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, preset, onClose }) => {
   const { isReadOnly } = useAuth();
-  const { clients, saveTaxPayment } = useData();
+  const { clients, saveTaxPayment, getSettingsByGroup } = useData();
   const paymentRefInputRef = useRef<HTMLInputElement | null>(null);
   const modalTodayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -666,7 +722,10 @@ const TaxPaymentModal: React.FC<TaxPaymentModalProps> = ({ open, editing, preset
                 }}
                 className={inputCls}
               >
-                {TAX_PAYMENT_FOLLOWUP_STATUSES.map((st) => (
+                {buildPaymentFollowUpOptions(
+                  getSettingsByGroup('PAYMENT STATUS'),
+                  followUpStatus
+                ).map((st) => (
                   <option key={st} value={st}>
                     {st}
                   </option>
@@ -1551,7 +1610,7 @@ function isPaidToLhdnDone(
 }
 
 function isSelfPayment(p: Pick<TaxPaymentRecord, 'followUpStatus'>): boolean {
-  return p.followUpStatus === 'Self-Payment';
+  return isSelfPaymentStatusValue(p.followUpStatus);
 }
 
 interface TaxPaymentMonitorViewProps {
@@ -1566,6 +1625,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     cp204Records,
     taxPayments,
     settings,
+    getSettingsByGroup,
     saveCp204,
     saveTaxPayment,
     batchUpdateTaxPayments,
@@ -1574,6 +1634,16 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     refreshAll,
     refreshing,
   } = useData();
+
+  const paymentStatusSettings = useMemo(
+    () => getSettingsByGroup('PAYMENT STATUS'),
+    [getSettingsByGroup]
+  );
+
+  const followUpStatusOptions = useMemo(
+    () => buildPaymentFollowUpOptions(paymentStatusSettings),
+    [paymentStatusSettings]
+  );
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
   const [syncingFormC, setSyncingFormC] = useState(false);
 
@@ -3464,12 +3534,22 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     }
   };
 
-  const getFollowUpColor = (status: TaxPaymentFollowUpStatus): string => {
+  const getFollowUpColor = (status: string): string => {
+    const normStatus = normalizePaymentStatusToken(status);
+    const matchedSetting = paymentStatusSettings.find(
+      (s) =>
+        normalizePaymentStatusToken(s.displayName) === normStatus ||
+        normalizePaymentStatusToken(s.code) === normStatus
+    );
+    if (matchedSetting?.badgeColor) {
+      return matchedSetting.badgeColor;
+    }
+    if (isSelfPaymentStatusValue(status)) {
+      return '#4F46E5';
+    }
     switch (status) {
       case 'Verified Paid':
         return '#047857';
-      case 'Self-Payment':
-        return '#4f46e5';
       case 'Paid - Pending Verification':
         return '#0369a1';
       case 'Reminder Sent':
@@ -4218,7 +4298,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
               className="h-[30px] px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
               <option value="">All Follow-Up</option>
-              {TAX_PAYMENT_FOLLOWUP_STATUSES.map((st) => (
+              {followUpStatusOptions.map((st) => (
                 <option key={st} value={st}>
                   {st}
                 </option>
@@ -4598,7 +4678,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                             return wrapTd(
                               'px-3 py-2 whitespace-nowrap',
                               <StatusPill
-                                group="PAYMENT_STATUS"
+                                group="PAYMENT STATUS"
                                 value={p.verificationStatus}
                                 customColor={getVerificationColor(p.verificationStatus)}
                               />
@@ -4622,7 +4702,10 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                     p.followUpStatus
                                   )}`}
                                 >
-                                  {TAX_PAYMENT_FOLLOWUP_STATUSES.map((st) => (
+                                  {buildPaymentFollowUpOptions(
+                                    paymentStatusSettings,
+                                    p.followUpStatus
+                                  ).map((st) => (
                                     <option key={st} value={st} className="bg-white text-slate-800">
                                       {st}
                                     </option>
@@ -4630,7 +4713,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                                 </select>
                               ) : (
                                 <StatusPill
-                                  group="PAYMENT_STATUS"
+                                  group="PAYMENT STATUS"
                                   value={p.followUpStatus}
                                   customColor={getFollowUpColor(p.followUpStatus)}
                                 />

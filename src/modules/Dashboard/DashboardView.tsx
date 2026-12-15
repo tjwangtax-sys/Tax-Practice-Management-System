@@ -104,6 +104,8 @@ function getPaymentFollowUpBadgeClass(status: TaxPaymentFollowUpStatus): string 
       return 'bg-amber-50 text-amber-800 border-amber-200';
     case 'Overdue':
       return 'bg-rose-50 text-rose-800 border-rose-200';
+    case 'Self-Payment':
+      return 'bg-slate-100 text-indigo-800 border-indigo-200';
     case 'On Hold':
       return 'bg-slate-100 text-slate-600 border-slate-200';
     default:
@@ -463,6 +465,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const { paymentMetrics, duePaymentsQueue } = useMemo(() => {
     let dueThisMonthCount = 0;
     let dueThisMonthAmount = 0;
+    let selfPaymentThisMonthCount = 0;
     let paidToLhdnThisMonthAmount = 0;
     let clientCollectedPendingLhdnAmount = 0;
     let pendingFollowUpCount = 0;
@@ -481,15 +484,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       const outstanding = safeNum(p.outstandingAmount);
       const isPaidToLhdnDone =
         p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid';
-      const isUnpaid = outstanding > 0 && !isPaidToLhdnDone;
-      const isOverdue = isUnpaid && Boolean(dueDate) && dueDate < todayStr;
+      const isSelfPayment = p.followUpStatus === 'Self-Payment';
+      const isActionableUnpaid = outstanding > 0 && !isPaidToLhdnDone && !isSelfPayment;
+      const isOverdue = isActionableUnpaid && Boolean(dueDate) && dueDate < todayStr;
 
       if (isDueThisMonth) {
         dueThisMonthCount += 1;
         dueThisMonthAmount += due;
+        if (isSelfPayment) {
+          selfPaymentThisMonthCount += 1;
+        }
         if (isPaidToLhdnDone) {
           paidToLhdnThisMonthAmount += paid > 0 ? paid : due;
-        } else {
+        } else if (!isSelfPayment) {
           if (paid > 0) {
             clientCollectedPendingLhdnAmount += paid;
           }
@@ -508,7 +515,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         overdueUnpaidAmount += outstanding;
       }
 
-      if (isUnpaid && (isOverdue || isDueThisMonth)) {
+      if (isActionableUnpaid && (isOverdue || isDueThisMonth)) {
         queue.push({
           ...p,
           isOverdue,
@@ -527,6 +534,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       paymentMetrics: {
         dueThisMonthCount,
         dueThisMonthAmount,
+        selfPaymentThisMonthCount,
         paidToLhdnThisMonthAmount,
         clientCollectedPendingLhdnAmount,
         pendingFollowUpCount,
@@ -1084,6 +1092,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
                     {paymentMetrics.dueThisMonthCount} item
                     {paymentMetrics.dueThisMonthCount === 1 ? '' : 's'}
+                    {paymentMetrics.selfPaymentThisMonthCount > 0
+                      ? ` · ${paymentMetrics.selfPaymentThisMonthCount} self-pay`
+                      : ''}
                   </span>
                 </div>
               </button>

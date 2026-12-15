@@ -188,6 +188,7 @@ const RAW_MALAYSIAN_TAX_SETTINGS: SeedSettingTemplate[] = [
   { id: 'PAY_PARTIAL', group: 'PAYMENT STATUS', code: 'PARTIAL', displayName: 'Partial Paid', module: 'Tax Payment Monitor', badgeColor: '#0369A1', active: true, sortOrder: 2 },
   { id: 'PAY_PAID', group: 'PAYMENT STATUS', code: 'PAID', displayName: 'Paid (FPX / ByrHASiL)', module: 'Tax Payment Monitor', badgeColor: '#15803D', active: true, sortOrder: 3 },
   { id: 'PAY_OVERDUE', group: 'PAYMENT STATUS', code: 'OVERDUE', displayName: 'Overdue (10% Penalty Risk)', module: 'Tax Payment Monitor', badgeColor: '#B91C1C', active: true, sortOrder: 4 },
+  { id: 'PAY_SELF_PAYMENT', group: 'PAYMENT STATUS', code: 'SELF_PAYMENT', displayName: 'Self-Payment', module: 'Tax Payment Monitor', badgeColor: '#4F46E5', active: true, sortOrder: 5 },
 
   // CORRESPONDENCE STATUS
   { id: 'CORR_OPEN', group: 'CORRESPONDENCE STATUS', code: 'OPEN', displayName: 'Open Query', module: 'Correspondence', badgeColor: '#B45309', active: true, sortOrder: 1 },
