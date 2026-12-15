@@ -117,7 +117,7 @@ const AppWorkspace: React.FC = () => {
       case 'all-jobs':
         return <JobsModuleView mode="ALL" initialFilter={navPreset} />;
       case 'cp204':
-        return <Cp204ModuleView initialFilter={navPreset} />;
+        return <Cp204ModuleView initialFilter={navPreset} onNavigate={handleSelectRoute} />;
       case 'corporate':
         return <JobsModuleView mode="Corporate" initialFilter={navPreset} />;
       case 'individual':

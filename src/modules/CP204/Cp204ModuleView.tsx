@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Mail,
   FileSpreadsheet,
+  ArrowRight,
 } from 'lucide-react';
 import {
   CLIENT_STATUS_OPTIONS,
@@ -23,6 +24,7 @@ import {
   formatCurrencyRM,
   FYE_MONTHS,
   NavigationFilterPreset,
+  NavRoute,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -68,7 +70,6 @@ import { Cp204InitialQuickModal, Cp204RevisionQuickModal } from './Cp204QuickMod
 import { Cp204AdvancedModal, Cp204AdvancedTab } from './Cp204AdvancedModal';
 import { BatchAddCp204Modal } from './BatchAddCp204Modal';
 import { Cp204ReminderModal } from './Cp204ReminderModal';
-import { Cp204MonthlyInstalmentSheet } from './Cp204MonthlyInstalmentSheet';
 
 // Compact 10-column default layout (9 data columns + Action) designed to fit 1280px–1440px without horizontal scroll
 const CP204_COLUMNS: ColumnDef[] = [
@@ -149,25 +150,24 @@ function formatRevisionExport(rev?: Cp204Revision): string {
 
 interface Cp204ModuleViewProps {
   initialFilter?: NavigationFilterPreset | null;
+  onNavigate?: (route: NavRoute, preset?: Omit<NavigationFilterPreset, 'nonce'>) => void;
 }
 
-export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter }) => {
+export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({
+  initialFilter,
+  onNavigate,
+}) => {
   const { isReadOnly, hasFullOperationalAccess } = useAuth();
   const {
     clients,
     jobs,
     cp204Records,
-    taxPayments,
     settings,
-    saveCp204,
     deleteCp204,
-    saveTaxPayment,
-    batchUpdateTaxPayments,
     refreshAll,
     refreshing,
     getSettingsByGroup,
   } = useData();
-  const [activeView, setActiveView] = useState<'register' | 'monthlySheet'>('register');
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
 
   const handleOpenClientProfile = (ref: { clientId?: string; clientName?: string }, directClient?: ClientRecord) => {
@@ -840,6 +840,24 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
             </>
           )}
 
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() =>
+                onNavigate('tax-payment-monitor', {
+                  paymentView: 'monthly_sheet',
+                  dueMonth: todayStr.slice(0, 7),
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              title="Open Tax Payment Monitor Monthly Control Sheet for the current month"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              Open Monthly Payment Sheet
+              <ArrowRight className="w-3.5 h-3.5 text-emerald-700" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={openMonthlyReminders}
@@ -871,56 +889,6 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
         </div>
       </div>
 
-      {/* View Switcher: CP204 Register vs Monthly Instalment Sheet */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 no-print">
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
-          <button
-            type="button"
-            onClick={() => setActiveView('register')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-              activeView === 'register'
-                ? 'bg-white text-teal-900 shadow-xs border border-slate-200/80'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <CalendarRange className="w-3.5 h-3.5" />
-            CP204 Register
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('monthlySheet')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-              activeView === 'monthlySheet'
-                ? 'bg-white text-teal-900 shadow-xs border border-slate-200/80'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Monthly Instalment Sheet
-          </button>
-        </div>
-        {activeView === 'monthlySheet' && (
-          <span className="text-[11px] text-slate-500">
-            Excel-style monthly CP204 control sheet with inline Bank-In entry, Lump-Sum support &amp; Tax Payment Monitor sync
-          </span>
-        )}
-      </div>
-
-      {activeView === 'monthlySheet' ? (
-        <Cp204MonthlyInstalmentSheet
-          cp204Records={cp204Records}
-          clients={clients}
-          taxPayments={taxPayments}
-          settings={settings}
-          isReadOnly={isReadOnly}
-          saveCp204={saveCp204}
-          saveTaxPayment={saveTaxPayment}
-          batchUpdateTaxPayments={batchUpdateTaxPayments}
-          onOpenClientProfile={handleOpenClientProfile}
-          onOpenAdvancedInstalments={(recId) => openAdvanced('instalments', recId)}
-        />
-      ) : (
-        <>
       {/* Compact Summary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
@@ -1599,8 +1567,6 @@ export const Cp204ModuleView: React.FC<Cp204ModuleViewProps> = ({ initialFilter 
           </div>
         )}
       </div>
-        </>
-      )}
 
       {/* Modals */}
       <Cp204InitialQuickModal

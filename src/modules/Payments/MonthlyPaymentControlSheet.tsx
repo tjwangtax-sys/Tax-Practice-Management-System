@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,7 +10,6 @@ import {
   Search,
   X,
   CheckCircle2,
-  ExternalLink,
   CalendarRange,
 } from 'lucide-react';
 import {
@@ -20,11 +19,12 @@ import {
   formatCurrencyRM,
   safeNum,
   SettingValue,
+  TaxJob,
   TaxPaymentFollowUpStatus,
   TaxPaymentRecord,
 } from '../../types/tpms';
 import { Cp204SavePayload, TaxPaymentSavePayload } from '../../context/DataContext';
-import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
+import { extractFyeMonth, extractYaYear, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   findClientRecordForRow,
   formatFyeTwoDigit,
@@ -41,7 +41,7 @@ import {
   generateTwelveCp204Instalments,
   getCp204InstalmentCountForYa,
   normalizeCp204Instalments,
-} from './cp204Utils';
+} from '../CP204/cp204Utils';
 
 const MONTH_SHORT_NAMES = [
   'Jan',
@@ -58,41 +58,55 @@ const MONTH_SHORT_NAMES = [
   'Dec',
 ];
 
-export type MonthlySheetStatus =
+export type MonthlyControlStatus =
   | 'Paid/Remitted'
   | 'Pending'
   | 'Revised/Lump-Sum'
   | 'Overdue/Nil';
 
-const MONTHLY_SHEET_STATUS_OPTIONS: MonthlySheetStatus[] = [
+const MONTHLY_CONTROL_STATUS_OPTIONS: MonthlyControlStatus[] = [
   'Paid/Remitted',
   'Pending',
   'Revised/Lump-Sum',
   'Overdue/Nil',
 ];
 
-interface MonthlyInstalmentRow {
+interface ScheduleSlot {
+  instalmentNo: number;
+  dueDate: string;
+  amountDue: number;
+  amountPaid: number;
+  paymentDate: string;
+  paymentReference: string;
+  paymentVerified: 'Yes' | 'No';
+  followUpStatus: string;
+  remarks: string;
+}
+
+interface MonthlyControlRow {
   rowKey: string;
-  record: Cp204Record;
+  paymentType: 'CP204 Instalment' | 'CP500 Instalment';
+  cp204Record: Cp204Record | null;
   client: ClientRecord | null;
-  instalment: Cp204Instalment;
-  schedule: Cp204Instalment[];
+  slot: ScheduleSlot;
+  schedule: ScheduleSlot[];
+  cp204FullSchedule: Cp204Instalment[];
   isDerivedSchedule: boolean;
   totalInstalments: number;
-  monthLabel: string;
+  monthLabel: string; // e.g. Dec-26
   ya: string;
   yeShort: string;
   yeTwoDigit: string;
   companyName: string;
   clientId: string;
   tin: string;
-  noDisplay: string;
+  noDisplay: string; // e.g. "6" or "6-11"
   lumpSumRange: { startNo: number; endNo: number; totalPaid: number } | null;
   amountDue: number;
   amountPaid: number;
   paymentDate: string;
   paymentReference: string;
-  status: MonthlySheetStatus;
+  status: MonthlyControlStatus;
   isNil: boolean;
   isOverdue: boolean;
   pic: string;
@@ -105,11 +119,11 @@ interface InlineRowEdit {
   amountPaid: string;
   paymentDate: string;
   paymentReference: string;
-  status: MonthlySheetStatus;
+  status: MonthlyControlStatus;
 }
 
 interface LumpSumDraftState {
-  row: MonthlyInstalmentRow;
+  row: MonthlyControlRow;
   fromNo: number;
   toNo: number;
   paymentDate: string;
@@ -119,30 +133,37 @@ interface LumpSumDraftState {
   saving: boolean;
 }
 
-export interface Cp204MonthlyInstalmentSheetProps {
+interface QuickVerifyModalState {
+  row: MonthlyControlRow;
+  amountPaid: string;
+  paymentDate: string;
+  paymentReference: string;
+  saving: boolean;
+}
+
+export interface MonthlyPaymentControlSheetProps {
   cp204Records: Cp204Record[];
   clients: ClientRecord[];
+  jobs: TaxJob[];
   taxPayments: TaxPaymentRecord[];
   settings: SettingValue[];
   isReadOnly: boolean;
+  initialMonth?: string;
   saveCp204: (record: Cp204SavePayload, existingId?: string) => Promise<string>;
   saveTaxPayment: (record: TaxPaymentSavePayload, existingId?: string) => Promise<string>;
   batchUpdateTaxPayments: (
     updates: Array<{ id: string; record: TaxPaymentSavePayload }>,
     auditSummary?: string
   ) => Promise<number>;
-  onOpenClientProfile: (
-    ref: { clientId?: string; clientName?: string },
-    directClient?: ClientRecord
-  ) => void;
-  onOpenAdvancedInstalments: (recordId: string) => void;
+  onOpenClientProfile: (clientId?: string, clientName?: string) => void;
 }
 
-function formatYearMonthLabel(ym: string): string {
+function formatYearMonthShort(ym: string): string {
   const m = /^(\d{4})-(\d{2})$/.exec((ym || '').trim());
   if (!m) return ym || '—';
   const idx = Number(m[2]) - 1;
-  return `${MONTH_SHORT_NAMES[idx] || m[2]} ${m[1]}`;
+  const yy = m[1].slice(2);
+  return `${MONTH_SHORT_NAMES[idx] || m[2]}-${yy}`;
 }
 
 function shiftYearMonth(ym: string, deltaMonths: number): string {
@@ -166,14 +187,50 @@ function extractInstalmentNumber(ref?: string): number | null {
   return Number.isFinite(n) && n >= 1 && n <= 36 ? n : null;
 }
 
+function parseOptionalMoney(raw?: string | number | null): number {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw).replace(/[^0-9.-]/g, '').trim();
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function splitAmountEvenly(total: number, count: number): number[] {
+  if (count <= 0) return [];
+  const safeTotal = Math.max(0, Math.round(total * 100) / 100);
+  const base = Math.floor((safeTotal / count) * 100) / 100;
+  const out: number[] = [];
+  let running = 0;
+  for (let i = 0; i < count; i++) {
+    if (i === count - 1) {
+      out.push(Math.max(0, Math.round((safeTotal - running) * 100) / 100));
+    } else {
+      out.push(base);
+      running = Math.round((running + base) * 100) / 100;
+    }
+  }
+  return out;
+}
+
+function isIndividualCp500Job(job: TaxJob): boolean {
+  return (
+    job.jobType === 'CP500' ||
+    job.jobType === 'CP502' ||
+    (job.module === 'Individual' &&
+      ((job.jobType || '').toUpperCase().includes('CP500') ||
+        (job.jobType || '').toUpperCase().includes('CP502')))
+  );
+}
+
 function isTaxPaymentVerified(p?: TaxPaymentRecord | null): boolean {
   if (!p) return false;
   return p.verificationStatus === 'Verified' || p.followUpStatus === 'Verified Paid';
 }
 
 function detectLumpSumGroup(
-  schedule: Cp204Instalment[],
-  target: Cp204Instalment
+  schedule: ScheduleSlot[],
+  target: ScheduleSlot
 ): { startNo: number; endNo: number; totalPaid: number } | null {
   const targetPaid = safeNum(target.amountPaid);
   const targetDate = (target.paymentDate || '').trim();
@@ -181,7 +238,7 @@ function detectLumpSumGroup(
   const targetStatusLower = (target.followUpStatus || '').trim().toLowerCase();
   const targetRemarks = (target.remarks || '').trim();
 
-  // Check explicit remark range tag e.g. "Lump-Sum #6-11"
+  // 1. Check explicit remark range tag e.g. "Lump-Sum #6-11"
   const tagMatch = /lump[\s-]*sum\s*#?(\d{1,2})\s*[-–to]+\s*#?(\d{1,2})/i.exec(targetRemarks);
   if (tagMatch) {
     const startNo = Math.min(Number(tagMatch[1]), Number(tagMatch[2]));
@@ -203,17 +260,16 @@ function detectLumpSumGroup(
     }
   }
 
-  // Otherwise detect consecutive paid instalments sharing identical paymentDate + paymentRef (or Lump-Sum status)
+  // 2. Detect consecutive paid instalments sharing identical paymentDate + paymentRef (or Lump-Sum status)
   if (targetPaid <= 0 || !targetDate) return null;
-  const hasGroupingKey =
-    Boolean(targetRef) || targetStatusLower.includes('lump');
+  const hasGroupingKey = Boolean(targetRef) || targetStatusLower.includes('lump');
   if (!hasGroupingKey) return null;
 
   const sorted = [...schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
   const idx = sorted.findIndex((s) => s.instalmentNo === target.instalmentNo);
   if (idx < 0) return null;
 
-  const matchesGroup = (cand: Cp204Instalment): boolean => {
+  const matchesGroup = (cand: ScheduleSlot): boolean => {
     if (safeNum(cand.amountPaid) <= 0) return false;
     if ((cand.paymentDate || '').trim() !== targetDate) return false;
     if (targetRef) {
@@ -254,17 +310,20 @@ function detectLumpSumGroup(
   return null;
 }
 
-function deriveMonthlySheetStatus(
-  inst: Cp204Instalment,
+function deriveControlStatus(
+  slot: ScheduleSlot,
   matchedTaxPayment: TaxPaymentRecord | null,
   lumpSumRange: { startNo: number; endNo: number; totalPaid: number } | null,
   todayStr: string
-): MonthlySheetStatus {
-  const due = Math.max(0, safeNum(inst.amountDue));
-  const paid = Math.max(0, safeNum(inst.amountPaid));
+): MonthlyControlStatus {
+  const due = Math.max(0, safeNum(slot.amountDue));
+  const paid = Math.max(0, safeNum(slot.amountPaid));
   const out = Math.max(0, Math.round((due - paid) * 100) / 100);
-  const fLower = (inst.followUpStatus || '').trim().toLowerCase();
+  const fLower = (slot.followUpStatus || '').trim().toLowerCase();
 
+  if (isTaxPaymentVerified(matchedTaxPayment) || slot.paymentVerified === 'Yes') {
+    return lumpSumRange ? 'Revised/Lump-Sum' : 'Paid/Remitted';
+  }
   if (fLower === 'revised/lump-sum' || fLower.includes('lump') || fLower.includes('revised')) {
     return 'Revised/Lump-Sum';
   }
@@ -272,8 +331,6 @@ function deriveMonthlySheetStatus(
     return 'Revised/Lump-Sum';
   }
   if (
-    isTaxPaymentVerified(matchedTaxPayment) ||
-    inst.paymentVerified === 'Yes' ||
     fLower === 'paid/remitted' ||
     fLower === 'paid' ||
     fLower === 'verified paid' ||
@@ -287,14 +344,14 @@ function deriveMonthlySheetStatus(
     fLower === 'overdue/nil' ||
     fLower === 'overdue' ||
     fLower === 'nil' ||
-    (out > 0.005 && Boolean(inst.dueDate) && inst.dueDate < todayStr)
+    (out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr)
   ) {
     return 'Overdue/Nil';
   }
   return 'Pending';
 }
 
-function getStatusSelectClasses(status: MonthlySheetStatus, isNil: boolean): string {
+function getStatusSelectClasses(status: MonthlyControlStatus, isNil: boolean): string {
   switch (status) {
     case 'Paid/Remitted':
       return 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold';
@@ -358,76 +415,88 @@ function deriveTaxPaymentFollowUp(
   return 'Pending';
 }
 
-function allocateLumpSumAcrossRows(
-  selectedRows: Cp204Instalment[],
+function allocateLumpSumAcrossSlots(
+  selectedSlots: ScheduleSlot[],
   totalAmountInput: number
 ): Map<number, number> {
   const result = new Map<number, number>();
   let remaining = Math.max(0, Math.round(totalAmountInput * 100) / 100);
-  if (selectedRows.length === 0) return result;
+  if (selectedSlots.length === 0) return result;
 
-  selectedRows.forEach((inst, idx) => {
-    const due = Math.max(0, safeNum(inst.amountDue));
-    if (idx === selectedRows.length - 1) {
-      // Place any remaining balance on the final selected row so total allocated matches input
-      result.set(inst.instalmentNo, Math.max(0, Math.round(remaining * 100) / 100));
+  selectedSlots.forEach((slot, idx) => {
+    const due = Math.max(0, safeNum(slot.amountDue));
+    if (idx === selectedSlots.length - 1) {
+      result.set(slot.instalmentNo, Math.max(0, Math.round(remaining * 100) / 100));
       remaining = 0;
     } else {
       const alloc = Math.min(due, remaining);
       const rounded = Math.max(0, Math.round(alloc * 100) / 100);
-      result.set(inst.instalmentNo, rounded);
+      result.set(slot.instalmentNo, rounded);
       remaining = Math.max(0, Math.round((remaining - rounded) * 100) / 100);
     }
   });
   return result;
 }
 
-export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetProps> = ({
+export const MonthlyPaymentControlSheet: React.FC<MonthlyPaymentControlSheetProps> = ({
   cp204Records,
   clients,
+  jobs,
   taxPayments,
   settings,
   isReadOnly,
+  initialMonth,
   saveCp204,
   saveTaxPayment,
   batchUpdateTaxPayments,
   onOpenClientProfile,
-  onOpenAdvancedInstalments,
 }) => {
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const [selectedMonth, setSelectedMonth] = useState<string>(
+    initialMonth && /^\d{4}-\d{2}$/.test(initialMonth) ? initialMonth : currentMonthStr
+  );
+  const [typeFilter, setTypeFilter] = useState<
+    'all' | 'CP204 Instalment' | 'CP500 Instalment'
+  >('all');
   const [picFilter, setPicFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [search, setSearch] = useState<string>('');
 
-  // Inline edits keyed by rowKey (`${record.id}::${instalmentNo}`)
+  useEffect(() => {
+    if (initialMonth && /^\d{4}-\d{2}$/.test(initialMonth)) {
+      setSelectedMonth(initialMonth);
+    }
+  }, [initialMonth]);
+
+  // Inline edits keyed by rowKey
   const [editsByRowKey, setEditsByRowKey] = useState<Record<string, InlineRowEdit>>({});
   const [savingRowKeys, setSavingRowKeys] = useState<Record<string, boolean>>({});
   const [savingAll, setSavingAll] = useState<boolean>(false);
 
-  // Quick Lump-Sum Modal state
+  // Quick Lump-Sum Modal & Quick LHDN Done Verify Modal
   const [lumpSumModal, setLumpSumModal] = useState<LumpSumDraftState | null>(null);
+  const [verifyModal, setVerifyModal] = useState<QuickVerifyModalState | null>(null);
 
-  // Fast lookup maps for Tax Payment Monitor rows (CP204 Instalment)
+  // Fast lookup maps for existing Tax Payment Monitor instalment rows
   const taxPaymentLookups = useMemo(() => {
     const byInstKey = new Map<string, TaxPaymentRecord>();
     const byMonthKey = new Map<string, TaxPaymentRecord>();
     for (const p of taxPayments) {
-      if (p.paymentType !== 'CP204 Instalment') continue;
+      if (p.paymentType !== 'CP204 Instalment' && p.paymentType !== 'CP500 Instalment') continue;
       const normCid = normalizeClientIdKey(p.clientId);
       const yaNorm = (p.ya || '').trim();
       const instNo = extractInstalmentNumber(p.referenceCaseNo);
       if (instNo !== null) {
-        const k = `${normCid}|${yaNorm}|#${instNo}`;
+        const k = `${normCid}|${p.paymentType}|${yaNorm}|#${instNo}`;
         if (!byInstKey.has(k) || isTaxPaymentVerified(p)) {
           byInstKey.set(k, p);
         }
       }
       const dueYm = (p.dueDate || '').slice(0, 7);
       if (dueYm.length === 7) {
-        const mk = `${normCid}|${yaNorm}|M:${dueYm}`;
+        const mk = `${normCid}|${p.paymentType}|${yaNorm}|M:${dueYm}`;
         if (!byMonthKey.has(mk) || isTaxPaymentVerified(p)) {
           byMonthKey.set(mk, p);
         }
@@ -438,27 +507,36 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
 
   const findMatchingTaxPayment = (
     clientId: string,
+    paymentType: 'CP204 Instalment' | 'CP500 Instalment',
     ya: string,
     instalmentNo: number,
     dueDate: string
   ): TaxPaymentRecord | null => {
     const normCid = normalizeClientIdKey(clientId);
     const yaNorm = (ya || '').trim();
-    const byNo = taxPaymentLookups.byInstKey.get(`${normCid}|${yaNorm}|#${instalmentNo}`);
+    const byNo = taxPaymentLookups.byInstKey.get(
+      `${normCid}|${paymentType}|${yaNorm}|#${instalmentNo}`
+    );
     if (byNo) return byNo;
     const dueYm = (dueDate || '').slice(0, 7);
     if (dueYm.length === 7) {
-      const byM = taxPaymentLookups.byMonthKey.get(`${normCid}|${yaNorm}|M:${dueYm}`);
+      const byM = taxPaymentLookups.byMonthKey.get(
+        `${normCid}|${paymentType}|${yaNorm}|M:${dueYm}`
+      );
       if (byM) return byM;
     }
     return null;
   };
 
-  // Build all active in-scope CP204 instalments due in `selectedMonth`
-  const monthRows = useMemo<MonthlyInstalmentRow[]>(() => {
-    const rows: MonthlyInstalmentRow[] = [];
-    const monthLabel = formatYearMonthLabel(selectedMonth);
+  // Derive selected month's rows directly in memory from active CP204 + CP500 schedules merged with existing `taxPayments`
+  const monthRows = useMemo<MonthlyControlRow[]>(() => {
+    const rows: MonthlyControlRow[] = [];
+    const seenTaxPaymentIds = new Set<string>();
+    const monthLabel = formatYearMonthShort(selectedMonth);
 
+    // -------------------------------------------------------------------------
+    // 1. Active CP204 schedules (Corporate) merged with existing taxPayments
+    // -------------------------------------------------------------------------
     for (const rec of cp204Records) {
       const matchedClient =
         findClientRecordForRow(clients, {
@@ -466,7 +544,6 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
           clientName: rec.clientName,
         }) || null;
 
-      // Active in-scope corporate filter
       if (matchedClient && isExcludedComplianceClientStatus(matchedClient.clientStatus)) {
         continue;
       }
@@ -482,7 +559,8 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
       const yaNorm = (rec.ya || '').trim();
       const resolvedFye = (rec.fye || matchedClient?.fye || '').trim();
       const fyeMonthNum = extractFyeMonth(resolvedFye);
-      const yeTwoDigit = formatFyeTwoDigit(resolvedFye) || (fyeMonthNum ? String(fyeMonthNum).padStart(2, '0') : '');
+      const yeTwoDigit =
+        formatFyeTwoDigit(resolvedFye) || (fyeMonthNum ? String(fyeMonthNum).padStart(2, '0') : '');
       const yeShort = fyeMonthNum ? MONTH_SHORT_NAMES[fyeMonthNum - 1] : yeTwoDigit || '—';
 
       const effectiveEstimate =
@@ -491,61 +569,102 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
           : computeCp204CurrentEstimatedTax(rec.originalEstimatedTax, rec.revisions);
 
       const storedInstalments = normalizeCp204Instalments(rec.instalments);
-      let schedule: Cp204Instalment[] = storedInstalments;
+      let cp204FullSchedule: Cp204Instalment[] = storedInstalments;
       let isDerivedSchedule = false;
 
-      if (schedule.length === 0) {
+      if (cp204FullSchedule.length === 0) {
         if (effectiveEstimate <= 0) continue;
         const basisStart =
           (rec.basisPeriodStart || '').trim() ||
           computeCp204BasisDates(yaNorm, resolvedFye).basisPeriodStart;
         if (!basisStart) continue;
-        schedule = generateTwelveCp204Instalments(basisStart, effectiveEstimate, yaNorm);
+        cp204FullSchedule = generateTwelveCp204Instalments(basisStart, effectiveEstimate, yaNorm);
         isDerivedSchedule = true;
       }
 
-      const matchingInstalments = schedule.filter(
-        (inst) => (inst.dueDate || '').slice(0, 7) === selectedMonth
-      );
-      if (matchingInstalments.length === 0) continue;
-
-      const totalInstalments =
-        storedInstalments.length > 0
-          ? storedInstalments.length
-          : getCp204InstalmentCountForYa(yaNorm);
       const effectiveClientId = (matchedClient?.clientId || rec.clientId || '').trim();
       const effectiveClientName = (matchedClient?.clientName || rec.clientName || '').trim();
       const tin = (matchedClient?.tin || '').trim();
       const pic = (rec.pic || matchedClient?.taxPic || '').trim();
+      const totalInstalments =
+        storedInstalments.length > 0
+          ? storedInstalments.length
+          : getCp204InstalmentCountForYa(yaNorm);
       const hasEffectiveRevision = (rec.revisions || []).some((r) => {
         const s = (r.reviewStatus || '').trim().toLowerCase();
         return s === 'submitted' || s === 'approved' || s.includes('self-submit');
       });
 
-      for (const inst of matchingInstalments) {
-        const matchedTaxPay = findMatchingTaxPayment(
+      // Merge each CP204 instalment slot with any matching taxPayment record (verified taxPayments take priority)
+      const mergedSchedule: ScheduleSlot[] = cp204FullSchedule.map((inst) => {
+        const tp = findMatchingTaxPayment(
           effectiveClientId,
+          'CP204 Instalment',
           yaNorm,
           inst.instalmentNo,
           inst.dueDate
         );
-        const lumpSumRange = detectLumpSumGroup(schedule, inst);
-        const status = deriveMonthlySheetStatus(inst, matchedTaxPay, lumpSumRange, todayStr);
-        const due = Math.max(0, safeNum(inst.amountDue));
-        const paid = Math.max(0, safeNum(inst.amountPaid));
+        const tpVerified = isTaxPaymentVerified(tp);
+        const instPaid = Math.max(0, safeNum(inst.amountPaid));
+        const tpPaid = tp ? Math.max(0, safeNum(tp.amountPaid)) : 0;
+        const preferTp = Boolean(tp && (tpVerified || (tpPaid > 0 && instPaid <= 0)));
+
+        return {
+          instalmentNo: inst.instalmentNo,
+          dueDate: inst.dueDate || tp?.dueDate || '',
+          amountDue:
+            preferTp && tp && safeNum(tp.amountDue) > 0
+              ? safeNum(tp.amountDue)
+              : Math.max(0, safeNum(inst.amountDue)),
+          amountPaid: preferTp ? tpPaid : instPaid > 0 ? instPaid : tpPaid,
+          paymentDate: preferTp
+            ? (tp?.paymentDate || inst.paymentDate || '').trim()
+            : (inst.paymentDate || tp?.paymentDate || '').trim(),
+          paymentReference: preferTp
+            ? (tp?.paymentReference || inst.paymentReference || '').trim()
+            : (inst.paymentReference || tp?.paymentReference || '').trim(),
+          paymentVerified: tpVerified || inst.paymentVerified === 'Yes' ? 'Yes' : 'No',
+          followUpStatus: preferTp
+            ? tp?.followUpStatus || inst.followUpStatus || ''
+            : inst.followUpStatus || tp?.followUpStatus || '',
+          remarks: inst.remarks || tp?.remarks || '',
+        };
+      });
+
+      const matchingSlots = mergedSchedule.filter(
+        (slot) => (slot.dueDate || '').slice(0, 7) === selectedMonth
+      );
+      if (matchingSlots.length === 0) continue;
+
+      for (const slot of matchingSlots) {
+        const matchedTp = findMatchingTaxPayment(
+          effectiveClientId,
+          'CP204 Instalment',
+          yaNorm,
+          slot.instalmentNo,
+          slot.dueDate
+        );
+        if (matchedTp) seenTaxPaymentIds.add(matchedTp.id);
+
+        const lumpSumRange = detectLumpSumGroup(mergedSchedule, slot);
+        const status = deriveControlStatus(slot, matchedTp, lumpSumRange, todayStr);
+        const due = Math.max(0, safeNum(slot.amountDue));
+        const paid = Math.max(0, safeNum(slot.amountPaid));
         const out = Math.max(0, Math.round((due - paid) * 100) / 100);
         const isNil = due <= 0.005;
-        const isOverdue = !isNil && out > 0.005 && Boolean(inst.dueDate) && inst.dueDate < todayStr;
+        const isOverdue = !isNil && out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr;
         const noDisplay = lumpSumRange
           ? `${lumpSumRange.startNo}-${lumpSumRange.endNo}`
-          : String(inst.instalmentNo);
+          : String(slot.instalmentNo);
 
         rows.push({
-          rowKey: `${rec.id}::${inst.instalmentNo}`,
-          record: rec,
+          rowKey: `CP204::${rec.id}::${slot.instalmentNo}`,
+          paymentType: 'CP204 Instalment',
+          cp204Record: rec,
           client: matchedClient,
-          instalment: inst,
-          schedule,
+          slot,
+          schedule: mergedSchedule,
+          cp204FullSchedule,
           isDerivedSchedule,
           totalInstalments,
           monthLabel,
@@ -559,27 +678,289 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
           lumpSumRange,
           amountDue: due,
           amountPaid: paid,
-          paymentDate: (inst.paymentDate || '').trim(),
-          paymentReference: (inst.paymentReference || '').trim(),
+          paymentDate: slot.paymentDate,
+          paymentReference: slot.paymentReference,
           status,
           isNil,
           isOverdue,
-          pic,
-          matchedTaxPayment: matchedTaxPay,
-          isLhdnVerified: isTaxPaymentVerified(matchedTaxPay),
+          pic: matchedTp?.pic || pic,
+          matchedTaxPayment: matchedTp,
+          isLhdnVerified: isTaxPaymentVerified(matchedTp),
           hasEffectiveRevision,
         });
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Active Individual CP500 / CP502 bi-monthly schedules merged with taxPayments
+    // -------------------------------------------------------------------------
+    for (const client of clients) {
+      if (client.category !== 'Individual') continue;
+      if (isExcludedComplianceClientStatus(client.clientStatus)) continue;
+
+      const normCid = normalizeClientIdKey(client.clientId);
+      const yaMap = new Map<
+        string,
+        { ya: string; yaYear: number; cp500Original: number; cp502Revised: number; pic: string }
+      >();
+
+      for (const item of client.yaMonitoring || []) {
+        const yaYear = extractYaYear(item.ya);
+        if (!yaYear) continue;
+        const yaKey = String(yaYear);
+        const statusLower = (item.cp500Status || '').toLowerCase();
+        if (
+          item.cp204Exempt ||
+          statusLower.includes('no cp500') ||
+          statusLower.includes('n/a') ||
+          statusLower.includes('exempt')
+        ) {
+          continue;
+        }
+        const orig = parseOptionalMoney(item.cp500Original);
+        const rev = parseOptionalMoney(item.cp502Revised);
+        const fallbackEst = orig <= 0 && rev <= 0 ? parseOptionalMoney(item.cp204Estimate) : 0;
+        const resolvedOrig = orig > 0 ? orig : fallbackEst;
+        if (resolvedOrig <= 0 && rev <= 0) continue;
+
+        yaMap.set(yaKey, {
+          ya: yaKey,
+          yaYear,
+          cp500Original: resolvedOrig,
+          cp502Revised: rev,
+          pic: (client.taxPic || '').trim(),
+        });
+      }
+
+      for (const job of jobs) {
+        if (!isIndividualCp500Job(job)) continue;
+        if (normalizeClientIdKey(job.clientId) !== normCid) continue;
+        if ((job.status || '').toLowerCase() === 'cancelled') continue;
+        const yaYear = extractYaYear(job.ya);
+        if (!yaYear) continue;
+        const yaKey = String(yaYear);
+        const jobAmt =
+          [job.totalTax, job.finalTaxPayable, job.taxPayable, job.amountDue, job.cp204Estimate]
+            .map((v) => parseOptionalMoney(v))
+            .find((v) => v > 0) || 0;
+        if (jobAmt <= 0) continue;
+
+        const prev = yaMap.get(yaKey) || {
+          ya: yaKey,
+          yaYear,
+          cp500Original: 0,
+          cp502Revised: 0,
+          pic: (job.taxPic || client.taxPic || '').trim(),
+        };
+        if (job.jobType === 'CP500' && prev.cp500Original <= 0) {
+          prev.cp500Original = jobAmt;
+        } else if (job.jobType === 'CP502' && prev.cp502Revised <= 0) {
+          prev.cp502Revised = jobAmt;
+        }
+        if (!prev.pic && job.taxPic) prev.pic = job.taxPic.trim();
+        yaMap.set(yaKey, prev);
+      }
+
+      for (const entry of yaMap.values()) {
+        if (entry.cp500Original <= 0 && entry.cp502Revised <= 0) continue;
+        const dueDates = [
+          `${entry.yaYear}-03-01`,
+          `${entry.yaYear}-05-01`,
+          `${entry.yaYear}-07-01`,
+          `${entry.yaYear}-09-01`,
+          `${entry.yaYear}-11-01`,
+          `${entry.yaYear + 1}-01-01`,
+        ];
+
+        const existingPerSlot = dueDates.map((d, idx) =>
+          findMatchingTaxPayment(client.clientId, 'CP500 Instalment', entry.ya, idx + 1, d)
+        );
+        const originalShares =
+          entry.cp500Original > 0 ? splitAmountEvenly(entry.cp500Original, 6) : [0, 0, 0, 0, 0, 0];
+
+        let slotAmounts = [...originalShares];
+        if (entry.cp502Revised > 0) {
+          let fixedSum = 0;
+          const variableIndices: number[] = [];
+          for (let i = 0; i < 6; i++) {
+            const ex = existingPerSlot[i];
+            if (ex && (safeNum(ex.amountPaid) > 0 || isTaxPaymentVerified(ex))) {
+              fixedSum +=
+                safeNum(ex.amountPaid) > 0 ? safeNum(ex.amountPaid) : safeNum(ex.amountDue);
+            } else if (entry.cp500Original > 0 && i < 2) {
+              fixedSum += originalShares[i];
+            } else {
+              variableIndices.push(i);
+            }
+          }
+          if (variableIndices.length > 0) {
+            const revisedShares = splitAmountEvenly(
+              Math.max(0, entry.cp502Revised - fixedSum),
+              variableIndices.length
+            );
+            variableIndices.forEach((slotIdx, pos) => {
+              slotAmounts[slotIdx] = revisedShares[pos];
+            });
+          }
+        }
+
+        const mergedSchedule: ScheduleSlot[] = dueDates.map((d, idx) => {
+          const tp = existingPerSlot[idx];
+          const computedDue = Math.round(safeNum(slotAmounts[idx]) * 100) / 100;
+          return {
+            instalmentNo: idx + 1,
+            dueDate: tp?.dueDate || d,
+            amountDue: tp && safeNum(tp.amountDue) > 0 ? safeNum(tp.amountDue) : computedDue,
+            amountPaid: tp ? Math.max(0, safeNum(tp.amountPaid)) : 0,
+            paymentDate: (tp?.paymentDate || '').trim(),
+            paymentReference: (tp?.paymentReference || '').trim(),
+            paymentVerified: isTaxPaymentVerified(tp) ? 'Yes' : 'No',
+            followUpStatus: tp?.followUpStatus || '',
+            remarks: tp?.remarks || '',
+          };
+        });
+
+        for (let i = 0; i < mergedSchedule.length; i++) {
+          const slot = mergedSchedule[i];
+          if ((slot.dueDate || '').slice(0, 7) !== selectedMonth) continue;
+          const matchedTp = existingPerSlot[i];
+          if (slot.amountDue <= 0.005 && !matchedTp) continue;
+          if (matchedTp) seenTaxPaymentIds.add(matchedTp.id);
+
+          const lumpSumRange = detectLumpSumGroup(mergedSchedule, slot);
+          const status = deriveControlStatus(slot, matchedTp, lumpSumRange, todayStr);
+          const due = Math.max(0, safeNum(slot.amountDue));
+          const paid = Math.max(0, safeNum(slot.amountPaid));
+          const out = Math.max(0, Math.round((due - paid) * 100) / 100);
+          const isNil = due <= 0.005;
+          const isOverdue = !isNil && out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr;
+          const noDisplay = lumpSumRange
+            ? `${lumpSumRange.startNo}-${lumpSumRange.endNo}`
+            : String(slot.instalmentNo);
+
+          rows.push({
+            rowKey: `CP500::${normCid}::${entry.ya}::${slot.instalmentNo}`,
+            paymentType: 'CP500 Instalment',
+            cp204Record: null,
+            client,
+            slot,
+            schedule: mergedSchedule,
+            cp204FullSchedule: [],
+            isDerivedSchedule: !matchedTp,
+            totalInstalments: 6,
+            monthLabel,
+            ya: entry.ya,
+            yeShort: 'Dec',
+            yeTwoDigit: '12',
+            companyName: client.clientName,
+            clientId: client.clientId,
+            tin: (client.tin || '').trim(),
+            noDisplay,
+            lumpSumRange,
+            amountDue: due,
+            amountPaid: paid,
+            paymentDate: slot.paymentDate,
+            paymentReference: slot.paymentReference,
+            status,
+            isNil,
+            isOverdue,
+            pic: matchedTp?.pic || entry.pic,
+            matchedTaxPayment: matchedTp,
+            isLhdnVerified: isTaxPaymentVerified(matchedTp),
+            hasEffectiveRevision: entry.cp502Revised > 0,
+          });
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Standalone existing taxPayments (CP204 / CP500) due in selectedMonth
+    //    not already merged above (e.g. manually recorded instalment entries)
+    // -------------------------------------------------------------------------
+    for (const tp of taxPayments) {
+      if (tp.paymentType !== 'CP204 Instalment' && tp.paymentType !== 'CP500 Instalment') continue;
+      if (seenTaxPaymentIds.has(tp.id)) continue;
+      if ((tp.dueDate || '').slice(0, 7) !== selectedMonth) continue;
+
+      const matchedClient =
+        findClientRecordForRow(clients, {
+          clientId: tp.clientId,
+          clientName: tp.clientName,
+        }) || null;
+      const instNo = extractInstalmentNumber(tp.referenceCaseNo) || 1;
+      const resolvedFye = matchedClient?.fye || '';
+      const fyeMonthNum = extractFyeMonth(resolvedFye);
+      const yeTwoDigit =
+        formatFyeTwoDigit(resolvedFye) || (fyeMonthNum ? String(fyeMonthNum).padStart(2, '0') : '');
+      const yeShort =
+        tp.paymentType === 'CP500 Instalment'
+          ? 'Dec'
+          : fyeMonthNum
+          ? MONTH_SHORT_NAMES[fyeMonthNum - 1]
+          : yeTwoDigit || '—';
+
+      const slot: ScheduleSlot = {
+        instalmentNo: instNo,
+        dueDate: tp.dueDate || '',
+        amountDue: Math.max(0, safeNum(tp.amountDue)),
+        amountPaid: Math.max(0, safeNum(tp.amountPaid)),
+        paymentDate: (tp.paymentDate || '').trim(),
+        paymentReference: (tp.paymentReference || '').trim(),
+        paymentVerified: isTaxPaymentVerified(tp) ? 'Yes' : 'No',
+        followUpStatus: tp.followUpStatus || '',
+        remarks: tp.remarks || '',
+      };
+      const lumpSumRange = detectLumpSumGroup([slot], slot);
+      const status = deriveControlStatus(slot, tp, lumpSumRange, todayStr);
+      const out = Math.max(0, Math.round((slot.amountDue - slot.amountPaid) * 100) / 100);
+      const isNil = slot.amountDue <= 0.005;
+      const isOverdue = !isNil && out > 0.005 && Boolean(slot.dueDate) && slot.dueDate < todayStr;
+      const totalInstalments =
+        tp.paymentType === 'CP500 Instalment' ? 6 : getCp204InstalmentCountForYa(tp.ya);
+
+      rows.push({
+        rowKey: `TP::${tp.id}`,
+        paymentType: tp.paymentType,
+        cp204Record: null,
+        client: matchedClient,
+        slot,
+        schedule: [slot],
+        cp204FullSchedule: [],
+        isDerivedSchedule: false,
+        totalInstalments,
+        monthLabel,
+        ya: (tp.ya || '').trim() || '—',
+        yeShort,
+        yeTwoDigit,
+        companyName: matchedClient?.clientName || tp.clientName,
+        clientId: matchedClient?.clientId || tp.clientId,
+        tin: (matchedClient?.tin || '').trim(),
+        noDisplay: lumpSumRange
+          ? `${lumpSumRange.startNo}-${lumpSumRange.endNo}`
+          : String(instNo),
+        lumpSumRange,
+        amountDue: slot.amountDue,
+        amountPaid: slot.amountPaid,
+        paymentDate: slot.paymentDate,
+        paymentReference: slot.paymentReference,
+        status,
+        isNil,
+        isOverdue,
+        pic: (tp.pic || matchedClient?.taxPic || '').trim(),
+        matchedTaxPayment: tp,
+        isLhdnVerified: isTaxPaymentVerified(tp),
+        hasEffectiveRevision: false,
+      });
     }
 
     return rows.sort((a, b) => {
       const nameCmp = a.companyName.localeCompare(b.companyName);
       if (nameCmp !== 0) return nameCmp;
       if (a.ya !== b.ya) return a.ya.localeCompare(b.ya);
-      return a.instalment.instalmentNo - b.instalment.instalmentNo;
+      return a.slot.instalmentNo - b.slot.instalmentNo;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cp204Records, clients, taxPaymentLookups, selectedMonth, todayStr]);
+  }, [cp204Records, clients, jobs, taxPayments, taxPaymentLookups, selectedMonth, todayStr]);
 
   const distinctPics = useMemo(() => {
     const set = new Set<string>();
@@ -593,38 +974,42 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return monthRows.filter((row) => {
+      if (typeFilter !== 'all' && row.paymentType !== typeFilter) return false;
       if (picFilter && row.pic !== picFilter) return false;
       if (statusFilter && row.status !== statusFilter) return false;
       if (q) {
-        const hay = `${row.companyName} ${row.clientId} ${row.tin} ${row.ya} ${row.yeShort} ${row.pic} ${row.paymentReference} ${row.noDisplay}`.toLowerCase();
+        const hay = `${row.companyName} ${row.clientId} ${row.tin} ${row.ya} ${row.yeShort} ${row.pic} ${row.paymentReference} ${row.noDisplay} ${row.paymentType}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [monthRows, picFilter, statusFilter, search]);
+  }, [monthRows, typeFilter, picFilter, statusFilter, search]);
 
-  // Monthly KPI summary (based on all in-scope rows for selectedMonth)
+  // 4-Card Summary KPIs
   const kpis = useMemo(() => {
     let totalDue = 0;
     let paidAmt = 0;
     let paidCount = 0;
+    let lhdnDoneAmt = 0;
     let lhdnDoneCount = 0;
     let pendingAmt = 0;
     let pendingCount = 0;
     let lumpSumCount = 0;
-    let lumpSumAmt = 0;
     let overdueNilCount = 0;
     let overdueAmt = 0;
 
     for (const r of monthRows) {
       totalDue += r.amountDue;
-      if (r.isLhdnVerified) lhdnDoneCount += 1;
+      if (r.isLhdnVerified) {
+        lhdnDoneCount += 1;
+        lhdnDoneAmt += r.amountPaid > 0 ? r.amountPaid : r.amountDue;
+      }
       if (r.status === 'Paid/Remitted') {
         paidCount += 1;
         paidAmt += r.amountPaid > 0 ? r.amountPaid : r.amountDue;
       } else if (r.status === 'Revised/Lump-Sum') {
         lumpSumCount += 1;
-        lumpSumAmt += r.amountPaid > 0 ? r.amountPaid : r.amountDue;
+        paidAmt += r.amountPaid > 0 ? r.amountPaid : 0;
       } else if (r.status === 'Overdue/Nil') {
         overdueNilCount += 1;
         overdueAmt += Math.max(0, r.amountDue - r.amountPaid);
@@ -639,17 +1024,17 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
       totalDue: Math.round(totalDue * 100) / 100,
       paidAmt: Math.round(paidAmt * 100) / 100,
       paidCount,
+      lhdnDoneAmt: Math.round(lhdnDoneAmt * 100) / 100,
       lhdnDoneCount,
       pendingAmt: Math.round(pendingAmt * 100) / 100,
       pendingCount,
       lumpSumCount,
-      lumpSumAmt: Math.round(lumpSumAmt * 100) / 100,
       overdueNilCount,
       overdueAmt: Math.round(overdueAmt * 100) / 100,
     };
   }, [monthRows]);
 
-  const getEffectiveEdit = (row: MonthlyInstalmentRow): InlineRowEdit => {
+  const getEffectiveEdit = (row: MonthlyControlRow): InlineRowEdit => {
     const existing = editsByRowKey[row.rowKey];
     if (existing) return existing;
     return {
@@ -660,10 +1045,8 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     };
   };
 
-  const patchRowEdit = (
-    row: MonthlyInstalmentRow,
-    patch: Partial<InlineRowEdit>
-  ) => {
+  const patchRowEdit = (row: MonthlyControlRow, patch: Partial<InlineRowEdit>) => {
+    if (row.isLhdnVerified) return;
     setEditsByRowKey((prev) => {
       const cur = prev[row.rowKey] || {
         amountPaid: row.amountPaid > 0 ? row.amountPaid.toFixed(2) : '',
@@ -673,8 +1056,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
       };
       const next: InlineRowEdit = { ...cur, ...patch };
 
-      // Smart Excel-like ergonomics:
-      // 1. Entering a Bank-In Date on an unpaid row auto-fills Amount Paid = Amount Due & Paid/Remitted
+      // 1. Entering Bank-In Date on unpaid row auto-fills Amount Paid = Due & Paid/Remitted
       if (
         patch.paymentDate !== undefined &&
         patch.paymentDate.trim() !== '' &&
@@ -688,7 +1070,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
         }
       }
 
-      // 2. Switching Status to Paid/Remitted on an unpaid row auto-fills Amount Paid & Payment Date
+      // 2. Switching Status to Paid/Remitted auto-fills Amount Paid & today's Date if blank
       if (patch.status === 'Paid/Remitted') {
         if (safeNum(next.amountPaid) <= 0 && row.amountDue > 0) {
           next.amountPaid = row.amountDue.toFixed(2);
@@ -698,7 +1080,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
         }
       }
 
-      // 3. Entering Amount Paid > 0 auto-defaults Payment Date to today if empty and updates Status
+      // 3. Entering Amount Paid > 0 auto-defaults Payment Date to today if blank
       if (patch.amountPaid !== undefined) {
         const numPaid = Math.max(0, safeNum(patch.amountPaid));
         if (numPaid > 0 && !next.paymentDate.trim()) {
@@ -727,22 +1109,29 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
   };
 
   const dirtyRows = useMemo(
-    () => monthRows.filter((r) => Boolean(editsByRowKey[r.rowKey])),
+    () => monthRows.filter((r) => Boolean(editsByRowKey[r.rowKey]) && !r.isLhdnVerified),
     [monthRows, editsByRowKey]
   );
 
   /**
-   * Synchronizes updated CP204 instalment(s) to Tax Payment Monitor:
-   * - Updates existing unverified rows via `batchUpdateTaxPayments` (or `saveTaxPayment` for 1 row).
-   * - Creates missing rows via `saveTaxPayment` (only when amountDue > 0 or amountPaid > 0).
-   * - NEVER overwrites any TaxPaymentRecord already marked Verified / LHDN Done.
+   * Upserts/updates matching TaxPaymentRecord rows (never overwriting already-Verified rows unless `forceVerify` is true for explicit LHDN Done action).
    */
-  const syncInstalmentsToTaxPaymentMonitor = async (
+  const persistTaxPaymentRows = async (
     items: Array<{
-      record: Cp204Record;
-      client: ClientRecord | null;
-      instalment: Cp204Instalment;
+      paymentType: 'CP204 Instalment' | 'CP500 Instalment';
+      clientId: string;
+      clientName: string;
+      ya: string;
+      pic: string;
+      instalmentNo: number;
       totalInstalments: number;
+      dueDate: string;
+      amountDue: number;
+      amountPaid: number;
+      paymentDate: string;
+      paymentReference: string;
+      existingTaxPayment: TaxPaymentRecord | null;
+      markVerified?: boolean;
       extraRemark?: string;
     }>,
     auditLabel: string
@@ -751,7 +1140,6 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     const createsToRun: TaxPaymentSavePayload[] = [];
     let skippedVerified = 0;
 
-    // Precompute max sequential TAXPAY number once to avoid collisions when creating multiple rows
     let maxSeq = 0;
     for (const p of taxPayments) {
       const m = /(\d+)$/.exec((p.paymentId || p.id || '').trim());
@@ -761,49 +1149,56 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
       }
     }
 
-    const totalPad = (n: number) => String(n).padStart(2, '0');
+    const pad2 = (n: number) => String(n).padStart(2, '0');
 
     for (const item of items) {
-      const { record, client, instalment, totalInstalments, extraRemark } = item;
-      const clientId = (client?.clientId || record.clientId || '').trim();
-      const clientName = (client?.clientName || record.clientName || '').trim();
-      const yaNorm = (record.ya || '').trim();
-      const pic = (record.pic || client?.taxPic || '').trim();
-      const refLabel = `CP204 Instalment #${totalPad(instalment.instalmentNo)}/${totalPad(
-        totalInstalments
+      const existing =
+        item.existingTaxPayment ||
+        findMatchingTaxPayment(
+          item.clientId,
+          item.paymentType,
+          item.ya,
+          item.instalmentNo,
+          item.dueDate
+        );
+
+      const refPrefix = item.paymentType === 'CP500 Instalment' ? 'CP500' : 'CP204';
+      const refLabel = `${refPrefix} Instalment #${pad2(item.instalmentNo)}/${pad2(
+        item.totalInstalments
       )}`;
 
-      const existing = findMatchingTaxPayment(
-        clientId,
-        yaNorm,
-        instalment.instalmentNo,
-        instalment.dueDate
-      );
+      const nextAmountDue = Math.max(0, Math.round(safeNum(item.amountDue) * 100) / 100);
+      const nextAmountPaid = Math.max(0, Math.round(safeNum(item.amountPaid) * 100) / 100);
+      const nextPaymentDate = nextAmountPaid > 0 ? (item.paymentDate || '').trim() : '';
+      const nextPaymentRef = nextAmountPaid > 0 ? (item.paymentReference || '').trim() : '';
+
+      const nextVerificationStatus = item.markVerified
+        ? 'Verified'
+        : existing?.verificationStatus === 'Rejected / Mismatch'
+        ? 'Not Verified'
+        : existing?.verificationStatus || 'Not Verified';
+
+      const nextFollowUpStatus: TaxPaymentFollowUpStatus = item.markVerified
+        ? 'Verified Paid'
+        : deriveTaxPaymentFollowUp(
+            nextAmountDue,
+            nextAmountPaid,
+            item.dueDate || existing?.dueDate || '',
+            todayStr
+          );
 
       if (existing) {
-        // Hard protection guard: never overwrite LHDN Done / Verified rows
-        if (isTaxPaymentVerified(existing)) {
+        // Hard guard: never overwrite already-verified rows on regular inline/lump-sum saves
+        if (!item.markVerified && isTaxPaymentVerified(existing)) {
           skippedVerified += 1;
           continue;
         }
 
-        const nextAmountDue = Math.max(0, Math.round(safeNum(instalment.amountDue) * 100) / 100);
-        const nextAmountPaid = Math.max(0, Math.round(safeNum(instalment.amountPaid) * 100) / 100);
-        const nextPaymentDate =
-          nextAmountPaid > 0 ? (instalment.paymentDate || '').trim() : '';
-        const nextPaymentRef =
-          nextAmountPaid > 0 ? (instalment.paymentReference || '').trim() : '';
-        const nextFollowUp = deriveTaxPaymentFollowUp(
-          nextAmountDue,
-          nextAmountPaid,
-          instalment.dueDate || existing.dueDate || '',
-          todayStr
-        );
-        const nextRemarks = extraRemark
-          ? existing.remarks && !existing.remarks.includes(extraRemark)
-            ? `${existing.remarks} | ${extraRemark}`
-            : extraRemark
-          : existing.remarks || `Synced from CP204 Monthly Sheet (${record.cp204Id || yaNorm})`;
+        const nextRemarks = item.extraRemark
+          ? existing.remarks && !existing.remarks.includes(item.extraRemark)
+            ? `${existing.remarks} | ${item.extraRemark}`
+            : item.extraRemark
+          : existing.remarks || `Updated from Monthly Control Sheet (${formatYearMonthShort(selectedMonth)})`;
 
         updatesToRun.push({
           id: existing.id,
@@ -812,64 +1207,48 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
             jobId: existing.jobId,
             clientId: existing.clientId,
             clientName: existing.clientName,
-            paymentType: 'CP204 Instalment',
-            ya: existing.ya || yaNorm,
+            paymentType: existing.paymentType,
+            ya: existing.ya || item.ya,
             referenceCaseNo:
               !existing.referenceCaseNo ||
-              /^CP204 Instalment #\d{2}\/1[12]$/i.test(existing.referenceCaseNo.trim())
+              /^CP(?:204|500) Instalment #\d{2}\/\d{2}$/i.test(existing.referenceCaseNo.trim())
                 ? refLabel
                 : existing.referenceCaseNo,
-            dueDate: instalment.dueDate || existing.dueDate || '',
+            dueDate: item.dueDate || existing.dueDate || '',
             amountDue: nextAmountDue,
             amountPaid: nextAmountPaid,
             paymentDate: nextPaymentDate,
             paymentReference: nextPaymentRef,
-            verificationStatus:
-              existing.verificationStatus === 'Rejected / Mismatch'
-                ? 'Not Verified'
-                : existing.verificationStatus || 'Not Verified',
-            followUpStatus: nextFollowUp,
-            pic: existing.pic || pic,
+            verificationStatus: nextVerificationStatus,
+            followUpStatus: nextFollowUpStatus,
+            pic: existing.pic || item.pic,
             remarks: nextRemarks,
           },
         });
       } else {
-        const nextAmountDue = Math.max(0, Math.round(safeNum(instalment.amountDue) * 100) / 100);
-        const nextAmountPaid = Math.max(0, Math.round(safeNum(instalment.amountPaid) * 100) / 100);
-        // Do not create RM 0 Nil records in Tax Payment Monitor
-        if (nextAmountDue <= 0.005 && nextAmountPaid <= 0.005) continue;
+        // Do not create RM 0 Nil rows in Tax Payment Monitor
+        if (!item.markVerified && nextAmountDue <= 0.005 && nextAmountPaid <= 0.005) continue;
 
         maxSeq += 1;
         const nextPaymentId = `TAXPAY-${String(maxSeq).padStart(4, '0')}`;
-        const nextPaymentDate =
-          nextAmountPaid > 0 ? (instalment.paymentDate || '').trim() : '';
-        const nextPaymentRef =
-          nextAmountPaid > 0 ? (instalment.paymentReference || '').trim() : '';
-        const nextFollowUp = deriveTaxPaymentFollowUp(
-          nextAmountDue,
-          nextAmountPaid,
-          instalment.dueDate || '',
-          todayStr
-        );
-
         createsToRun.push({
           paymentId: nextPaymentId,
-          clientId,
-          clientName,
-          paymentType: 'CP204 Instalment',
-          ya: yaNorm,
+          clientId: item.clientId,
+          clientName: item.clientName,
+          paymentType: item.paymentType,
+          ya: item.ya,
           referenceCaseNo: refLabel,
-          dueDate: instalment.dueDate || '',
+          dueDate: item.dueDate || '',
           amountDue: nextAmountDue,
           amountPaid: nextAmountPaid,
           paymentDate: nextPaymentDate,
           paymentReference: nextPaymentRef,
-          verificationStatus: 'Not Verified',
-          followUpStatus: nextFollowUp,
-          pic,
+          verificationStatus: nextVerificationStatus,
+          followUpStatus: nextFollowUpStatus,
+          pic: item.pic,
           remarks:
-            extraRemark ||
-            `Synced from CP204 Monthly Instalment Sheet (${record.cp204Id || yaNorm})`,
+            item.extraRemark ||
+            `Recorded via Monthly Control Sheet (${formatYearMonthShort(selectedMonth)})`,
         });
       }
     }
@@ -891,37 +1270,72 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     };
   };
 
-  const applyInlineEditToInstalment = (
-    inst: Cp204Instalment,
-    edit: InlineRowEdit
-  ): Cp204Instalment => {
-    const amountDue = Math.max(0, safeNum(inst.amountDue));
+  /**
+   * Syncs CP204 instalment edit(s) back to `Cp204Record.instalments`.
+   */
+  const syncBackToCp204Record = async (
+    rec: Cp204Record,
+    baseSchedule: Cp204Instalment[],
+    patchesByInstNo: Map<
+      number,
+      {
+        amountPaid: number;
+        paymentDate: string;
+        paymentReference: string;
+        paymentVerified?: 'Yes' | 'No';
+        followUpStatus: string;
+        remarkTag?: string;
+      }
+    >
+  ) => {
+    const nextInstalments = baseSchedule.map((inst) => {
+      const p = patchesByInstNo.get(inst.instalmentNo);
+      if (!p) return inst;
+      const due = Math.max(0, safeNum(inst.amountDue));
+      const paid = Math.max(0, Math.round(safeNum(p.amountPaid) * 100) / 100);
+      const nextOut = Math.max(0, Math.round((due - paid) * 100) / 100);
+      const nextDate = paid > 0 ? p.paymentDate.trim() : '';
+      const nextRef = paid > 0 ? p.paymentReference.trim() : '';
+      let nextRemarks = inst.remarks || '';
+      if (p.remarkTag) {
+        const cleaned = nextRemarks
+          .replace(/\|?\s*Lump-Sum\s*#\d{1,2}-\d{1,2}\s*\([^)]*\)/gi, '')
+          .trim();
+        nextRemarks = cleaned ? `${cleaned} | ${p.remarkTag}` : p.remarkTag;
+      }
+
+      return {
+        ...inst,
+        amountPaid: paid,
+        outstandingAmount: nextOut,
+        paymentDate: nextDate,
+        paymentReference: nextRef,
+        paymentVerified:
+          p.paymentVerified !== undefined
+            ? p.paymentVerified
+            : paid > 0 && nextDate
+            ? inst.paymentVerified
+            : 'No',
+        followUpStatus: p.followUpStatus,
+        remarks: nextRemarks.slice(0, 500),
+      };
+    });
+
+    await saveCp204(buildCp204SavePayloadFromRecord(rec, nextInstalments), rec.id);
+  };
+
+  // Save a single inline edited row
+  const handleSaveSingleRow = async (row: MonthlyControlRow) => {
+    const edit = editsByRowKey[row.rowKey];
+    if (!edit || isReadOnly || row.isLhdnVerified) return;
+
     const amountPaid = Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100);
     const paymentDate = (edit.paymentDate || '').trim();
     const paymentReference = (edit.paymentReference || '').trim();
-    const outstandingAmount = Math.max(0, Math.round((amountDue - amountPaid) * 100) / 100);
 
-    return {
-      ...inst,
-      amountPaid,
-      outstandingAmount,
-      paymentDate,
-      paymentReference,
-      paymentVerified: amountPaid > 0 && paymentDate ? inst.paymentVerified : 'No',
-      followUpStatus: edit.status,
-    };
-  };
-
-  // Save a single edited row
-  const handleSaveSingleRow = async (row: MonthlyInstalmentRow) => {
-    const edit = editsByRowKey[row.rowKey];
-    if (!edit || isReadOnly) return;
-
-    const amountPaid = Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100);
-    const paymentDate = (edit.paymentDate || '').trim();
     if (amountPaid > 0 && !paymentDate) {
       showToast(
-        `${row.companyName} (#${row.instalment.instalmentNo}): Payment Date is required when Amount Paid > 0.`,
+        `${row.companyName} (#${row.slot.instalmentNo}): Bank-In Date is required when Amount Paid > 0.`,
         'warning',
         3600
       );
@@ -930,43 +1344,54 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
 
     setSavingRowKeys((prev) => ({ ...prev, [row.rowKey]: true }));
     try {
-      const updatedInst = applyInlineEditToInstalment(row.instalment, edit);
-      const nextSchedule = row.schedule.map((s) =>
-        s.instalmentNo === row.instalment.instalmentNo ? updatedInst : s
-      );
-
-      await saveCp204(buildCp204SavePayloadFromRecord(row.record, nextSchedule), row.record.id);
-
-      const syncRes = await syncInstalmentsToTaxPaymentMonitor(
+      await persistTaxPaymentRows(
         [
           {
-            record: row.record,
-            client: row.client,
-            instalment: updatedInst,
+            paymentType: row.paymentType,
+            clientId: row.clientId,
+            clientName: row.companyName,
+            ya: row.ya,
+            pic: row.pic,
+            instalmentNo: row.slot.instalmentNo,
             totalInstalments: row.totalInstalments,
+            dueDate: row.slot.dueDate,
+            amountDue: row.amountDue,
+            amountPaid,
+            paymentDate,
+            paymentReference,
+            existingTaxPayment: row.matchedTaxPayment,
           },
         ],
-        `Synced CP204 Monthly Sheet update for ${row.companyName} YA ${row.ya} #${row.instalment.instalmentNo}`
+        `Monthly Control Sheet update: ${row.companyName} YA ${row.ya} #${row.slot.instalmentNo}`
       );
 
-      clearRowEdit(row.rowKey);
+      // Sync unverified payment update back to CP204 record's instalments array
+      if (row.cp204Record && row.cp204FullSchedule.length > 0) {
+        const patches = new Map([
+          [
+            row.slot.instalmentNo,
+            {
+              amountPaid,
+              paymentDate,
+              paymentReference,
+              followUpStatus: edit.status,
+            },
+          ],
+        ]);
+        await syncBackToCp204Record(row.cp204Record, row.cp204FullSchedule, patches);
+      }
 
-      const syncNote =
-        syncRes.skippedVerified > 0
-          ? ' (Tax Payment Monitor row already Verified/LHDN Done — left untouched)'
-          : syncRes.updated > 0
-          ? ' & updated Tax Payment Monitor'
-          : syncRes.created > 0
-          ? ' & added to Tax Payment Monitor'
-          : '';
+      clearRowEdit(row.rowKey);
       showToast(
-        `Saved ${row.companyName} (#${row.instalment.instalmentNo})${syncNote}.`,
+        `Saved ${row.companyName} (#${row.slot.instalmentNo})${
+          row.cp204Record ? ' & synced to CP204 schedule' : ''
+        }.`,
         'success',
-        3200
+        3000
       );
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to save instalment update.',
+        err instanceof Error ? err.message : 'Failed to save payment update.',
         'error',
         4000
       );
@@ -979,17 +1404,16 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     }
   };
 
-  // Save all dirty inline edits in one batch (grouped safely by CP204 record)
+  // Batch save all dirty inline rows
   const handleSaveAllDirtyRows = async () => {
     if (dirtyRows.length === 0 || isReadOnly) return;
 
-    // Validate all rows first
     for (const row of dirtyRows) {
       const edit = editsByRowKey[row.rowKey];
       const amountPaid = Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100);
       if (amountPaid > 0 && !(edit.paymentDate || '').trim()) {
         showToast(
-          `${row.companyName} (#${row.instalment.instalmentNo}): Payment Date is required when Amount Paid > 0.`,
+          `${row.companyName} (#${row.slot.instalmentNo}): Bank-In Date is required when Amount Paid > 0.`,
           'warning',
           4000
         );
@@ -999,65 +1423,82 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
 
     setSavingAll(true);
     try {
-      // Group edits by CP204 record ID
-      const byRecordId = new Map<string, MonthlyInstalmentRow[]>();
-      for (const row of dirtyRows) {
-        const list = byRecordId.get(row.record.id) || [];
-        list.push(row);
-        byRecordId.set(row.record.id, list);
-      }
+      const taxItems = dirtyRows.map((row) => {
+        const edit = editsByRowKey[row.rowKey];
+        return {
+          paymentType: row.paymentType,
+          clientId: row.clientId,
+          clientName: row.companyName,
+          ya: row.ya,
+          pic: row.pic,
+          instalmentNo: row.slot.instalmentNo,
+          totalInstalments: row.totalInstalments,
+          dueDate: row.slot.dueDate,
+          amountDue: row.amountDue,
+          amountPaid: Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100),
+          paymentDate: (edit.paymentDate || '').trim(),
+          paymentReference: (edit.paymentReference || '').trim(),
+          existingTaxPayment: row.matchedTaxPayment,
+        };
+      });
 
-      const taxSyncItems: Array<{
-        record: Cp204Record;
-        client: ClientRecord | null;
-        instalment: Cp204Instalment;
-        totalInstalments: number;
-      }> = [];
-
-      for (const [, recRows] of byRecordId.entries()) {
-        const first = recRows[0];
-        const editedByInstNo = new Map<number, Cp204Instalment>();
-        for (const r of recRows) {
-          const updatedInst = applyInlineEditToInstalment(r.instalment, editsByRowKey[r.rowKey]);
-          editedByInstNo.set(r.instalment.instalmentNo, updatedInst);
-          taxSyncItems.push({
-            record: r.record,
-            client: r.client,
-            instalment: updatedInst,
-            totalInstalments: r.totalInstalments,
-          });
-        }
-        const nextSchedule = first.schedule.map(
-          (s) => editedByInstNo.get(s.instalmentNo) || s
-        );
-        await saveCp204(
-          buildCp204SavePayloadFromRecord(first.record, nextSchedule),
-          first.record.id
-        );
-      }
-
-      const syncRes = await syncInstalmentsToTaxPaymentMonitor(
-        taxSyncItems,
-        `CP204 Monthly Instalment Sheet batch save (${formatYearMonthLabel(selectedMonth)}, ${
+      const tpRes = await persistTaxPaymentRows(
+        taxItems,
+        `Monthly Control Sheet batch save (${formatYearMonthShort(selectedMonth)}, ${
           dirtyRows.length
-        } instalment(s))`
+        } item(s))`
       );
 
-      setEditsByRowKey({});
+      // Group CP204 rows by cp204Record.id and sync back to each CP204 record once
+      const cp204Groups = new Map<
+        string,
+        {
+          rec: Cp204Record;
+          baseSchedule: Cp204Instalment[];
+          patches: Map<
+            number,
+            {
+              amountPaid: number;
+              paymentDate: string;
+              paymentReference: string;
+              followUpStatus: string;
+            }
+          >;
+        }
+      >();
 
-      const parts: string[] = [`Saved ${dirtyRows.length} instalment(s)`];
-      if (syncRes.updated > 0 || syncRes.created > 0) {
-        parts.push(
-          `Tax Payment Monitor: ${syncRes.updated} updated, ${syncRes.created} created`
-        );
+      for (const row of dirtyRows) {
+        if (!row.cp204Record || row.cp204FullSchedule.length === 0) continue;
+        const edit = editsByRowKey[row.rowKey];
+        const grp = cp204Groups.get(row.cp204Record.id) || {
+          rec: row.cp204Record,
+          baseSchedule: row.cp204FullSchedule,
+          patches: new Map(),
+        };
+        grp.patches.set(row.slot.instalmentNo, {
+          amountPaid: Math.max(0, Math.round(safeNum(edit.amountPaid) * 100) / 100),
+          paymentDate: (edit.paymentDate || '').trim(),
+          paymentReference: (edit.paymentReference || '').trim(),
+          followUpStatus: edit.status,
+        });
+        cp204Groups.set(row.cp204Record.id, grp);
       }
-      if (syncRes.skippedVerified > 0) {
-        parts.push(`${syncRes.skippedVerified} LHDN Done row(s) preserved`);
+
+      for (const grp of cp204Groups.values()) {
+        await syncBackToCp204Record(grp.rec, grp.baseSchedule, grp.patches);
       }
-      showToast(parts.join(' · '), 'success', 4200);
+
+      setEditsByRowKey({});
+      showToast(
+        `Saved ${dirtyRows.length} instalment(s) (${tpRes.updated} updated, ${tpRes.created} created${
+          cp204Groups.size > 0 ? ` · synced ${cp204Groups.size} CP204 schedule(s)` : ''
+        }).`,
+        'success',
+        4000
+      );
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to save monthly sheet changes.',
+        err instanceof Error ? err.message : 'Failed to save changes.',
         'error',
         4200
       );
@@ -1066,28 +1507,28 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     }
   };
 
-  // Open quick Lump-Sum modal for a row (e.g. #6-#11)
-  const handleOpenLumpSumModal = (row: MonthlyInstalmentRow) => {
+  // Quick Lump-Sum Modal open & apply
+  const handleOpenLumpSumModal = (row: MonthlyControlRow) => {
     const sorted = [...row.schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
-    const clickedNo = row.instalment.instalmentNo;
+    const clickedNo = row.slot.instalmentNo;
     const unpaidFromClicked = sorted.filter(
       (s) =>
         s.instalmentNo >= clickedNo &&
         Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid)) > 0.005
     );
+    const defaultFromNo = row.lumpSumRange?.startNo || clickedNo;
     const defaultToNo =
       row.lumpSumRange?.endNo ||
       (unpaidFromClicked.length > 0
         ? unpaidFromClicked[unpaidFromClicked.length - 1].instalmentNo
         : sorted[sorted.length - 1]?.instalmentNo || clickedNo);
-    const defaultFromNo = row.lumpSumRange?.startNo || clickedNo;
 
-    const rangeRows = sorted.filter(
+    const rangeSlots = sorted.filter(
       (s) => s.instalmentNo >= defaultFromNo && s.instalmentNo <= defaultToNo
     );
     const defaultTotal =
       Math.round(
-        rangeRows.reduce((sum, s) => {
+        rangeSlots.reduce((sum, s) => {
           const out = Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid));
           return sum + (out > 0.005 ? out : safeNum(s.amountDue));
         }, 0) * 100
@@ -1111,12 +1552,12 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
       if (!prev) return prev;
       const start = Math.min(nextFrom, nextTo);
       const end = Math.max(nextFrom, nextTo);
-      const rangeRows = prev.row.schedule.filter(
+      const rangeSlots = prev.row.schedule.filter(
         (s) => s.instalmentNo >= start && s.instalmentNo <= end
       );
       const nextSum =
         Math.round(
-          rangeRows.reduce((sum, s) => {
+          rangeSlots.reduce((sum, s) => {
             const out = Math.max(0, safeNum(s.amountDue) - safeNum(s.amountPaid));
             return sum + (out > 0.005 ? out : safeNum(s.amountDue));
           }, 0) * 100
@@ -1132,8 +1573,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
 
   const handleApplyLumpSum = async () => {
     if (!lumpSumModal || isReadOnly) return;
-    const { row, fromNo, toNo, paymentDate, paymentReference, totalAmount, status } =
-      lumpSumModal;
+    const { row, fromNo, toNo, paymentDate, paymentReference, totalAmount, status } = lumpSumModal;
     const cleanDate = paymentDate.trim();
     const cleanRef = paymentReference.trim();
     const totalNum = Math.max(0, Math.round(safeNum(totalAmount) * 100) / 100);
@@ -1148,86 +1588,105 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     }
 
     const sortedSchedule = [...row.schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
-    const targetRows = sortedSchedule.filter(
+    const targetSlots = sortedSchedule.filter(
       (s) => s.instalmentNo >= fromNo && s.instalmentNo <= toNo
     );
-    if (targetRows.length === 0) {
+    if (targetSlots.length === 0) {
       showToast('No instalments found in the selected range.', 'warning', 3000);
       return;
     }
 
-    const allocationMap = allocateLumpSumAcrossRows(targetRows, totalNum);
+    const allocationMap = allocateLumpSumAcrossSlots(targetSlots, totalNum);
     const rangeTag =
       fromNo === toNo
         ? `Instalment #${fromNo} (${formatCurrencyRM(totalNum)})`
         : `Lump-Sum #${fromNo}-${toNo} (${formatCurrencyRM(totalNum)})`;
 
-    const updatedInstalmentsByNo = new Map<number, Cp204Instalment>();
-    for (const inst of targetRows) {
-      const allocPaid = allocationMap.get(inst.instalmentNo) ?? 0;
-      const due = Math.max(0, safeNum(inst.amountDue));
-      const nextOut = Math.max(0, Math.round((due - allocPaid) * 100) / 100);
-      const cleanedOldRemark = (inst.remarks || '')
-        .replace(/\|?\s*Lump-Sum\s*#\d{1,2}-\d{1,2}\s*\([^)]*\)/gi, '')
-        .trim();
-      const nextRemark = cleanedOldRemark ? `${cleanedOldRemark} | ${rangeTag}` : rangeTag;
-
-      updatedInstalmentsByNo.set(inst.instalmentNo, {
-        ...inst,
-        amountPaid: allocPaid,
-        outstandingAmount: nextOut,
-        paymentDate: allocPaid > 0 ? cleanDate : inst.paymentDate,
-        paymentReference: allocPaid > 0 ? cleanRef : inst.paymentReference,
-        followUpStatus: status,
-        remarks: nextRemark.slice(0, 500),
-      });
-    }
-
-    const nextSchedule = row.schedule.map(
-      (s) => updatedInstalmentsByNo.get(s.instalmentNo) || s
-    );
-
     setLumpSumModal((prev) => (prev ? { ...prev, saving: true } : prev));
     try {
-      await saveCp204(buildCp204SavePayloadFromRecord(row.record, nextSchedule), row.record.id);
+      const taxItems = targetSlots.map((slot) => {
+        const allocPaid = allocationMap.get(slot.instalmentNo) ?? 0;
+        const matchedTp = findMatchingTaxPayment(
+          row.clientId,
+          row.paymentType,
+          row.ya,
+          slot.instalmentNo,
+          slot.dueDate
+        );
+        return {
+          paymentType: row.paymentType,
+          clientId: row.clientId,
+          clientName: row.companyName,
+          ya: row.ya,
+          pic: row.pic,
+          instalmentNo: slot.instalmentNo,
+          totalInstalments: row.totalInstalments,
+          dueDate: slot.dueDate,
+          amountDue: slot.amountDue,
+          amountPaid: allocPaid,
+          paymentDate: allocPaid > 0 ? cleanDate : '',
+          paymentReference: allocPaid > 0 ? cleanRef : '',
+          existingTaxPayment: matchedTp,
+          extraRemark: rangeTag,
+        };
+      });
 
-      const syncItems = Array.from(updatedInstalmentsByNo.values()).map((inst) => ({
-        record: row.record,
-        client: row.client,
-        instalment: inst,
-        totalInstalments: row.totalInstalments,
-        extraRemark: rangeTag,
-      }));
-
-      const syncRes = await syncInstalmentsToTaxPaymentMonitor(
-        syncItems,
-        `CP204 Lump-Sum ${row.companyName} YA ${row.ya} (#${fromNo}-#${toNo}, ${formatCurrencyRM(
+      const tpRes = await persistTaxPaymentRows(
+        taxItems,
+        `Monthly Control Sheet Lump-Sum ${row.companyName} YA ${row.ya} (#${fromNo}-#${toNo}, ${formatCurrencyRM(
           totalNum
         )})`
       );
 
-      // Clear any pending inline edits for affected rows on this record
-      setEditsByRowKey((prev) => {
-        const copy = { ...prev };
-        for (const instNo of updatedInstalmentsByNo.keys()) {
-          delete copy[`${row.record.id}::${instNo}`];
+      // Sync unverified CP204 slots back to CP204Record.instalments
+      if (row.cp204Record && row.cp204FullSchedule.length > 0) {
+        const patches = new Map<
+          number,
+          {
+            amountPaid: number;
+            paymentDate: string;
+            paymentReference: string;
+            followUpStatus: string;
+            remarkTag: string;
+          }
+        >();
+        for (const slot of targetSlots) {
+          const matchedTp = findMatchingTaxPayment(
+            row.clientId,
+            row.paymentType,
+            row.ya,
+            slot.instalmentNo,
+            slot.dueDate
+          );
+          if (isTaxPaymentVerified(matchedTp)) continue;
+          const allocPaid = allocationMap.get(slot.instalmentNo) ?? 0;
+          patches.set(slot.instalmentNo, {
+            amountPaid: allocPaid,
+            paymentDate: allocPaid > 0 ? cleanDate : '',
+            paymentReference: allocPaid > 0 ? cleanRef : '',
+            followUpStatus: status,
+            remarkTag: rangeTag,
+          });
         }
-        return copy;
-      });
+        if (patches.size > 0) {
+          await syncBackToCp204Record(row.cp204Record, row.cp204FullSchedule, patches);
+        }
+      }
 
+      clearRowEdit(row.rowKey);
       setLumpSumModal(null);
 
-      const msgParts = [
+      const parts = [
         `Applied ${rangeTag} for ${row.companyName}`,
-        `Tax Payment Monitor: ${syncRes.updated} updated, ${syncRes.created} created`,
+        `${tpRes.updated} updated, ${tpRes.created} created`,
       ];
-      if (syncRes.skippedVerified > 0) {
-        msgParts.push(`${syncRes.skippedVerified} LHDN Done row(s) preserved`);
+      if (tpRes.skippedVerified > 0) {
+        parts.push(`${tpRes.skippedVerified} LHDN Done row(s) preserved`);
       }
-      showToast(msgParts.join(' · '), 'success', 4500);
+      showToast(parts.join(' · '), 'success', 4200);
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to apply lump-sum update.',
+        err instanceof Error ? err.message : 'Failed to apply lump-sum allocation.',
         'error',
         4200
       );
@@ -1235,10 +1694,101 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     }
   };
 
+  // Quick LHDN Done Verification Modal
+  const handleOpenVerifyModal = (row: MonthlyControlRow) => {
+    const edit = getEffectiveEdit(row);
+    const defaultAmt =
+      safeNum(edit.amountPaid) > 0
+        ? safeNum(edit.amountPaid).toFixed(2)
+        : row.amountDue > 0
+        ? row.amountDue.toFixed(2)
+        : '';
+    setVerifyModal({
+      row,
+      amountPaid: defaultAmt,
+      paymentDate: edit.paymentDate.trim() || row.paymentDate || todayStr,
+      paymentReference: edit.paymentReference.trim() || row.paymentReference || '',
+      saving: false,
+    });
+  };
+
+  const handleConfirmVerifyLhdnDone = async () => {
+    if (!verifyModal || isReadOnly) return;
+    const { row, amountPaid, paymentDate, paymentReference } = verifyModal;
+    const paidNum = Math.max(0, Math.round(safeNum(amountPaid) * 100) / 100);
+    const cleanDate = paymentDate.trim();
+    const cleanRef = paymentReference.trim();
+
+    if (paidNum <= 0 || !cleanDate || !cleanRef) {
+      showToast(
+        'Amount Paid (> 0), Payment Date, and FPX / ByrHASiL Receipt Ref are all required to mark LHDN Done.',
+        'warning',
+        3800
+      );
+      return;
+    }
+
+    setVerifyModal((prev) => (prev ? { ...prev, saving: true } : prev));
+    try {
+      await persistTaxPaymentRows(
+        [
+          {
+            paymentType: row.paymentType,
+            clientId: row.clientId,
+            clientName: row.companyName,
+            ya: row.ya,
+            pic: row.pic,
+            instalmentNo: row.slot.instalmentNo,
+            totalInstalments: row.totalInstalments,
+            dueDate: row.slot.dueDate,
+            amountDue: row.amountDue,
+            amountPaid: paidNum,
+            paymentDate: cleanDate,
+            paymentReference: cleanRef,
+            existingTaxPayment: row.matchedTaxPayment,
+            markVerified: true,
+          },
+        ],
+        `Verified Paid (LHDN Done): ${row.companyName} YA ${row.ya} #${row.slot.instalmentNo}`
+      );
+
+      if (row.cp204Record && row.cp204FullSchedule.length > 0) {
+        const patches = new Map([
+          [
+            row.slot.instalmentNo,
+            {
+              amountPaid: paidNum,
+              paymentDate: cleanDate,
+              paymentReference: cleanRef,
+              paymentVerified: 'Yes' as const,
+              followUpStatus: 'Paid/Remitted',
+            },
+          ],
+        ]);
+        await syncBackToCp204Record(row.cp204Record, row.cp204FullSchedule, patches);
+      }
+
+      clearRowEdit(row.rowKey);
+      setVerifyModal(null);
+      showToast(
+        `Marked ${row.companyName} (#${row.slot.instalmentNo}) as Paid to LHDN Done.`,
+        'success',
+        3200
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to mark payment as LHDN Done.',
+        'error',
+        4000
+      );
+      setVerifyModal((prev) => (prev ? { ...prev, saving: false } : prev));
+    }
+  };
+
   // Export Monthly Sheet (.xlsx) in exact column order:
   // Month, YA, YE, Company Name, Tax No., No., Amount, BANK IN, PIC
   const handleExportMonthlySheet = () => {
-    const monthLabel = formatYearMonthLabel(selectedMonth);
+    const monthLabel = formatYearMonthShort(selectedMonth);
     const cols = [
       { key: 'month', label: 'Month' },
       { key: 'ya', label: 'YA' },
@@ -1285,8 +1835,8 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     });
 
     exportToExcel(
-      `CP204_Monthly_Instalment_Sheet_${selectedMonth}`,
-      `CP204 ${monthLabel}`,
+      `Monthly_Payment_Control_Sheet_${selectedMonth}`,
+      `Control ${monthLabel}`,
       cols,
       exportRows
     );
@@ -1297,12 +1847,12 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
     );
   };
 
-  const monthLabel = formatYearMonthLabel(selectedMonth);
+  const monthLabel = formatYearMonthShort(selectedMonth);
 
   return (
-    <div className="space-y-3.5">
-      {/* Compact Monthly Control Summary Cards (Click to Filter by Status) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className="space-y-3">
+      {/* 4-Card Monthly Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
           type="button"
           onClick={() => setStatusFilter('')}
@@ -1312,8 +1862,8 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Due in {monthLabel}
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            DUE THIS MONTH ({monthLabel})
           </div>
           <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-slate-900">
             {formatCurrencyRM(kpis.totalDue)}
@@ -1334,14 +1884,14 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
               : 'border-slate-200 hover:border-emerald-300'
           }`}
         >
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
-            Paid / Remitted
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+            PAID TO LHDN DONE
           </div>
           <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-emerald-700">
-            {formatCurrencyRM(kpis.paidAmt)}
+            {formatCurrencyRM(kpis.lhdnDoneAmt)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {kpis.paidCount} paid · {kpis.lhdnDoneCount} LHDN Done
+          <div className="text-[11px] text-sky-700 mt-0.5 font-mono">
+            Client Paid {formatCurrencyRM(kpis.paidAmt)} ({kpis.lhdnDoneCount} verified)
           </div>
         </button>
 
@@ -1354,8 +1904,8 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
               : 'border-slate-200 hover:border-amber-300'
           }`}
         >
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">
-            Pending Follow-Up
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+            PENDING FOLLOW-UP
           </div>
           <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-amber-700">
             {formatCurrencyRM(kpis.pendingAmt)}
@@ -1376,8 +1926,8 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
               : 'border-slate-200 hover:border-rose-300'
           }`}
         >
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-rose-700">
-            Overdue / Nil
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-700">
+            OVERDUE / NIL
           </div>
           <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-rose-700">
             {formatCurrencyRM(kpis.overdueAmt)}
@@ -1388,15 +1938,15 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
         </button>
       </div>
 
-      {/* Excel Control Sheet Toolbar */}
+      {/* Control Sheet Toolbar */}
       <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Month Selector with Prev / Next / Today */}
+          {/* Month Switcher */}
           <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 overflow-hidden">
             <button
               type="button"
               onClick={() => setSelectedMonth((m) => shiftYearMonth(m, -1))}
-              className="px-2 py-1.5 text-slate-600 hover:bg-slate-200/70 transition-colors"
+              className="px-2 py-1.5 text-slate-600 hover:bg-slate-200/70 transition-colors cursor-pointer"
               title="Previous Month"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -1407,13 +1957,13 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
               onChange={(e) => {
                 if (e.target.value) setSelectedMonth(e.target.value);
               }}
-              aria-label="Select Instalment Month"
+              aria-label="Select Monthly Control Sheet Month"
               className="px-2 py-1 text-xs font-semibold font-mono bg-white text-slate-900 border-x border-slate-200 focus:outline-none"
             />
             <button
               type="button"
               onClick={() => setSelectedMonth((m) => shiftYearMonth(m, 1))}
-              className="px-2 py-1.5 text-slate-600 hover:bg-slate-200/70 transition-colors"
+              className="px-2 py-1.5 text-slate-600 hover:bg-slate-200/70 transition-colors cursor-pointer"
               title="Next Month"
             >
               <ChevronRight className="w-3.5 h-3.5" />
@@ -1424,11 +1974,27 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
             <button
               type="button"
               onClick={() => setSelectedMonth(currentMonthStr)}
-              className="px-2 py-1.5 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md"
+              className="px-2 py-1.5 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md cursor-pointer"
             >
-              This Month ({formatYearMonthLabel(currentMonthStr)})
+              This Month ({formatYearMonthShort(currentMonthStr)})
             </button>
           )}
+
+          {/* Type Filter */}
+          <select
+            value={typeFilter}
+            onChange={(e) =>
+              setTypeFilter(
+                e.target.value as 'all' | 'CP204 Instalment' | 'CP500 Instalment'
+              )
+            }
+            aria-label="Filter by Instalment Type"
+            className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+          >
+            <option value="all">CP204 &amp; CP500</option>
+            <option value="CP204 Instalment">CP204 Only</option>
+            <option value="CP500 Instalment">CP500 Only</option>
+          </select>
 
           {/* Search */}
           <div className="relative">
@@ -1438,7 +2004,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search company, TIN, ref..."
-              className="pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-md w-48 sm:w-56 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+              className="pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-md w-44 sm:w-52 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
             />
             {search && (
               <button
@@ -1472,29 +2038,30 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
             className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
           >
             <option value="">All Statuses</option>
-            {MONTHLY_SHEET_STATUS_OPTIONS.map((st) => (
+            {MONTHLY_CONTROL_STATUS_OPTIONS.map((st) => (
               <option key={st} value={st}>
                 {st}
               </option>
             ))}
           </select>
 
-          {(picFilter || statusFilter || search.trim()) && (
+          {(typeFilter !== 'all' || picFilter || statusFilter || search.trim()) && (
             <button
               type="button"
               onClick={() => {
+                setTypeFilter('all');
                 setPicFilter('');
                 setStatusFilter('');
                 setSearch('');
               }}
-              className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline"
+              className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
             >
               Reset
             </button>
           )}
         </div>
 
-        {/* Right Actions: Save All & Export */}
+        {/* Right Actions */}
         <div className="flex flex-wrap items-center gap-2">
           {!isReadOnly && dirtyRows.length > 0 && (
             <>
@@ -1514,7 +2081,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                {savingAll ? 'Saving & Syncing...' : `Save All Changes (${dirtyRows.length})`}
+                {savingAll ? 'Saving...' : `Save All Changes (${dirtyRows.length})`}
               </button>
             </>
           )}
@@ -1531,55 +2098,55 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
         </div>
       </div>
 
-      {/* Helper Banner */}
-      <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+      {/* Info Line */}
+      <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
         <span>
-          Showing <strong className="text-slate-900">{filteredRows.length}</strong> of{' '}
-          <strong className="text-slate-900">{monthRows.length}</strong> active CP204 instalment
-          {monthRows.length === 1 ? '' : 's'} due in{' '}
-          <strong className="text-slate-900">{monthLabel}</strong>. Inline saves automatically
-          update the CP204 schedule and sync unverified rows to Tax Payment Monitor (rows already
-          marked <strong className="text-emerald-700">LHDN Done</strong> are never overwritten).
+          Live monthly view for <strong className="text-slate-900">{monthLabel}</strong> derived
+          directly from active CP204 &amp; CP500 schedules merged with recorded tax payments —{' '}
+          <strong className="text-slate-900">{filteredRows.length}</strong> of{' '}
+          <strong className="text-slate-900">{monthRows.length}</strong> shown. Saving inline edits,
+          Lump-Sum allocations, or LHDN Done automatically updates both Tax Payment Monitor and the
+          client&apos;s CP204 instalment schedule.
         </span>
       </div>
 
       {/* Excel-Style Monthly Control Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="max-h-[calc(100vh-120px)] overflow-auto relative">
+        <div className="max-h-[calc(100vh-140px)] overflow-auto relative">
           <table className="w-full text-xs border-collapse">
             <thead className="sticky top-0 z-20 bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[78px]">
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[76px]">
                   Month
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[54px]">
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[52px]">
                   YA
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[54px]">
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[52px]">
                   YE
                 </th>
                 <th className="sticky left-0 z-30 bg-slate-100 px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[200px] max-w-[240px] shadow-[inset_-1px_0_0_#e2e8f0]">
                   Company Name
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[116px]">
-                  Tax No. (TIN)
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[114px]">
+                  Tax No.
                 </th>
-                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[74px]">
+                <th className="px-2 py-2 text-center font-semibold whitespace-nowrap w-[72px]">
                   No.
                 </th>
-                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap min-w-[138px]">
-                  Amount (RM)
+                <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap min-w-[136px]">
+                  Amount
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[235px]">
-                  Bank-In (Date &amp; Ref)
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[238px]">
+                  BANK IN
                 </th>
                 <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap min-w-[146px]">
                   Status
                 </th>
-                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[84px]">
+                <th className="px-2.5 py-2 text-left font-semibold whitespace-nowrap w-[80px]">
                   PIC
                 </th>
-                <th className="sticky right-0 z-30 bg-slate-100 px-2.5 py-2 text-right font-semibold whitespace-nowrap border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[136px]">
+                <th className="sticky right-0 z-30 bg-slate-100 px-2.5 py-2 text-right font-semibold whitespace-nowrap border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[178px]">
                   Action
                 </th>
               </tr>
@@ -1589,23 +2156,24 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                 <tr>
                   <td colSpan={11} className="px-4 py-12 text-center text-slate-500">
                     {monthRows.length === 0
-                      ? `No active in-scope CP204 instalments are due in ${monthLabel}. Use the month arrows above to switch months.`
-                      : 'No instalments match the current PIC, Status, or Search filter.'}
+                      ? `No active CP204 / CP500 instalments are due in ${monthLabel}. Use the month switcher above to inspect another month.`
+                      : 'No rows match the current Type, PIC, Status, or Search filter.'}
                   </td>
                 </tr>
               ) : (
                 filteredRows.map((row) => {
-                  const isDirty = Boolean(editsByRowKey[row.rowKey]);
+                  const isDirty = Boolean(editsByRowKey[row.rowKey]) && !row.isLhdnVerified;
                   const isSaving = Boolean(savingRowKeys[row.rowKey]) || savingAll;
                   const edit = getEffectiveEdit(row);
                   const editPaidNum = Math.max(0, safeNum(edit.amountPaid));
-                  const missingDateWarning = editPaidNum > 0 && !edit.paymentDate.trim();
+                  const missingDateWarning =
+                    !row.isLhdnVerified && editPaidNum > 0 && !edit.paymentDate.trim();
 
                   const clientAlertLookup = {
                     clientDocId: row.client?.id,
                     clientId: row.clientId,
                     clientName: row.companyName,
-                    fallbackStatus: row.client?.clientStatus || row.record.status,
+                    fallbackStatus: row.client?.clientStatus || row.cp204Record?.status,
                   };
                   const clientNameClass = getClientNameHighlightClassByLookup(
                     clients,
@@ -1622,14 +2190,18 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                     <tr
                       key={row.rowKey}
                       className={`group align-top transition-colors ${
-                        isDirty ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/80'
+                        row.isLhdnVerified
+                          ? 'bg-emerald-50/20 hover:bg-emerald-50/40'
+                          : isDirty
+                          ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                          : 'hover:bg-slate-50/80'
                       }`}
                     >
                       {/* Month */}
                       <td className="px-2.5 py-2 whitespace-nowrap font-mono text-[11px] text-slate-700">
-                        <div>{row.monthLabel}</div>
+                        <div className="font-semibold">{row.monthLabel}</div>
                         <div className="text-[10px] text-slate-400">
-                          Due {formatDateDDMMYYYY(row.instalment.dueDate)}
+                          {formatDateDDMMYYYY(row.slot.dueDate)}
                         </div>
                       </td>
 
@@ -1638,7 +2210,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                         {row.ya}
                       </td>
 
-                      {/* YE (month) */}
+                      {/* YE */}
                       <td className="px-2 py-2 text-center whitespace-nowrap">
                         <span
                           className="font-mono text-slate-800 font-medium"
@@ -1646,29 +2218,21 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                         >
                           {row.yeShort}
                         </span>
-                        {row.yeTwoDigit && (
-                          <div className="text-[10px] font-mono text-slate-400">
-                            {row.yeTwoDigit}
-                          </div>
-                        )}
                       </td>
 
-                      {/* Company Name (sticky left) */}
+                      {/* Company Name */}
                       <td
                         className={`sticky left-0 z-10 px-2.5 py-2 min-w-[200px] max-w-[240px] shadow-[inset_-1px_0_0_#e2e8f0] ${
-                          isDirty
+                          row.isLhdnVerified
+                            ? 'bg-emerald-50/40 group-hover:bg-emerald-50/70'
+                            : isDirty
                             ? 'bg-amber-50/90 group-hover:bg-amber-50'
                             : 'bg-white group-hover:bg-slate-50'
                         }`}
                       >
                         <button
                           type="button"
-                          onClick={() =>
-                            onOpenClientProfile(
-                              { clientId: row.clientId, clientName: row.companyName },
-                              row.client || undefined
-                            )
-                          }
+                          onClick={() => onOpenClientProfile(row.clientId, row.companyName)}
                           className={`text-left font-medium leading-snug line-clamp-2 hover:underline cursor-pointer block ${clientNameClass}`}
                           title={
                             attentionHint
@@ -1680,28 +2244,29 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                         </button>
                         <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono text-slate-400">
                           <span>{row.clientId}</span>
+                          <span
+                            className={`px-1 py-0.2 rounded font-sans font-semibold border ${
+                              row.paymentType === 'CP500 Instalment'
+                                ? 'bg-violet-50 text-violet-700 border-violet-200'
+                                : 'bg-teal-50 text-teal-800 border-teal-200'
+                            }`}
+                          >
+                            {row.paymentType === 'CP500 Instalment' ? 'CP500' : 'CP204'}
+                          </span>
                           {row.hasEffectiveRevision && (
                             <span className="px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-sans font-semibold">
-                              CP204A
-                            </span>
-                          )}
-                          {row.isDerivedSchedule && (
-                            <span
-                              className="px-1 py-0.2 rounded bg-slate-100 text-slate-500 border border-slate-200 font-sans"
-                              title="Derived from CP204 estimate; saving will materialize the monthly schedule"
-                            >
-                              Auto-Sched
+                              Rev
                             </span>
                           )}
                         </div>
                       </td>
 
-                      {/* Tax No. (TIN) */}
+                      {/* Tax No. */}
                       <td className="px-2.5 py-2 font-mono text-[11px] text-slate-700 whitespace-nowrap">
                         {row.tin || '—'}
                       </td>
 
-                      {/* No. (Instalment # or range e.g. 6-11) */}
+                      {/* No. */}
                       <td className="px-2 py-2 text-center whitespace-nowrap">
                         <span
                           className={`inline-flex items-center justify-center px-2 py-0.5 rounded font-mono text-[11px] font-semibold border ${
@@ -1714,17 +2279,17 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                               ? `Lump-sum range #${row.lumpSumRange.startNo} to #${row.lumpSumRange.endNo} (Total ${formatCurrencyRM(
                                   row.lumpSumRange.totalPaid
                                 )})`
-                              : `Instalment #${row.instalment.instalmentNo} of ${row.totalInstalments}`
+                              : `Instalment #${row.slot.instalmentNo} of ${row.totalInstalments}`
                           }
                         >
                           {row.noDisplay}
                         </span>
                         <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                          #{row.instalment.instalmentNo}/{row.totalInstalments}
+                          #{row.slot.instalmentNo}/{row.totalInstalments}
                         </div>
                       </td>
 
-                      {/* Amount (Due + Inline Amount Paid) */}
+                      {/* Amount */}
                       <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1 mb-1">
                           <span className="text-[10px] text-slate-400">Due</span>
@@ -1732,9 +2297,9 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                             {formatCurrencyRM(row.amountDue)}
                           </span>
                         </div>
-                        {isReadOnly ? (
-                          <div className="font-mono tabular-nums text-[11px] text-emerald-700">
-                            Paid: {formatCurrencyRM(row.amountPaid)}
+                        {isReadOnly || row.isLhdnVerified ? (
+                          <div className="font-mono tabular-nums text-[11px] text-emerald-700 font-semibold">
+                            Paid {formatCurrencyRM(row.amountPaid)}
                           </div>
                         ) : (
                           <div className="flex items-center justify-end gap-1">
@@ -1760,13 +2325,18 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                         )}
                       </td>
 
-                      {/* Bank-In (Payment Date & Ref) */}
+                      {/* BANK IN */}
                       <td className="px-2.5 py-1.5 whitespace-nowrap">
-                        {isReadOnly ? (
-                          <div className="font-mono text-[11px] text-slate-700">
-                            <div>{row.paymentDate ? formatDateDDMMYYYY(row.paymentDate) : '—'}</div>
+                        {isReadOnly || row.isLhdnVerified ? (
+                          <div className="font-mono text-[11px] text-slate-800">
+                            <div>
+                              {row.paymentDate ? formatDateDDMMYYYY(row.paymentDate) : '—'}
+                            </div>
                             {row.paymentReference && (
-                              <div className="text-[10px] text-slate-500 truncate max-w-[200px]">
+                              <div
+                                className="text-[10px] text-slate-500 truncate max-w-[210px]"
+                                title={row.paymentReference}
+                              >
                                 {row.paymentReference}
                               </div>
                             )}
@@ -1795,23 +2365,23 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                                   patchRowEdit(row, { paymentReference: e.target.value })
                                 }
                                 placeholder="Bank-In / FPX Ref"
-                                aria-label={`Payment Reference for ${row.companyName}`}
+                                aria-label={`Payment Ref for ${row.companyName}`}
                                 className="w-[116px] px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-200 rounded focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                               />
                             </div>
                             {missingDateWarning && (
                               <span className="text-[10px] text-rose-600">
-                                Payment Date required
+                                Bank-In Date required
                               </span>
                             )}
                           </div>
                         )}
                       </td>
 
-                      {/* Status (Color-Coded) */}
+                      {/* Status */}
                       <td className="px-2.5 py-1.5 whitespace-nowrap">
                         <div className="flex flex-col gap-1">
-                          {isReadOnly ? (
+                          {isReadOnly || row.isLhdnVerified ? (
                             <span
                               className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] border w-fit ${getStatusSelectClasses(
                                 row.status,
@@ -1829,7 +2399,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                               value={edit.status}
                               onChange={(e) =>
                                 patchRowEdit(row, {
-                                  status: e.target.value as MonthlySheetStatus,
+                                  status: e.target.value as MonthlyControlStatus,
                                 })
                               }
                               aria-label={`Status for ${row.companyName}`}
@@ -1838,7 +2408,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                                 row.isNil
                               )}`}
                             >
-                              {MONTHLY_SHEET_STATUS_OPTIONS.map((st) => (
+                              {MONTHLY_CONTROL_STATUS_OPTIONS.map((st) => (
                                 <option key={st} value={st} className="bg-white text-slate-800">
                                   {st}
                                 </option>
@@ -1847,75 +2417,85 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                           )}
 
                           {row.isLhdnVerified && (
-                            <span
-                              className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700"
-                              title="Already marked Paid to LHDN Done (Verified) in Tax Payment Monitor — protected from auto-overwrite"
-                            >
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
                               <ShieldCheck className="w-3 h-3 shrink-0" />
-                              LHDN Done (Protected)
+                              LHDN Done
                             </span>
                           )}
                         </div>
                       </td>
 
                       {/* PIC */}
-                      <td className="px-2.5 py-2 text-slate-700 whitespace-nowrap truncate max-w-[90px]">
+                      <td className="px-2.5 py-2 text-slate-700 whitespace-nowrap truncate max-w-[84px]">
                         <span title={row.pic || '—'}>{row.pic || '—'}</span>
                       </td>
 
-                      {/* Action (sticky right) */}
+                      {/* Action */}
                       <td
                         className={`sticky right-0 z-10 px-2.5 py-1.5 text-right whitespace-nowrap border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] ${
-                          isDirty
+                          row.isLhdnVerified
+                            ? 'bg-emerald-50/40 group-hover:bg-emerald-50/70'
+                            : isDirty
                             ? 'bg-amber-50/90 group-hover:bg-amber-50'
                             : 'bg-white group-hover:bg-slate-50'
                         }`}
                       >
-                        <div className="inline-flex items-center gap-1">
-                          {!isReadOnly && isDirty && (
-                            <>
+                        {row.isLhdnVerified ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Verified
+                          </span>
+                        ) : !isReadOnly ? (
+                          <div className="inline-flex items-center gap-1">
+                            {isDirty && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isSaving}
+                                  onClick={() => void handleSaveSingleRow(row)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50 cursor-pointer"
+                                  title="Save inline edits & sync to CP204"
+                                >
+                                  <Save className="w-3 h-3" />
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSaving}
+                                  onClick={() => clearRowEdit(row.rowKey)}
+                                  className="p-1 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 rounded"
+                                  title="Reset edits"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                            {row.schedule.length > 1 && (
                               <button
                                 type="button"
                                 disabled={isSaving}
-                                onClick={() => void handleSaveSingleRow(row)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50 cursor-pointer"
-                                title="Save & sync to Tax Payment Monitor"
+                                onClick={() => handleOpenLumpSumModal(row)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded disabled:opacity-50 cursor-pointer"
+                                title="Allocate one lump-sum Bank-In across consecutive instalments (e.g. #6-#11)"
                               >
-                                <Save className="w-3 h-3" />
-                                Save
+                                <Layers className="w-3 h-3" />
+                                Lump-Sum
                               </button>
-                              <button
-                                type="button"
-                                disabled={isSaving}
-                                onClick={() => clearRowEdit(row.rowKey)}
-                                className="p-1 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 rounded"
-                                title="Reset edits"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                              </button>
-                            </>
-                          )}
-                          {!isReadOnly && (
+                            )}
                             <button
                               type="button"
                               disabled={isSaving}
-                              onClick={() => handleOpenLumpSumModal(row)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded disabled:opacity-50 cursor-pointer"
-                              title="Apply one Bank-In date/ref and lump-sum total across consecutive instalments (e.g. #6-#11)"
+                              onClick={() => handleOpenVerifyModal(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded disabled:opacity-50 cursor-pointer"
+                              title="Verify receipt & mark Paid to LHDN Done"
                             >
-                              <Layers className="w-3 h-3" />
-                              Lump-Sum
+                              <ShieldCheck className="w-3 h-3" />
+                              LHDN Done
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenAdvancedInstalments(row.record.id)}
-                            className="p-1 text-slate-500 hover:text-teal-800 hover:bg-teal-50 rounded"
-                            title="Open full CP204 Instalments Tracker"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Read-only</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1926,33 +2506,33 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
         </div>
       </div>
 
-      {/* Quick Lump-Sum Modal (e.g. #6-#11) */}
+      {/* Quick Lump-Sum Range Modal */}
       {lumpSumModal && (() => {
         const { row, fromNo, toNo, paymentDate, paymentReference, totalAmount, status, saving } =
           lumpSumModal;
         const sortedSchedule = [...row.schedule].sort((a, b) => a.instalmentNo - b.instalmentNo);
-        const targetRows = sortedSchedule.filter(
+        const targetSlots = sortedSchedule.filter(
           (s) => s.instalmentNo >= fromNo && s.instalmentNo <= toNo
         );
         const targetDueSum =
-          Math.round(targetRows.reduce((sum, s) => sum + safeNum(s.amountDue), 0) * 100) / 100;
+          Math.round(targetSlots.reduce((sum, s) => sum + safeNum(s.amountDue), 0) * 100) / 100;
         const enteredTotal = Math.max(0, Math.round(safeNum(totalAmount) * 100) / 100);
-        const allocPreview = allocateLumpSumAcrossRows(targetRows, enteredTotal);
+        const allocPreview = allocateLumpSumAcrossSlots(targetSlots, enteredTotal);
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
             <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
-              {/* Header */}
               <div className="px-5 py-3.5 border-b border-slate-200 bg-indigo-50/60 flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                     <Layers className="w-4 h-4 text-indigo-700" />
-                    Lump-Sum Bank-In (Multiple Consecutive Instalments)
+                    Lump-Sum Bank-In (Consecutive Instalments)
                   </h3>
                   <p className="text-[11px] text-slate-600 mt-0.5">
                     <strong className="text-slate-900">{row.companyName}</strong> ({row.clientId}) ·
                     TIN: <span className="font-mono">{row.tin || '—'}</span> · YA{' '}
-                    <span className="font-mono font-semibold">{row.ya}</span> · YE {row.yeShort}
+                    <span className="font-mono font-semibold">{row.ya}</span> ·{' '}
+                    {row.paymentType === 'CP500 Instalment' ? 'CP500' : 'CP204'}
                   </p>
                 </div>
                 <button
@@ -1964,9 +2544,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                 </button>
               </div>
 
-              {/* Body */}
               <div className="p-5 space-y-4 overflow-y-auto">
-                {/* Range Controls */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
@@ -1979,7 +2557,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                     >
                       {sortedSchedule.map((s) => (
                         <option key={s.instalmentNo} value={s.instalmentNo}>
-                          #{s.instalmentNo} ({formatYearMonthLabel((s.dueDate || '').slice(0, 7))})
+                          #{s.instalmentNo} ({formatYearMonthShort((s.dueDate || '').slice(0, 7))})
                         </option>
                       ))}
                     </select>
@@ -1996,7 +2574,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                     >
                       {sortedSchedule.map((s) => (
                         <option key={s.instalmentNo} value={s.instalmentNo}>
-                          #{s.instalmentNo} ({formatYearMonthLabel((s.dueDate || '').slice(0, 7))})
+                          #{s.instalmentNo} ({formatYearMonthShort((s.dueDate || '').slice(0, 7))})
                         </option>
                       ))}
                     </select>
@@ -2071,7 +2649,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                             p ? { ...p, totalAmount: targetDueSum.toFixed(2) } : p
                           )
                         }
-                        className="text-[10px] font-medium text-indigo-700 hover:underline"
+                        className="text-[10px] font-medium text-indigo-700 hover:underline cursor-pointer"
                       >
                         Match Due ({formatCurrencyRM(targetDueSum)})
                       </button>
@@ -2089,13 +2667,12 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                   </div>
                 </div>
 
-                {/* Live Allocation & Tax Payment Monitor Sync Preview */}
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1.5">
                     <span className="font-semibold text-slate-800 flex items-center gap-1">
                       <CalendarRange className="w-3.5 h-3.5 text-indigo-600" />
-                      Affected Instalments (#{fromNo}–#{toNo}, {targetRows.length} row
-                      {targetRows.length === 1 ? '' : 's'})
+                      Allocation Preview (#{fromNo}–#{toNo}, {targetSlots.length} row
+                      {targetSlots.length === 1 ? '' : 's'})
                     </span>
                     <span>
                       Scheduled Due:{' '}
@@ -2111,34 +2688,31 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                           <th className="px-2.5 py-1.5 text-center font-semibold">No.</th>
                           <th className="px-2.5 py-1.5 text-left font-semibold">Due Date</th>
                           <th className="px-2.5 py-1.5 text-right font-semibold">Amount Due</th>
-                          <th className="px-2.5 py-1.5 text-right font-semibold">
-                            New Paid Alloc.
-                          </th>
-                          <th className="px-2.5 py-1.5 text-left font-semibold">
-                            Tax Payment Sync
-                          </th>
+                          <th className="px-2.5 py-1.5 text-right font-semibold">New Paid</th>
+                          <th className="px-2.5 py-1.5 text-left font-semibold">Sync Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {targetRows.map((inst) => {
-                          const alloc = allocPreview.get(inst.instalmentNo) ?? 0;
+                        {targetSlots.map((slot) => {
+                          const alloc = allocPreview.get(slot.instalmentNo) ?? 0;
                           const matchedTp = findMatchingTaxPayment(
                             row.clientId,
+                            row.paymentType,
                             row.ya,
-                            inst.instalmentNo,
-                            inst.dueDate
+                            slot.instalmentNo,
+                            slot.dueDate
                           );
                           const isProtected = isTaxPaymentVerified(matchedTp);
                           return (
-                            <tr key={inst.instalmentNo} className="hover:bg-slate-50/70">
+                            <tr key={slot.instalmentNo} className="hover:bg-slate-50/70">
                               <td className="px-2.5 py-1.5 text-center font-mono font-semibold">
-                                #{inst.instalmentNo}
+                                #{slot.instalmentNo}
                               </td>
                               <td className="px-2.5 py-1.5 font-mono text-slate-600">
-                                {formatDateDDMMYYYY(inst.dueDate)}
+                                {formatDateDDMMYYYY(slot.dueDate)}
                               </td>
                               <td className="px-2.5 py-1.5 text-right font-mono text-slate-700">
-                                {formatCurrencyRM(inst.amountDue)}
+                                {formatCurrencyRM(slot.amountDue)}
                               </td>
                               <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-indigo-800">
                                 {formatCurrencyRM(alloc)}
@@ -2156,7 +2730,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                                   </span>
                                 ) : (
                                   <span className="text-[10px] font-medium text-teal-700">
-                                    Create new row
+                                    Create &amp; sync
                                   </span>
                                 )}
                               </td>
@@ -2169,10 +2743,9 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                 </div>
               </div>
 
-              {/* Footer */}
               <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Updates CP204 instalments &amp; syncs unverified Tax Payment Monitor rows.
+                  Saves to Tax Payment Monitor &amp; syncs back to CP204 schedule (skips LHDN Done).
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -2190,7 +2763,7 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md disabled:opacity-50 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {saving ? 'Applying & Syncing...' : `Apply Lump-Sum (#${fromNo}–#${toNo})`}
+                    {saving ? 'Applying...' : `Apply Lump-Sum (#${fromNo}–#${toNo})`}
                   </button>
                 </div>
               </div>
@@ -2198,6 +2771,111 @@ export const Cp204MonthlyInstalmentSheet: React.FC<Cp204MonthlyInstalmentSheetPr
           </div>
         );
       })()}
+
+      {/* Quick Verify "LHDN Done" Modal */}
+      {verifyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-emerald-50/70 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-emerald-950 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                  Mark Paid to LHDN Done (Verified)
+                </h3>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  <strong className="text-slate-900">{verifyModal.row.companyName}</strong> · YA{' '}
+                  {verifyModal.row.ya} · Instalment #{verifyModal.row.slot.instalmentNo}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !verifyModal.saving && setVerifyModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <p className="text-[11px] text-slate-600">
+                Confirm the remitted amount, payment date, and LHDN / FPX receipt reference to
+                verify this instalment and lock it as <strong>Paid to LHDN Done</strong>.
+              </p>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Amount Paid (RM) <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={verifyModal.amountPaid}
+                  onChange={(e) =>
+                    setVerifyModal((p) => (p ? { ...p, amountPaid: e.target.value } : p))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono font-semibold text-right bg-white border border-slate-200 rounded-md"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Payment Date <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="date"
+                  value={verifyModal.paymentDate}
+                  onChange={(e) =>
+                    setVerifyModal((p) => (p ? { ...p, paymentDate: e.target.value } : p))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  FPX / ByrHASiL Receipt Reference <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={verifyModal.paymentReference}
+                  onChange={(e) =>
+                    setVerifyModal((p) => (p ? { ...p, paymentReference: e.target.value } : p))
+                  }
+                  placeholder="Enter LHDN / FPX Receipt No."
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={verifyModal.saving}
+                onClick={() => setVerifyModal(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  verifyModal.saving ||
+                  safeNum(verifyModal.amountPaid) <= 0 ||
+                  !verifyModal.paymentDate.trim() ||
+                  !verifyModal.paymentReference.trim()
+                }
+                onClick={() => void handleConfirmVerifyLhdnDone()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {verifyModal.saving ? 'Verifying...' : 'Confirm LHDN Done'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

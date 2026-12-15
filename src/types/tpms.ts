@@ -916,6 +916,7 @@ export interface NavigationFilterPreset {
   overdueOnly?: boolean;
   dueTodayOnly?: boolean;
   dueMonth?: string;
+  paymentView?: 'monthly_sheet' | 'collection' | 'lhdn_done' | 'all';
   paymentType?: TaxPaymentType;
   followUpStatus?: TaxPaymentFollowUpStatus;
   clientStatus?: string;

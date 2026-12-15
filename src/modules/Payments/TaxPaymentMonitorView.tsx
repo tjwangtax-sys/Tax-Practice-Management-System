@@ -23,6 +23,8 @@ import {
   Search,
   ShieldCheck,
   Wand2,
+  FileSpreadsheet,
+  Wrench,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -66,6 +68,7 @@ import {
 } from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
+import { MonthlyPaymentControlSheet } from './MonthlyPaymentControlSheet';
 import {
   computeCp204BasisDates,
   computeCp204CurrentEstimatedTax,
@@ -1536,7 +1539,7 @@ function isAutoSyncedInstalmentRecord(p: TaxPaymentRecord): boolean {
 // =============================================================================
 // Tax Payment Monitor Main View
 // =============================================================================
-type PaymentStageTab = 'collection' | 'lhdn_done' | 'all';
+type PaymentStageTab = 'monthly_sheet' | 'collection' | 'lhdn_done' | 'all';
 
 function isPaidToLhdnDone(
   p: Pick<TaxPaymentRecord, 'followUpStatus' | 'verificationStatus'>
@@ -1549,14 +1552,16 @@ interface TaxPaymentMonitorViewProps {
 }
 
 export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ initialFilter }) => {
-  const { isReadOnly, hasFullOperationalAccess: isManagerOrAdmin } = useAuth();
+  const { isReadOnly, isAdmin, hasFullOperationalAccess: isManagerOrAdmin } = useAuth();
   const {
     clients,
     jobs,
     cp204Records,
     taxPayments,
     settings,
+    saveCp204,
     saveTaxPayment,
+    batchUpdateTaxPayments,
     deleteTaxPayment,
     batchDeleteTaxPayments,
     refreshAll,
@@ -1601,14 +1606,19 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
   const [syncSelection, setSyncSelection] = useState<Record<string, boolean>>({});
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const syncMenuRef = useRef<HTMLDivElement>(null);
+  const [adminMaintOpen, setAdminMaintOpen] = useState(false);
+  const adminMaintRef = useRef<HTMLDivElement>(null);
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const moreFiltersRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!syncMenuOpen && !moreFiltersOpen) return;
+    if (!syncMenuOpen && !moreFiltersOpen && !adminMaintOpen) return;
     const onDocMouseDown = (e: MouseEvent) => {
       if (syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
         setSyncMenuOpen(false);
+      }
+      if (adminMaintRef.current && !adminMaintRef.current.contains(e.target as Node)) {
+        setAdminMaintOpen(false);
       }
       if (moreFiltersRef.current && !moreFiltersRef.current.contains(e.target as Node)) {
         setMoreFiltersOpen(false);
@@ -1617,6 +1627,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSyncMenuOpen(false);
+        setAdminMaintOpen(false);
         setMoreFiltersOpen(false);
       }
     };
@@ -1626,7 +1637,7 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
       document.removeEventListener('mousedown', onDocMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [syncMenuOpen, moreFiltersOpen]);
+  }, [syncMenuOpen, adminMaintOpen, moreFiltersOpen]);
 
   const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
     const matched = findClientRecordForRow(clients, { clientId, clientName });
@@ -1637,7 +1648,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     }
   };
 
-  const [stageTab, setStageTab] = useState<PaymentStageTab>('collection');
+  const [stageTab, setStageTab] = useState<PaymentStageTab>('monthly_sheet');
+  const [sheetInitialMonth, setSheetInitialMonth] = useState<string | undefined>(undefined);
   const [monthlySummaryExpanded, setMonthlySummaryExpanded] = useState<boolean>(false);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(50);
@@ -1659,14 +1671,19 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
     setYaFilter(initialFilter.ya || '');
     setMonthFilter(initialFilter.dueMonth || '');
     setOverdueOnlyFilter(Boolean(initialFilter.overdueOnly));
-    if (initialFilter.followUpStatus === 'Verified Paid') {
+    if (initialFilter.dueMonth) {
+      setSheetInitialMonth(initialFilter.dueMonth);
+    }
+    if (initialFilter.paymentView) {
+      setStageTab(initialFilter.paymentView);
+    } else if (initialFilter.followUpStatus === 'Verified Paid') {
       setStageTab('lhdn_done');
     } else if (initialFilter.overdueOnly) {
       setStageTab('collection');
     } else if (initialFilter.search) {
       setStageTab('all');
     } else {
-      setStageTab('collection');
+      setStageTab('monthly_sheet');
     }
     setCurrentPage(1);
   }, [initialFilter?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -3464,24 +3481,159 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             Track instalments, tax balances, receipts, and LHDN verification.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={refreshAll}
-          disabled={refreshing}
-          className="no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2 no-print">
+          {isAdmin && (
+            <div className="relative" ref={adminMaintRef}>
+              <button
+                type="button"
+                onClick={() => setAdminMaintOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={adminMaintOpen}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                  adminMaintOpen
+                    ? 'bg-slate-800 text-white border-slate-800'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+                title="Admin-only maintenance actions (historical sync & cleanup)"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>Admin Maintenance</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+              </button>
+
+              {adminMaintOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-lg shadow-lg z-40 py-1.5"
+                >
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                    Admin Maintenance Only
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={syncingInstalments}
+                    onClick={() => {
+                      setAdminMaintOpen(false);
+                      handleOpenInstalmentSyncModal();
+                    }}
+                    className="w-full flex items-start justify-between gap-2.5 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CalendarClock
+                        className={`w-4 h-4 text-indigo-600 shrink-0 mt-0.5 ${
+                          syncingInstalments ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800">
+                          Sync Instalments (CP204 / CP500)
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Manual batch sync for engaged client schedules
+                        </div>
+                      </div>
+                    </div>
+                    {actionableInstalmentCandidates.length > 0 && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-mono font-semibold">
+                        {actionableInstalmentCandidates.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {(autoSyncedInstalmentRecords.length > 0 ||
+                    autoSyncedFormCRecords.length > 0) && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      {autoSyncedInstalmentRecords.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAdminMaintOpen(false);
+                            setCleanInstalmentsProtectPaid(true);
+                            setCleanInstalmentsModalOpen(true);
+                          }}
+                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-rose-50 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span className="text-xs font-medium text-rose-700">
+                              Clean Auto-Synced CP204 / CP500
+                            </span>
+                          </div>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-semibold">
+                            {autoSyncedInstalmentRecords.length}
+                          </span>
+                        </button>
+                      )}
+                      {autoSyncedFormCRecords.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAdminMaintOpen(false);
+                            setCleanSyncedModalOpen(true);
+                          }}
+                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-rose-50 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span className="text-xs font-medium text-rose-700">
+                              Clean Auto-Synced Form C
+                            </span>
+                          </div>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-semibold">
+                            {autoSyncedFormCRecords.length}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={refreshAll}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
-      {/* Stage Tab Switcher: Pending Collection & LHDN Remittance vs Paid to LHDN Done */}
+      {/* Stage Tab Switcher: Monthly Control Sheet (Primary) vs Pending Collection vs Paid to LHDN Done vs All */}
       <div className="flex flex-wrap items-center justify-between gap-2 no-print">
         <div
           role="tablist"
           aria-label="Tax payment workflow stage"
           className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stageTab === 'monthly_sheet'}
+            onClick={() => handleStageTabChange('monthly_sheet')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+              stageTab === 'monthly_sheet'
+                ? 'bg-white text-teal-900 shadow-xs ring-1 ring-teal-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+            title="Unified Excel-style Monthly Control Sheet derived from active CP204 & CP500 schedules"
+          >
+            <FileSpreadsheet
+              className={`w-3.5 h-3.5 ${
+                stageTab === 'monthly_sheet' ? 'text-teal-700' : 'text-slate-400'
+              }`}
+            />
+            <span>Monthly Control Sheet</span>
+          </button>
+
           <button
             type="button"
             role="tab"
@@ -3569,7 +3721,9 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </div>
 
         <span className="text-[11px] text-slate-500">
-          {stageTab === 'collection'
+          {stageTab === 'monthly_sheet'
+            ? 'Single monthly control sheet for CP204 & CP500 instalments with inline Bank-In & LHDN Done'
+            : stageTab === 'collection'
             ? 'Showing pending client collections & payments awaiting LHDN verification'
             : stageTab === 'lhdn_done'
             ? 'Showing completed payments verified as Paid to LHDN'
@@ -3577,6 +3731,22 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
         </span>
       </div>
 
+      {stageTab === 'monthly_sheet' ? (
+        <MonthlyPaymentControlSheet
+          cp204Records={cp204Records}
+          clients={clients}
+          jobs={jobs}
+          taxPayments={taxPayments}
+          settings={settings}
+          isReadOnly={isReadOnly}
+          initialMonth={sheetInitialMonth}
+          saveCp204={saveCp204}
+          saveTaxPayment={saveTaxPayment}
+          batchUpdateTaxPayments={batchUpdateTaxPayments}
+          onOpenClientProfile={handleOpenClientProfile}
+        />
+      ) : (
+        <>
       {/* Compact Summary KPI Bar (Separated: Client Collection vs Paid to LHDN Done) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
@@ -3859,12 +4029,12 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                 </button>
               )}
 
-              {/* Combined Sync Dropdown (CP204/CP500 Instalments + Unpaid Form C Balances) */}
+              {/* Form C Sync Dropdown (Sync Instalments moved to Admin Maintenance) */}
               <div className="relative" ref={syncMenuRef}>
                 <button
                   type="button"
                   onClick={() => setSyncMenuOpen((o) => !o)}
-                  disabled={syncingInstalments || syncingFormC}
+                  disabled={syncingFormC}
                   aria-haspopup="menu"
                   aria-expanded={syncMenuOpen}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 cursor-pointer ${
@@ -3872,17 +4042,15 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                       ? 'bg-teal-50 text-teal-900 border-teal-300'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
-                  title="Sync CP204/CP500 instalments or unpaid Form C balances"
+                  title="Sync unpaid Form C tax balances"
                 >
                   <RefreshCw
-                    className={`w-3.5 h-3.5 text-teal-700 ${
-                      syncingInstalments || syncingFormC ? 'animate-spin' : ''
-                    }`}
+                    className={`w-3.5 h-3.5 text-teal-700 ${syncingFormC ? 'animate-spin' : ''}`}
                   />
-                  <span>Sync</span>
-                  {actionableInstalmentCandidates.length + actionableSyncCandidates.length > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[10px] font-mono font-semibold leading-tight">
-                      {actionableInstalmentCandidates.length + actionableSyncCandidates.length}
+                  <span>Sync Form C</span>
+                  {actionableSyncCandidates.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-teal-700 text-white text-[10px] font-mono font-semibold leading-tight">
+                      {actionableSyncCandidates.length}
                     </span>
                   )}
                   <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -3893,38 +4061,6 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
                     role="menu"
                     className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-lg shadow-lg z-40 py-1.5"
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={syncingInstalments}
-                      onClick={() => {
-                        setSyncMenuOpen(false);
-                        handleOpenInstalmentSyncModal();
-                      }}
-                      className="w-full flex items-start justify-between gap-2.5 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-                    >
-                      <div className="flex items-start gap-2 min-w-0">
-                        <CalendarClock
-                          className={`w-4 h-4 text-indigo-600 shrink-0 mt-0.5 ${
-                            syncingInstalments ? 'animate-spin' : ''
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-800">
-                            Sync Instalments (CP204 / CP500)
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            Preview &amp; sync engaged client instalments
-                          </div>
-                        </div>
-                      </div>
-                      {actionableInstalmentCandidates.length > 0 && (
-                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-mono font-semibold">
-                          {actionableInstalmentCandidates.length}
-                        </span>
-                      )}
-                    </button>
-
                     <button
                       type="button"
                       role="menuitem"
@@ -4654,6 +4790,8 @@ export const TaxPaymentMonitorView: React.FC<TaxPaymentMonitorViewProps> = ({ in
             )}
           </div>
         </div>
+      )}
+        </>
       )}
 
       <TaxPaymentModal
