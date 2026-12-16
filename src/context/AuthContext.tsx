@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
+  GoogleAuthProvider,
   User,
   onAuthStateChanged,
   signInWithPopup,
@@ -20,6 +21,9 @@ import {
 import { clampStr, sanitizeDocId, StaffMember, StaffRole } from '../types/tpms';
 
 const LAST_LOGIN_THROTTLE_MS = 10 * 60 * 1000;
+const GOOGLE_CALENDAR_EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+
+googleProvider.addScope(GOOGLE_CALENDAR_EVENTS_SCOPE);
 
 async function recordSignInAuditLog(
   signedInUser: User | null | undefined,
@@ -73,7 +77,10 @@ interface AuthContextValue {
   canEditClientProfile: boolean;
   isWorkingStaff: boolean;
   isReadOnly: boolean;
+  calendarAccessToken: string | null;
   signInWithGoogle: () => Promise<void>;
+  connectGoogleCalendar: (forceReconnect?: boolean) => Promise<string | null>;
+  clearCalendarAccessToken: () => void;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   logout: () => Promise<void>;
@@ -87,6 +94,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [staffProfile, setStaffProfile] = useState<StaffMember | null>(null);
   const [accessStatus, setAccessStatus] = useState<AuthAccessStatus>('loading');
   const [authError, setAuthError] = useState<string | null>(null);
+  // In-memory only — never persisted to localStorage or sessionStorage
+  const [calendarAccessToken, setCalendarAccessToken] = useState<string | null>(null);
 
   const resolveStaffAccess = useCallback(async (firebaseUser: User | null) => {
     setAuthError(null);
@@ -197,6 +206,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      if (!firebaseUser) {
+        setCalendarAccessToken(null);
+      }
       setAccessStatus('loading');
       void resolveStaffAccess(firebaseUser).catch((err) => {
         setAuthError(err instanceof Error ? err.message : 'Unable to verify staff account.');
@@ -210,6 +222,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      if (oauthCred?.accessToken) {
+        setCalendarAccessToken(oauthCred.accessToken);
+      }
       void recordSignInAuditLog(cred.user, 'Google');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
@@ -218,6 +234,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       throw err;
     }
+  }, []);
+
+  const connectGoogleCalendar = useCallback(
+    async (forceReconnect = false): Promise<string | null> => {
+      if (calendarAccessToken && !forceReconnect) {
+        return calendarAccessToken;
+      }
+      const calProvider = new GoogleAuthProvider();
+      calProvider.addScope(GOOGLE_CALENDAR_EVENTS_SCOPE);
+      const customParams: Record<string, string> = {
+        prompt: 'consent select_account',
+      };
+      if (auth.currentUser?.email) {
+        customParams.login_hint = auth.currentUser.email;
+      }
+      calProvider.setCustomParameters(customParams);
+      const result = await signInWithPopup(auth, calProvider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(result);
+      const token = oauthCred?.accessToken ?? null;
+      if (token) {
+        setCalendarAccessToken(token);
+      }
+      return token;
+    },
+    [calendarAccessToken]
+  );
+
+  const clearCalendarAccessToken = useCallback(() => {
+    setCalendarAccessToken(null);
   }, []);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
@@ -252,6 +297,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     setAuthError(null);
+    setCalendarAccessToken(null);
     await signOut(auth);
     setStaffProfile(null);
     setAccessStatus('unauthenticated');
@@ -300,7 +346,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         canEditClientProfile,
         isWorkingStaff,
         isReadOnly,
+        calendarAccessToken,
         signInWithGoogle,
+        connectGoogleCalendar,
+        clearCalendarAccessToken,
         signInWithEmail,
         resendVerificationEmail,
         logout,
