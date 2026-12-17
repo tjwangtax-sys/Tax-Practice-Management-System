@@ -1977,3 +1977,273 @@ export function buildStaffMatrixExportData(params: {
 
   return { columns, rows, subtitle };
 }
+
+// =============================================================================
+// Zero-OAuth Google Calendar Template URL & RFC 5545 .ics Export Helpers
+// =============================================================================
+
+function formatEventDetailsText(
+  ev: ParsedCalendarEvent,
+  allCalendarEvents?: CalendarEvent[]
+): string {
+  const batchStaff =
+    ev.raw.batchGroupId && allCalendarEvents
+      ? getDistinctStaffInBatch(allCalendarEvents, ev.raw.batchGroupId)
+      : [];
+  const picDisplay =
+    ev.canonicalType === 'Tax Due Date'
+      ? 'All Staff / Statutory'
+      : batchStaff.length > 0
+      ? batchStaff.join(', ')
+      : ev.staffName || ev.raw.assignedTo || '';
+
+  const clientDisplay = ev.raw.clientName
+    ? ev.raw.clientId
+      ? `${ev.raw.clientName} (${ev.raw.clientId})`
+      : ev.raw.clientName
+    : ev.raw.clientId || '';
+
+  return [
+    `Event Type: ${ev.canonicalType}`,
+    clientDisplay ? `Client: ${clientDisplay}` : '',
+    picDisplay ? `PIC / Staff: ${picDisplay}` : '',
+    ev.raw.timeOffNote ? `Time-Off Note: ${ev.raw.timeOffNote}` : '',
+    ev.raw.notes ? `Notes: ${ev.raw.notes}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Builds a zero-OAuth Google Calendar "Add Event" template URL pre-filled with
+ * title (`text`), all-day inclusive->exclusive `dates` (YYYYMMDD/YYYYMMDD),
+ * and structured `details` (event type, client, PIC, and notes).
+ */
+export function buildGoogleCalendarTemplateUrl(
+  ev: ParsedCalendarEvent,
+  allCalendarEvents?: CalendarEvent[]
+): string {
+  const startIso = isIsoDateString(ev.raw.startDate)
+    ? ev.raw.startDate.slice(0, 10)
+    : toIsoDate(new Date());
+  const inclusiveEndIso =
+    isIsoDateString(ev.raw.endDate) && ev.raw.endDate.slice(0, 10) >= startIso
+      ? ev.raw.endDate.slice(0, 10)
+      : startIso;
+  const exclusiveEndIso = addDaysIso(inclusiveEndIso, 1);
+
+  const dates = `${startIso.replace(/-/g, '')}/${exclusiveEndIso.replace(/-/g, '')}`;
+  const details = formatEventDetailsText(ev, allCalendarEvents);
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: ev.displayTitle,
+    dates,
+    details,
+  });
+
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function escapeIcsText(value: string): string {
+  return (value || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+
+/**
+ * Folds an RFC 5545 content line so no line exceeds 75 octets (UTF-8 safe).
+ */
+function foldIcsLine(line: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  let limit = 75;
+
+  for (const ch of line) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > limit && current.length > 0) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+      limit = 74; // account for leading space on folded continuation lines
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks.join('\r\n ');
+}
+
+function formatIcsUtcStamp(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const ss = String(date.getUTCSeconds()).padStart(2, '0');
+  return `${y}${m}${d}T${hh}${mm}${ss}Z`;
+}
+
+function sanitizeIcsUidToken(raw: string): string {
+  return (raw || 'item')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64) || 'item';
+}
+
+export interface CalendarIcsExportResult {
+  icsText: string;
+  eventCount: number;
+  holidayCount: number;
+  statutoryCount: number;
+  totalCount: number;
+}
+
+/**
+ * Generates a valid RFC 5545 `.ics` file for the active month's currently
+ * visible/filtered calendar events, Johor & Malaysia public holidays, and
+ * Malaysian LHDN statutory tax due dates for zero-OAuth Google Calendar import.
+ */
+export function buildCalendarIcsContent(params: {
+  year: number;
+  monthIndex: number;
+  monthLabel: string;
+  events: ParsedCalendarEvent[];
+  allCalendarEvents?: CalendarEvent[];
+  holidays: PublicHolidayRef[];
+  includeStatutoryDeadlines?: boolean;
+}): CalendarIcsExportResult {
+  const {
+    year,
+    monthIndex,
+    monthLabel,
+    events,
+    allCalendarEvents,
+    holidays,
+    includeStatutoryDeadlines = true,
+  } = params;
+
+  const dtStamp = formatIcsUtcStamp(new Date());
+  const monthPrefix = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//TPMS//Team Calendar//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${escapeIcsText(`TPMS Team Calendar - ${monthLabel}`)}`,
+    'X-WR-TIMEZONE:Asia/Kuala_Lumpur',
+  ];
+
+  const pushVEvent = (entry: {
+    uid: string;
+    startIso: string;
+    inclusiveEndIso: string;
+    summary: string;
+    description: string;
+    category: string;
+  }) => {
+    const startYmd = entry.startIso.slice(0, 10).replace(/-/g, '');
+    const exclusiveEndYmd = addDaysIso(entry.inclusiveEndIso.slice(0, 10), 1).replace(/-/g, '');
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:${entry.uid}`);
+    lines.push(`DTSTAMP:${dtStamp}`);
+    lines.push(`DTSTART;VALUE=DATE:${startYmd}`);
+    lines.push(`DTEND;VALUE=DATE:${exclusiveEndYmd}`);
+    lines.push(`SUMMARY:${escapeIcsText(entry.summary)}`);
+    if (entry.description) {
+      lines.push(`DESCRIPTION:${escapeIcsText(entry.description)}`);
+    }
+    if (entry.category) {
+      lines.push(`CATEGORIES:${escapeIcsText(entry.category)}`);
+    }
+    lines.push('TRANSP:TRANSPARENT');
+    lines.push('END:VEVENT');
+  };
+
+  // 1. Visible/filtered calendar events overlapping the active month
+  let eventCount = 0;
+  const existingTaxDueSignatures = new Set<string>();
+  for (const ev of events) {
+    if (!isIsoDateString(ev.raw.startDate)) continue;
+    const startIso = ev.raw.startDate.slice(0, 10);
+    const inclusiveEndIso =
+      isIsoDateString(ev.raw.endDate) && ev.raw.endDate.slice(0, 10) >= startIso
+        ? ev.raw.endDate.slice(0, 10)
+        : startIso;
+
+    if (ev.canonicalType === 'Tax Due Date') {
+      existingTaxDueSignatures.add(`${startIso}|${ev.cleanLabel.trim().toLowerCase()}`);
+    }
+
+    pushVEvent({
+      uid: `tpms-ev-${sanitizeIcsUidToken(ev.raw.id)}@tpms.local`,
+      startIso,
+      inclusiveEndIso,
+      summary: ev.displayTitle,
+      description: formatEventDetailsText(ev, allCalendarEvents),
+      category: ev.canonicalType,
+    });
+    eventCount += 1;
+  }
+
+  // 2. Active month's Johor & Malaysia Public Holidays
+  let holidayCount = 0;
+  for (const h of holidays) {
+    if (!h.date.startsWith(monthPrefix)) continue;
+    pushVEvent({
+      uid: `tpms-ph-${h.date.replace(/-/g, '')}-${sanitizeIcsUidToken(h.name)}@tpms.local`,
+      startIso: h.date,
+      inclusiveEndIso: h.date,
+      summary: `[PUBLIC HOLIDAY] ${h.name}`,
+      description: `Public Holiday (${h.scope}) — Johor / Malaysia`,
+      category: 'Public Holiday',
+    });
+    holidayCount += 1;
+  }
+
+  // 3. Active month's Malaysian LHDN Statutory Tax Due Dates
+  let statutoryCount = 0;
+  if (includeStatutoryDeadlines) {
+    const allMonthDates = getMonthDays(year, monthIndex, true);
+    for (const dayDate of allMonthDates) {
+      const iso = toIsoDate(dayDate);
+      const statutoryList = getMalaysianStatutoryDeadlinesForDate(iso);
+      for (const st of statutoryList) {
+        const sig = `${iso}|${st.name.trim().toLowerCase()}`;
+        if (existingTaxDueSignatures.has(sig)) continue;
+        pushVEvent({
+          uid: `tpms-lhdn-${iso.replace(/-/g, '')}-${sanitizeIcsUidToken(st.code)}@tpms.local`,
+          startIso: iso,
+          inclusiveEndIso: iso,
+          summary: `[TAX DUE] ${st.name}`,
+          description: `${st.description} (${st.code})`,
+          category: 'Tax Due Date',
+        });
+        statutoryCount += 1;
+      }
+    }
+  }
+
+  lines.push('END:VCALENDAR');
+
+  const icsText = `${lines.map(foldIcsLine).join('\r\n')}\r\n`;
+  return {
+    icsText,
+    eventCount,
+    holidayCount,
+    statutoryCount,
+    totalCount: eventCount + holidayCount + statutoryCount,
+  };
+}
+

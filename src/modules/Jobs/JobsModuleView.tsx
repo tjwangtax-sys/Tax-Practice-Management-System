@@ -38,6 +38,7 @@ import { RegisterToolbar } from '../../components/RegisterToolbar';
 import { StatusPill } from '../../components/StatusPill';
 import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
 import { exportTableToPdf, exportToExcel, printTable } from '../../lib/exportUtils';
+import { filterSettingsByModule } from '../../lib/settingsDropdown';
 import { showToast } from '../../lib/toast';
 import {
   AUDIT_TYPE_OPTIONS,
@@ -919,7 +920,10 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
   );
 
   const distinctStatuses = useMemo(() => {
-    const fromSettings = getSettingsByGroup('JOB_STATUS').map((s) => s.displayName);
+    const fromSettings = filterSettingsByModule(
+      getSettingsByGroup('JOB_STATUS'),
+      mode === 'ALL' ? null : mode
+    ).map((s) => s.displayName);
     const fromJobs = scopedJobs.map((j) => j.status).filter(Boolean);
     const merged = Array.from(
       new Set([
@@ -929,7 +933,7 @@ export const JobsModuleView: React.FC<JobsModuleViewProps> = ({ mode, initialFil
       ])
     );
     return merged.sort();
-  }, [scopedJobs, getSettingsByGroup, isCorporateView]);
+  }, [scopedJobs, getSettingsByGroup, isCorporateView, mode]);
 
   const distinctFyeMonths = useMemo(() => {
     const monthSet = new Set<number>();

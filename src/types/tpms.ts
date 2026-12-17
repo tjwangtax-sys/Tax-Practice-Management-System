@@ -315,6 +315,14 @@ export interface StaffMember {
   updatedAt?: Timestamp;
 }
 
+export const JOB_STATUS_CATEGORIES = [
+  'Active & In Progress',
+  'Pending / Waiting',
+  'Closed / Inactive',
+] as const;
+
+export type JobStatusCategory = (typeof JOB_STATUS_CATEGORIES)[number];
+
 export interface SettingValue {
   id: string;
   group: string;
@@ -324,6 +332,7 @@ export interface SettingValue {
   badgeColor: string;
   active: boolean;
   sortOrder: number;
+  category?: JobStatusCategory;
   nameHighlightColor?: ClientNameHighlightColor;
   inactiveBucket?: ClientStatusInactiveBucket;
   createdAt?: Timestamp;

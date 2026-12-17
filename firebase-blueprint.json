@@ -35,6 +35,11 @@
         "badgeColor": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$", "description": "Hex color for status badge" },
         "active": { "type": "boolean" },
         "sortOrder": { "type": "number" },
+        "category": {
+          "type": "string",
+          "enum": ["Active & In Progress", "Pending / Waiting", "Closed / Inactive"],
+          "description": "Optional Job Status dropdown optgroup category for JOB STATUS controlled values"
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

@@ -19,6 +19,8 @@ import {
   ClientNameHighlightColor,
   ClientStatusInactiveBucket,
   ColumnDef,
+  JOB_STATUS_CATEGORIES,
+  JobStatusCategory,
   NavigationFilterPreset,
   NavRoute,
   SettingValue,
@@ -147,6 +149,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
     badgeColor: string;
     active: boolean;
     sortOrder: number;
+    category: '' | JobStatusCategory;
     nameHighlightColor: ClientNameHighlightColor;
     inactiveBucket: ClientStatusInactiveBucket;
   }>({
@@ -158,6 +161,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
     badgeColor: '#0F766E',
     active: true,
     sortOrder: 1,
+    category: '',
     nameHighlightColor: 'default',
     inactiveBucket: 'auto',
   });
@@ -207,7 +211,15 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       if (normGroupFilter && normalizeSettingGroup(s.group) !== normGroupFilter) return false;
       if (moduleFilter && s.module !== moduleFilter) return false;
       if (q) {
-        const hay = [s.group, normalizeSettingGroup(s.group), s.code, s.displayName, s.module, s.badgeColor]
+        const hay = [
+          s.group,
+          normalizeSettingGroup(s.group),
+          s.code,
+          s.displayName,
+          s.module,
+          s.category || '',
+          s.badgeColor,
+        ]
           .join(' ')
           .toLowerCase();
         if (!hay.includes(q)) return false;
@@ -415,6 +427,7 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       badgeColor: '#0F766E',
       active: true,
       sortOrder: settings.filter((s) => normalizeSettingGroup(s.group) === defaultGroup).length + 1,
+      category: '',
       nameHighlightColor: 'default',
       inactiveBucket: 'auto',
     });
@@ -436,6 +449,8 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
       badgeColor: s.badgeColor,
       active: s.active,
       sortOrder: s.sortOrder,
+      category:
+        s.category && JOB_STATUS_CATEGORIES.includes(s.category) ? s.category : '',
       nameHighlightColor:
         s.nameHighlightColor ||
         (normGroup === 'CLIENT STATUS'
@@ -462,6 +477,10 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
         {
           ...settingForm,
           group: resolvedGroup,
+          category:
+            resolvedGroup === 'JOB STATUS' && settingForm.category
+              ? settingForm.category
+              : undefined,
         },
         Boolean(editingSetting)
       );
@@ -548,28 +567,38 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
           bucket.find((x) => x.code)?.code ||
           survivor.displayName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').slice(0, 64);
 
+        const mergedCategory =
+          normGroup === 'JOB STATUS'
+            ? survivor.category || bucket.find((x) => x.category)?.category
+            : undefined;
+
         const needsUpdate =
           survivor.group !== normGroup ||
           survivor.active !== mergedActive ||
           survivor.module !== mergedModule ||
           survivor.badgeColor !== mergedColor ||
           survivor.sortOrder !== mergedSortOrder ||
-          survivor.code !== mergedCode;
+          survivor.code !== mergedCode ||
+          (mergedCategory !== undefined && survivor.category !== mergedCategory);
 
         if (needsUpdate) {
+          const updatePayload: Record<string, unknown> = {
+            group: normGroup,
+            code: mergedCode,
+            displayName: survivor.displayName,
+            module: mergedModule,
+            badgeColor: mergedColor,
+            active: mergedActive,
+            sortOrder: Math.max(0, Math.min(9999, Math.round(mergedSortOrder))),
+            updatedAt: serverTimestamp(),
+          };
+          if (mergedCategory) {
+            updatePayload.category = mergedCategory;
+          }
           ops.push({
             type: 'update',
             id: survivor.id,
-            payload: {
-              group: normGroup,
-              code: mergedCode,
-              displayName: survivor.displayName,
-              module: mergedModule,
-              badgeColor: mergedColor,
-              active: mergedActive,
-              sortOrder: Math.max(0, Math.min(9999, Math.round(mergedSortOrder))),
-              updatedAt: serverTimestamp(),
-            },
+            payload: updatePayload,
           });
           normalizedCount += 1;
         }
@@ -1333,6 +1362,20 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                                       {s.inactiveBucket === 'active' ? 'Active' : 'Inactive'}
                                     </span>
                                   )}
+                                {normalizeSettingGroup(s.group) === 'JOB STATUS' && s.category && (
+                                  <span
+                                    title={`Job modal dropdown group: ${s.category}`}
+                                    className={`px-1.5 py-0.2 rounded border text-[10px] font-medium ${
+                                      s.category === 'Closed / Inactive'
+                                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                                        : s.category === 'Pending / Waiting'
+                                          ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                          : 'bg-teal-50 border-teal-200 text-teal-700'
+                                    }`}
+                                  >
+                                    {s.category}
+                                  </span>
+                                )}
                               </div>
                             );
                           })()}
@@ -1845,6 +1888,39 @@ export const StaffSettingsView: React.FC<StaffSettingsViewProps> = ({ onNavigate
                       ABC Trading Sdn Bhd
                     </span>
                   </div>
+                </div>
+              )}
+
+              {normalizeSettingGroup(
+                isCustomGroup ? customGroupInput : settingForm.group
+              ) === 'JOB STATUS' && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Status Category (Optional)
+                    </label>
+                    <select
+                      value={settingForm.category}
+                      onChange={(e) =>
+                        setSettingForm({
+                          ...settingForm,
+                          category: e.target.value as '' | JobStatusCategory,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-800"
+                    >
+                      <option value="">Auto (Detect from status name)</option>
+                      {JOB_STATUS_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">
+                    Controls which section heading this status appears under in the Job modal
+                    Overall Status dropdown.
+                  </p>
                 </div>
               )}
 

@@ -64,7 +64,10 @@ import { useAuth } from '../../context/AuthContext';
 import { JobSavePayload, useData } from '../../context/DataContext';
 import { StatusPill } from '../../components/StatusPill';
 import { ClientSelectorField } from '../../components/ClientSelectorField';
-import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
+import {
+  buildDynamicSelectOptions,
+  buildGroupedJobStatusOptions,
+} from '../../lib/settingsDropdown';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
 
 export type JobModalTab =
@@ -734,10 +737,26 @@ export const JobModal: React.FC<JobModalProps> = ({
     liveForm.jobType || 'Form C'
   );
 
-  const statusOptions = (() => {
+  const effectiveJobModule: string =
+    liveForm.module === 'Tax Payment Monitor' ||
+    liveForm.module === 'Correspondence' ||
+    liveForm.module === 'CP204'
+      ? liveForm.module
+      : modalVariant === 'individual'
+      ? 'Individual'
+      : modalVariant === 'forme'
+      ? 'Form E'
+      : modalVariant === 'adhoc'
+      ? 'Ad Hoc'
+      : 'Corporate';
+
+  const activeTaskType: string =
+    (liveForm.jobType || liveForm.formType || '').trim() || (isFormC ? 'Form C' : '');
+
+  const statusOptionGroups = (() => {
     const specific = getSettingsByGroup(statusGroup);
     const general = getSettingsByGroup('JOB_STATUS');
-    const combinedSettings = [...specific, ...general];
+    const combinedSettings = statusGroup === 'JOB_STATUS' ? general : [...specific, ...general];
     const fallback = [
       'Not Started',
       'Pending Docs',
@@ -749,18 +768,15 @@ export const JobModal: React.FC<JobModalProps> = ({
       'Completed',
       'On Hold',
     ];
-    const built = buildDynamicSelectOptions(combinedSettings, fallback, liveForm.status);
-    if (!isNonCorporateModal && !built.some((o) => o.value === 'Pending MITRS')) {
-      const compIdx = built.findIndex((o) => o.value === 'Completed');
-      if (compIdx >= 0) {
-        built.splice(compIdx, 0, { value: 'Pending MITRS', label: 'Pending MITRS' });
-      } else {
-        built.push({ value: 'Pending MITRS', label: 'Pending MITRS' });
-      }
-    }
-    return isNonCorporateModal
-      ? built.filter((o) => o.value !== 'Pending MITRS' || o.value === liveForm.status)
-      : built;
+    return buildGroupedJobStatusOptions({
+      activeSettings: combinedSettings,
+      fallbackDefaults: fallback,
+      currentValue: liveForm.status,
+      targetModule: effectiveJobModule,
+      targetTaskType: activeTaskType,
+      ensureValues: !isNonCorporateModal ? ['Pending MITRS'] : [],
+      excludeValues: isNonCorporateModal ? ['Pending MITRS'] : [],
+    });
   })();
 
   const priorityOptions = buildDynamicSelectOptions(
@@ -1963,10 +1979,14 @@ export const JobModal: React.FC<JobModalProps> = ({
                       }
                       className={inputCls}
                     >
-                      {statusOptions.map((s) => (
-                        <option key={s.value} value={s.value}>
-                          {s.label}
-                        </option>
+                      {statusOptionGroups.map((grp) => (
+                        <optgroup key={grp.label} label={grp.label}>
+                          {grp.options.map((s) => (
+                            <option key={s.value} value={s.value}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                   </div>
@@ -3062,10 +3082,14 @@ export const JobModal: React.FC<JobModalProps> = ({
                     }}
                     className={inputCls}
                   >
-                    {statusOptions.map((s) => (
-                      <option key={s.value} value={s.value}>
-                        {s.label}
-                      </option>
+                    {statusOptionGroups.map((grp) => (
+                      <optgroup key={grp.label} label={grp.label}>
+                        {grp.options.map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
                 </div>

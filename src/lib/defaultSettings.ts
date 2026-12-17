@@ -1,4 +1,8 @@
-import { ClientNameHighlightColor, ClientStatusInactiveBucket } from '../types/tpms';
+import {
+  ClientNameHighlightColor,
+  ClientStatusInactiveBucket,
+  JobStatusCategory,
+} from '../types/tpms';
 import { normalizeSettingGroup } from './settingsDropdown';
 
 export interface SeedSettingTemplate {
@@ -10,6 +14,7 @@ export interface SeedSettingTemplate {
   badgeColor: string;
   active: boolean;
   sortOrder: number;
+  category?: JobStatusCategory;
   nameHighlightColor?: ClientNameHighlightColor;
   inactiveBucket?: ClientStatusInactiveBucket;
 }
@@ -145,15 +150,15 @@ const RAW_MALAYSIAN_TAX_SETTINGS: SeedSettingTemplate[] = [
   { id: 'JT_OTHER', group: 'JOB TYPE', code: 'OTHER', displayName: 'Other', module: 'Ad Hoc', badgeColor: '#64748B', active: true, sortOrder: 19 },
 
   // JOB STATUS (Global / All Jobs)
-  { id: 'JS_NOT_STARTED', group: 'JOB STATUS', code: 'NOT_STARTED', displayName: 'Not Started', module: 'All Jobs', badgeColor: '#64748B', active: true, sortOrder: 1 },
-  { id: 'JS_PENDING_DOCS', group: 'JOB STATUS', code: 'PENDING_DOCS', displayName: 'Pending Docs', module: 'All Jobs', badgeColor: '#B45309', active: true, sortOrder: 2 },
-  { id: 'JS_IN_PROGRESS', group: 'JOB STATUS', code: 'IN_PROGRESS', displayName: 'In Progress', module: 'All Jobs', badgeColor: '#0369A1', active: true, sortOrder: 3 },
-  { id: 'JS_REVIEW', group: 'JOB STATUS', code: 'MANAGER_REVIEW', displayName: 'Manager Review', module: 'All Jobs', badgeColor: '#7C3AED', active: true, sortOrder: 4 },
-  { id: 'JS_CLIENT_APP', group: 'JOB STATUS', code: 'CLIENT_APPROVAL', displayName: 'Client Approval', module: 'All Jobs', badgeColor: '#C2410C', active: true, sortOrder: 5 },
-  { id: 'JS_PENDING_MITRS', group: 'JOB STATUS', code: 'PENDING_MITRS', displayName: 'Pending MITRS', module: 'All Jobs', badgeColor: '#0284C7', active: true, sortOrder: 6 },
-  { id: 'JS_SUBMITTED', group: 'JOB STATUS', code: 'SUBMITTED_LHDN', displayName: 'Submitted to LHDN', module: 'All Jobs', badgeColor: '#0F766E', active: true, sortOrder: 7 },
-  { id: 'JS_COMPLETED', group: 'JOB STATUS', code: 'COMPLETED', displayName: 'Completed', module: 'All Jobs', badgeColor: '#CA8A04', active: true, sortOrder: 8 },
-  { id: 'JS_ON_HOLD', group: 'JOB STATUS', code: 'ON_HOLD', displayName: 'On Hold', module: 'All Jobs', badgeColor: '#B91C1C', active: true, sortOrder: 9 },
+  { id: 'JS_NOT_STARTED', group: 'JOB STATUS', code: 'NOT_STARTED', displayName: 'Not Started', module: 'All Jobs', badgeColor: '#64748B', active: true, sortOrder: 1, category: 'Active & In Progress' },
+  { id: 'JS_PENDING_DOCS', group: 'JOB STATUS', code: 'PENDING_DOCS', displayName: 'Pending Docs', module: 'All Jobs', badgeColor: '#B45309', active: true, sortOrder: 2, category: 'Pending / Waiting' },
+  { id: 'JS_IN_PROGRESS', group: 'JOB STATUS', code: 'IN_PROGRESS', displayName: 'In Progress', module: 'All Jobs', badgeColor: '#0369A1', active: true, sortOrder: 3, category: 'Active & In Progress' },
+  { id: 'JS_REVIEW', group: 'JOB STATUS', code: 'MANAGER_REVIEW', displayName: 'Manager Review', module: 'All Jobs', badgeColor: '#7C3AED', active: true, sortOrder: 4, category: 'Active & In Progress' },
+  { id: 'JS_CLIENT_APP', group: 'JOB STATUS', code: 'CLIENT_APPROVAL', displayName: 'Client Approval', module: 'All Jobs', badgeColor: '#C2410C', active: true, sortOrder: 5, category: 'Active & In Progress' },
+  { id: 'JS_PENDING_MITRS', group: 'JOB STATUS', code: 'PENDING_MITRS', displayName: 'Pending MITRS', module: 'All Jobs', badgeColor: '#0284C7', active: true, sortOrder: 6, category: 'Pending / Waiting' },
+  { id: 'JS_SUBMITTED', group: 'JOB STATUS', code: 'SUBMITTED_LHDN', displayName: 'Submitted to LHDN', module: 'All Jobs', badgeColor: '#0F766E', active: true, sortOrder: 7, category: 'Active & In Progress' },
+  { id: 'JS_COMPLETED', group: 'JOB STATUS', code: 'COMPLETED', displayName: 'Completed', module: 'All Jobs', badgeColor: '#CA8A04', active: true, sortOrder: 8, category: 'Closed / Inactive' },
+  { id: 'JS_ON_HOLD', group: 'JOB STATUS', code: 'ON_HOLD', displayName: 'On Hold', module: 'All Jobs', badgeColor: '#B91C1C', active: true, sortOrder: 9, category: 'Pending / Waiting' },
 
   // AUDIT TYPE
   { id: 'AT_AUDITED', group: 'AUDIT TYPE', code: 'AUDITED', displayName: 'Audited', module: 'Corporate', badgeColor: '#0369A1', active: true, sortOrder: 1 },

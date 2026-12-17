@@ -21,11 +21,9 @@ import {
   ExternalLink,
   Palette,
   Repeat2,
-  RefreshCw,
   RotateCcw,
   Users,
   Building2,
-  Loader2,
 } from 'lucide-react';
 import {
   CalendarEvent,
@@ -49,8 +47,10 @@ import { StaffMatrixView } from './StaffMatrixView';
 import {
   addDays,
   addDaysIso,
+  buildCalendarIcsContent,
   buildConfigFromPreset,
   buildFormattedTitle,
+  buildGoogleCalendarTemplateUrl,
   buildRRuleString,
   CalendarViewMode,
   CANONICAL_EVENT_TYPES,
@@ -180,13 +180,7 @@ function exportCalendarCsv(events: ParsedCalendarEvent[]): void {
 }
 
 export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }) => {
-  const {
-    isReadOnly,
-    hasFullOperationalAccess: isManagerOrAdmin,
-    calendarAccessToken,
-    connectGoogleCalendar,
-    clearCalendarAccessToken,
-  } = useAuth();
+  const { isReadOnly, hasFullOperationalAccess: isManagerOrAdmin } = useAuth();
   const {
     calendarEvents,
     clients,
@@ -245,272 +239,6 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
   // Quick-Preview Modal for Client Appt / [OUT OFFICE] chips + direct Client Profile modal
   const [previewEvent, setPreviewEvent] = useState<ParsedCalendarEvent | null>(null);
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
-
-  // Optional Google Calendar push confirmation modal (single event) + batch month sync modal
-  const [gcalPushEvent, setGcalPushEvent] = useState<ParsedCalendarEvent | null>(null);
-  const [pushingToGcal, setPushingToGcal] = useState(false);
-  const [monthSyncModalOpen, setMonthSyncModalOpen] = useState(false);
-  const [monthSyncing, setMonthSyncing] = useState(false);
-  const [monthSyncProgress, setMonthSyncProgress] = useState<{
-    done: number;
-    total: number;
-    created: number;
-    updated: number;
-    failed: number;
-    currentTitle: string;
-  } | null>(null);
-
-  const buildGoogleCalendarEventPayload = useCallback(
-    (ev: ParsedCalendarEvent) => {
-      const startIso = ev.raw.startDate || toIsoDate(new Date());
-      const inclusiveEndIso =
-        ev.raw.endDate && ev.raw.endDate >= startIso ? ev.raw.endDate : startIso;
-      const exclusiveEndIso = addDaysIso(inclusiveEndIso, 1);
-
-      const batchStaff = ev.raw.batchGroupId
-        ? getDistinctStaffInBatch(calendarEvents, ev.raw.batchGroupId)
-        : [];
-      const staffLabel =
-        ev.canonicalType === 'Tax Due Date'
-          ? 'All Staff / Statutory'
-          : batchStaff.length > 0
-          ? batchStaff.join(', ')
-          : ev.staffName || ev.raw.assignedTo || '';
-
-      const clientLabel = ev.raw.clientName
-        ? ev.raw.clientId
-          ? `${ev.raw.clientName} (${ev.raw.clientId})`
-          : ev.raw.clientName
-        : '';
-
-      const descriptionLines = [
-        `Type: ${ev.canonicalType}`,
-        staffLabel ? `Staff: ${staffLabel}` : '',
-        clientLabel ? `Client: ${clientLabel}` : '',
-        ev.raw.timeOffNote ? `Time-Off Note: ${ev.raw.timeOffNote}` : '',
-        ev.raw.notes ? `Notes: ${ev.raw.notes}` : '',
-      ].filter(Boolean);
-
-      return {
-        summary: ev.displayTitle,
-        description: descriptionLines.join('\n'),
-        start: { date: startIso },
-        end: { date: exclusiveEndIso },
-        extendedProperties: {
-          private: {
-            tpmsEventId: ev.raw.id,
-          },
-        },
-      };
-    },
-    [calendarEvents]
-  );
-
-  const ensureGoogleCalendarToken = useCallback(async (): Promise<string | null> => {
-    if (calendarAccessToken) return calendarAccessToken;
-    try {
-      const token = await connectGoogleCalendar(true);
-      if (!token) {
-        showToast(
-          'Google Calendar permission was not granted. Please approve calendar access and try again.',
-          'warning',
-          4000
-        );
-        return null;
-      }
-      return token;
-    } catch (authErr: unknown) {
-      const code = (authErr as { code?: string })?.code ?? '';
-      if (
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request'
-      ) {
-        showToast(
-          'Google Calendar permission was cancelled. Grant calendar access to sync events.',
-          'warning',
-          4000
-        );
-      } else if (code === 'auth/popup-blocked') {
-        showToast(
-          'Sign-in popup was blocked by your browser. Allow popups and try again to grant Google Calendar permission.',
-          'warning',
-          4500
-        );
-      } else {
-        const msg =
-          authErr instanceof Error
-            ? authErr.message
-            : 'Unable to connect Google Calendar.';
-        showToast(`Google Calendar permission failed: ${msg}`, 'error', 4500);
-      }
-      return null;
-    }
-  }, [calendarAccessToken, connectGoogleCalendar]);
-
-  const findExistingGoogleEventId = useCallback(
-    async (
-      token: string,
-      tpmsEventId: string
-    ): Promise<{ googleEventId: string | null; authError?: boolean }> => {
-      const propQuery = encodeURIComponent(`tpmsEventId=${tpmsEventId}`);
-      const res = await fetch(
-        `https://www.googleapis.com/calendar/v3/calendars/primary/events?privateExtendedProperty=${propQuery}&showDeleted=false&maxResults=5`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-      if (res.status === 401 || res.status === 403) {
-        return { googleEventId: null, authError: true };
-      }
-      if (!res.ok) {
-        return { googleEventId: null };
-      }
-      const data = (await res.json()) as {
-        items?: Array<{ id?: string; status?: string }>;
-      };
-      const match = (data.items || []).find(
-        (item) => Boolean(item.id) && item.status !== 'cancelled'
-      );
-      return { googleEventId: match?.id ?? null };
-    },
-    []
-  );
-
-  const upsertGoogleCalendarEvent = useCallback(
-    async (
-      token: string,
-      ev: ParsedCalendarEvent,
-      existingGoogleId?: string | null
-    ): Promise<{
-      outcome: 'created' | 'updated' | 'auth_error' | 'error';
-      googleEventId?: string;
-      message?: string;
-    }> => {
-      let targetGoogleId = existingGoogleId ?? null;
-      if (existingGoogleId === undefined) {
-        const lookup = await findExistingGoogleEventId(token, ev.raw.id);
-        if (lookup.authError) {
-          return { outcome: 'auth_error' };
-        }
-        targetGoogleId = lookup.googleEventId;
-      }
-
-      const payload = buildGoogleCalendarEventPayload(ev);
-      const isUpdate = Boolean(targetGoogleId);
-      const url = isUpdate
-        ? `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(
-            targetGoogleId!
-          )}`
-        : 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-
-      const response = await fetch(url, {
-        method: isUpdate ? 'PATCH' : 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (response.status === 401 || response.status === 403) {
-        return { outcome: 'auth_error' };
-      }
-
-      if (!response.ok) {
-        let apiMessage = `HTTP ${response.status}`;
-        try {
-          const errBody = (await response.json()) as { error?: { message?: string } };
-          if (errBody?.error?.message) {
-            apiMessage = errBody.error.message;
-          }
-        } catch {
-          // ignore non-JSON error body
-        }
-        return { outcome: 'error', message: apiMessage };
-      }
-
-      let returnedId = targetGoogleId ?? undefined;
-      try {
-        const saved = (await response.json()) as { id?: string };
-        if (saved?.id) returnedId = saved.id;
-      } catch {
-        // ignore JSON parse issues
-      }
-
-      return {
-        outcome: isUpdate ? 'updated' : 'created',
-        googleEventId: returnedId,
-      };
-    },
-    [buildGoogleCalendarEventPayload, findExistingGoogleEventId]
-  );
-
-  const openPushToGoogleCalendar = useCallback(
-    (ev: ParsedCalendarEvent) => {
-      if (!calendarAccessToken) {
-        showToast(
-          'Google Calendar permission is required first. Confirm below to grant calendar access and push this event.',
-          'info',
-          4200
-        );
-      }
-      setGcalPushEvent(ev);
-    },
-    [calendarAccessToken]
-  );
-
-  const handleConfirmPushToGoogleCalendar = useCallback(async () => {
-    if (!gcalPushEvent || pushingToGcal) return;
-    setPushingToGcal(true);
-    try {
-      const token = await ensureGoogleCalendarToken();
-      if (!token) return;
-
-      const result = await upsertGoogleCalendarEvent(token, gcalPushEvent);
-      if (result.outcome === 'auth_error') {
-        clearCalendarAccessToken();
-        showToast(
-          'Google Calendar permission is missing or expired. Click "Grant Permission & Push" to reconnect.',
-          'warning',
-          4500
-        );
-        return;
-      }
-
-      if (result.outcome === 'error') {
-        showToast(
-          `Failed to push event to Google Calendar: ${result.message || 'Unknown error'}`,
-          'error',
-          4500
-        );
-        return;
-      }
-
-      showToast(
-        result.outcome === 'updated'
-          ? `Updated "${gcalPushEvent.displayTitle}" in Google Calendar.`
-          : `Added "${gcalPushEvent.displayTitle}" to Google Calendar.`,
-        'success',
-        3600
-      );
-      setGcalPushEvent(null);
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Unable to reach Google Calendar.';
-      showToast(`Google Calendar push failed: ${msg}`, 'error', 4500);
-    } finally {
-      setPushingToGcal(false);
-    }
-  }, [
-    gcalPushEvent,
-    pushingToGcal,
-    ensureGoogleCalendarToken,
-    upsertGoogleCalendarEvent,
-    clearCalendarAccessToken,
-  ]);
 
   // Inline delete confirm (agenda & modal) + unified multi-staff & recurring scope dialog
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -706,203 +434,6 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
     [parsedEvents, activeMonthStartIso, activeMonthEndIso]
   );
 
-  const handleOpenMonthSyncModal = useCallback(() => {
-    if (monthSyncing) return;
-    if (activeMonthEvents.length === 0) {
-      showToast(`No visible calendar events in ${activeMonthLabel} to sync.`, 'info', 3200);
-      return;
-    }
-    if (!calendarAccessToken) {
-      showToast(
-        'Google Calendar permission is required first. Confirm below to grant calendar access and sync this month.',
-        'info',
-        4200
-      );
-    }
-    setMonthSyncModalOpen(true);
-  }, [monthSyncing, activeMonthEvents.length, activeMonthLabel, calendarAccessToken]);
-
-  const handleConfirmSyncMonthToGoogleCalendar = useCallback(async () => {
-    if (monthSyncing) return;
-    const eventsToSync = activeMonthEvents;
-    if (eventsToSync.length === 0) {
-      showToast(`No visible calendar events in ${activeMonthLabel} to sync.`, 'info', 3200);
-      setMonthSyncModalOpen(false);
-      return;
-    }
-
-    setMonthSyncing(true);
-    setMonthSyncProgress({
-      done: 0,
-      total: eventsToSync.length,
-      created: 0,
-      updated: 0,
-      failed: 0,
-      currentTitle: 'Checking existing Google Calendar events...',
-    });
-
-    try {
-      const token = await ensureGoogleCalendarToken();
-      if (!token) return;
-
-      // List existing Google Calendar events for the active month window once to match tpmsEventId
-      const existingByTpmsId = new Map<string, string>();
-      const windowTimeMin = `${addDaysIso(activeMonthStartIso, -1)}T00:00:00Z`;
-      const windowTimeMax = `${addDaysIso(activeMonthEndIso, 2)}T23:59:59Z`;
-
-      let pageToken: string | undefined;
-      let pageCount = 0;
-      do {
-        const params = new URLSearchParams({
-          timeMin: windowTimeMin,
-          timeMax: windowTimeMax,
-          showDeleted: 'false',
-          maxResults: '2500',
-        });
-        if (pageToken) params.set('pageToken', pageToken);
-
-        const listRes = await fetch(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
-          {
-            method: 'GET',
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        );
-
-        if (listRes.status === 401 || listRes.status === 403) {
-          clearCalendarAccessToken();
-          showToast(
-            'Google Calendar permission is missing or expired. Click "Grant Permission & Sync" to reconnect.',
-            'warning',
-            4500
-          );
-          return;
-        }
-
-        if (!listRes.ok) {
-          break;
-        }
-
-        const listData = (await listRes.json()) as {
-          items?: Array<{
-            id?: string;
-            status?: string;
-            extendedProperties?: { private?: { tpmsEventId?: string } };
-          }>;
-          nextPageToken?: string;
-        };
-
-        for (const item of listData.items || []) {
-          if (!item.id || item.status === 'cancelled') continue;
-          const tpmsId = item.extendedProperties?.private?.tpmsEventId;
-          if (tpmsId && !existingByTpmsId.has(tpmsId)) {
-            existingByTpmsId.set(tpmsId, item.id);
-          }
-        }
-
-        pageToken = listData.nextPageToken;
-        pageCount += 1;
-      } while (pageToken && pageCount < 5);
-
-      let created = 0;
-      let updated = 0;
-      let failed = 0;
-
-      for (let i = 0; i < eventsToSync.length; i += 1) {
-        const ev = eventsToSync[i];
-        setMonthSyncProgress({
-          done: i,
-          total: eventsToSync.length,
-          created,
-          updated,
-          failed,
-          currentTitle: ev.displayTitle,
-        });
-
-        let existingGoogleId: string | null = existingByTpmsId.get(ev.raw.id) ?? null;
-        if (!existingGoogleId) {
-          const fallbackLookup = await findExistingGoogleEventId(token, ev.raw.id);
-          if (fallbackLookup.authError) {
-            clearCalendarAccessToken();
-            showToast(
-              'Google Calendar permission expired mid-sync. Reconnect and try again.',
-              'warning',
-              4500
-            );
-            return;
-          }
-          existingGoogleId = fallbackLookup.googleEventId;
-        }
-
-        const res = await upsertGoogleCalendarEvent(token, ev, existingGoogleId);
-        if (res.outcome === 'auth_error') {
-          clearCalendarAccessToken();
-          showToast(
-            'Google Calendar permission expired mid-sync. Reconnect and try again.',
-            'warning',
-            4500
-          );
-          return;
-        }
-
-        if (res.outcome === 'created') {
-          created += 1;
-          if (res.googleEventId) {
-            existingByTpmsId.set(ev.raw.id, res.googleEventId);
-          }
-        } else if (res.outcome === 'updated') {
-          updated += 1;
-        } else {
-          failed += 1;
-        }
-
-        setMonthSyncProgress({
-          done: i + 1,
-          total: eventsToSync.length,
-          created,
-          updated,
-          failed,
-          currentTitle: ev.displayTitle,
-        });
-      }
-
-      const syncedCount = created + updated;
-      if (failed === 0) {
-        showToast(
-          `Synced ${syncedCount} event${syncedCount === 1 ? '' : 's'} to Google Calendar: ${created} created, ${updated} updated.`,
-          'success',
-          4800
-        );
-      } else {
-        showToast(
-          `Synced ${syncedCount} of ${eventsToSync.length} events to Google Calendar: ${created} created, ${updated} updated, ${failed} failed.`,
-          'warning',
-          5500
-        );
-      }
-      setMonthSyncModalOpen(false);
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Unable to sync events to Google Calendar.';
-      showToast(`Google Calendar sync failed: ${msg}`, 'error', 4500);
-    } finally {
-      setMonthSyncing(false);
-      setMonthSyncProgress(null);
-    }
-  }, [
-    monthSyncing,
-    activeMonthEvents,
-    activeMonthLabel,
-    activeMonthStartIso,
-    activeMonthEndIso,
-    ensureGoogleCalendarToken,
-    clearCalendarAccessToken,
-    findExistingGoogleEventId,
-    upsertGoogleCalendarEvent,
-  ]);
-
   const excludedHolidaySet = useMemo(
     () => new Set(excludedHolidays.map((k) => k.trim().toLowerCase())),
     [excludedHolidays]
@@ -917,6 +448,40 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
     () => getJohorMalaysiaPublicHolidays(cursorDate.getFullYear(), excludedHolidays),
     [cursorDate, excludedHolidays]
   );
+
+  const handleExportIcs = useCallback(() => {
+    try {
+      const year = cursorDate.getFullYear();
+      const monthIndex = cursorDate.getMonth();
+      const result = buildCalendarIcsContent({
+        year,
+        monthIndex,
+        monthLabel: activeMonthLabel,
+        events: activeMonthEvents,
+        allCalendarEvents: calendarEvents,
+        holidays: holidaysForYear,
+        includeStatutoryDeadlines: true,
+      });
+
+      if (result.totalCount === 0) {
+        showToast(`No calendar entries in ${activeMonthLabel} to export.`, 'info', 3000);
+        return;
+      }
+
+      const monthSlug = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+      const filename = `TPMS_Team_Calendar_${monthSlug}.ics`;
+      const blob = new Blob([result.icsText], { type: 'text/calendar;charset=utf-8' });
+      triggerBlobDownload(blob, filename);
+      showToast(
+        `Downloaded ${filename} (${result.eventCount} events, ${result.holidayCount} holidays, ${result.statutoryCount} tax due dates).`,
+        'success',
+        4200
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`ICS export failed: ${msg}`, 'error');
+    }
+  }, [cursorDate, activeMonthLabel, activeMonthEvents, calendarEvents, holidaysForYear]);
 
   const excludedCountForYear = useMemo(
     () =>
@@ -2359,21 +1924,12 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleOpenMonthSyncModal}
-            disabled={monthSyncing}
-            title={`Sync ${activeMonthEvents.length} filtered event${
-              activeMonthEvents.length === 1 ? '' : 's'
-            } in ${activeMonthLabel} to Google Calendar`}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 whitespace-nowrap disabled:opacity-60 cursor-pointer"
+            onClick={handleExportIcs}
+            title={`Download .ics file for ${activeMonthLabel} (visible events, public holidays, and tax due dates) to import into Google Calendar`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 whitespace-nowrap cursor-pointer"
           >
-            {monthSyncing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
-            )}
-            {monthSyncing && monthSyncProgress
-              ? `Syncing ${monthSyncProgress.done}/${monthSyncProgress.total}...`
-              : 'Sync Month to Google Calendar'}
+            <CalendarPlus className="w-3.5 h-3.5 text-teal-700" />
+            Export .ics (Google Calendar)
           </button>
           <button
             type="button"
@@ -2855,14 +2411,15 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
                       {ev.raw.notes && <p className="text-xs text-slate-600">{ev.raw.notes}</p>}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openPushToGoogleCalendar(ev)}
+                      <a
+                        href={buildGoogleCalendarTemplateUrl(ev, calendarEvents)}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         className="p-1.5 rounded text-slate-500 hover:text-teal-700 hover:bg-teal-50"
-                        title="Push to Google Calendar"
+                        title="Add to Google Calendar"
                       >
                         <CalendarPlus className="w-3.5 h-3.5" />
-                      </button>
+                      </a>
                       <button
                         type="button"
                         onClick={() => openEditModal(ev)}
@@ -3008,14 +2565,15 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
                       </td>
                       <td className="py-2 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openPushToGoogleCalendar(ev)}
+                          <a
+                            href={buildGoogleCalendarTemplateUrl(ev, calendarEvents)}
+                            target="_blank"
+                            rel="noopener noreferrer"
                             className="p-1 rounded text-slate-500 hover:text-teal-700 hover:bg-teal-50"
-                            title="Push to Google Calendar"
+                            title="Add to Google Calendar"
                           >
                             <CalendarPlus className="w-3.5 h-3.5" />
-                          </button>
+                          </a>
                           <button
                             type="button"
                             onClick={() => openEditModal(ev)}
@@ -3798,14 +3356,15 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
 
                 <div className="flex flex-wrap items-center gap-2">
                   {editingEvent && (
-                    <button
-                      type="button"
-                      onClick={() => openPushToGoogleCalendar(editingEvent)}
+                    <a
+                      href={buildGoogleCalendarTemplateUrl(editingEvent, calendarEvents)}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100"
                     >
                       <CalendarPlus className="w-3.5 h-3.5" />
-                      Push to Google Calendar
-                    </button>
+                      Add to Google Calendar
+                    </a>
                   )}
                   <button
                     type="button"
@@ -4533,18 +4092,15 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
                   Close
                 </button>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ev = previewEvent;
-                      setPreviewEvent(null);
-                      openPushToGoogleCalendar(ev);
-                    }}
+                  <a
+                    href={buildGoogleCalendarTemplateUrl(previewEvent, calendarEvents)}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md cursor-pointer"
                   >
                     <CalendarPlus className="w-3.5 h-3.5 text-teal-700" />
-                    Push to Google Calendar
-                  </button>
+                    Add to Google Calendar
+                  </a>
                   {hasClientTarget && (
                     <button
                       type="button"
@@ -4568,301 +4124,6 @@ export const TeamCalendarView: React.FC<TeamCalendarViewProps> = ({ onNavigate }
                     Edit Event
                   </button>
                 </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Push to Google Calendar Confirmation Modal */}
-      {gcalPushEvent && (() => {
-        const gcalBatchStaff = gcalPushEvent.raw.batchGroupId
-          ? getDistinctStaffInBatch(calendarEvents, gcalPushEvent.raw.batchGroupId)
-          : [];
-        const gcalStaffDisplay =
-          gcalPushEvent.canonicalType === 'Tax Due Date'
-            ? 'All Staff / Statutory'
-            : gcalBatchStaff.length > 0
-            ? gcalBatchStaff.join(', ')
-            : gcalPushEvent.staffName || gcalPushEvent.raw.assignedTo || 'Unassigned';
-        const gcalRemarks = [gcalPushEvent.raw.timeOffNote, gcalPushEvent.raw.notes]
-          .filter(Boolean)
-          .join('\n');
-
-        return (
-          <div
-            className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
-            onClick={() => {
-              if (!pushingToGcal) setGcalPushEvent(null);
-            }}
-          >
-            <div
-              className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <CalendarPlus className="w-4 h-4 text-teal-700 shrink-0" />
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Push to Google Calendar
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  disabled={pushingToGcal}
-                  onClick={() => setGcalPushEvent(null)}
-                  className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 disabled:opacity-50"
-                  aria-label="Close Google Calendar modal"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-4 space-y-3 text-xs">
-                <p className="text-slate-600">
-                  Add this event as an all-day entry in your primary Google Calendar:
-                </p>
-
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span
-                      className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border border-slate-900/10"
-                      style={{
-                        backgroundColor: gcalPushEvent.color,
-                        color: getContrastingTextColor(gcalPushEvent.color),
-                      }}
-                    >
-                      {gcalPushEvent.canonicalType}
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-600">
-                      {formatDateDDMMYYYY(gcalPushEvent.raw.startDate)}
-                      {gcalPushEvent.raw.endDate &&
-                      gcalPushEvent.raw.endDate !== gcalPushEvent.raw.startDate
-                        ? ` – ${formatDateDDMMYYYY(gcalPushEvent.raw.endDate)}`
-                        : ''}
-                    </span>
-                  </div>
-                  <div className="text-sm font-bold text-slate-900 break-words">
-                    {gcalPushEvent.displayTitle}
-                  </div>
-                  <div className="text-[11px] text-slate-600">
-                    <span className="font-medium text-slate-700">Staff:</span> {gcalStaffDisplay}
-                  </div>
-                  {gcalPushEvent.raw.clientName && (
-                    <div className="text-[11px] text-slate-600">
-                      <span className="font-medium text-slate-700">Client:</span>{' '}
-                      {gcalPushEvent.raw.clientName}
-                      {gcalPushEvent.raw.clientId ? ` (${gcalPushEvent.raw.clientId})` : ''}
-                    </div>
-                  )}
-                  {gcalRemarks && (
-                    <div className="pt-1 border-t border-slate-200/80 text-[11px] text-slate-600 whitespace-pre-wrap">
-                      {gcalRemarks}
-                    </div>
-                  )}
-                </div>
-
-                {!calendarAccessToken && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                    Google Calendar access has not been granted yet in this session. Clicking{' '}
-                    <span className="font-semibold">Grant Permission &amp; Push</span> will open a
-                    Google sign-in popup to authorize calendar access first.
-                  </div>
-                )}
-              </div>
-
-              <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={pushingToGcal}
-                  onClick={() => setGcalPushEvent(null)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={pushingToGcal}
-                  onClick={() => void handleConfirmPushToGoogleCalendar()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-60 cursor-pointer"
-                >
-                  {pushingToGcal ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <CalendarPlus className="w-3.5 h-3.5" />
-                  )}
-                  {pushingToGcal
-                    ? 'Pushing...'
-                    : calendarAccessToken
-                    ? 'Confirm & Push'
-                    : 'Grant Permission & Push'}
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Batch Sync Month to Google Calendar Confirmation & Progress Modal */}
-      {monthSyncModalOpen && (() => {
-        const activeFilterParts = [
-          typeFilter ? `Type: ${typeFilter}` : '',
-          staffFilter ? `Staff: ${staffFilter}` : '',
-          search.trim() ? `Search: "${search.trim()}"` : '',
-        ].filter(Boolean);
-        const progressPct =
-          monthSyncProgress && monthSyncProgress.total > 0
-            ? Math.round((monthSyncProgress.done / monthSyncProgress.total) * 100)
-            : 0;
-
-        return (
-          <div
-            className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
-            onClick={() => {
-              if (!monthSyncing) setMonthSyncModalOpen(false);
-            }}
-          >
-            <div
-              className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <RefreshCw
-                    className={`w-4 h-4 text-teal-700 shrink-0 ${
-                      monthSyncing ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Sync Month to Google Calendar
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  disabled={monthSyncing}
-                  onClick={() => setMonthSyncModalOpen(false)}
-                  className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 disabled:opacity-50"
-                  aria-label="Close month sync modal"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-4 space-y-3 text-xs">
-                <p className="text-slate-600">
-                  Sync{' '}
-                  <span className="font-semibold text-slate-900">
-                    {activeMonthEvents.length} event
-                    {activeMonthEvents.length === 1 ? '' : 's'}
-                  </span>{' '}
-                  in <span className="font-semibold text-slate-900">{activeMonthLabel}</span> to
-                  your primary Google Calendar. Previously synced events are matched and updated
-                  in place to avoid duplicates.
-                </p>
-
-                {activeFilterParts.length > 0 && (
-                  <div className="p-2 rounded-lg bg-teal-50/70 border border-teal-200/80 text-[11px] text-teal-900">
-                    <span className="font-semibold">Active filters applied:</span>{' '}
-                    {activeFilterParts.join(' • ')}
-                  </div>
-                )}
-
-                {monthSyncing && monthSyncProgress ? (
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-slate-800">
-                        Syncing {monthSyncProgress.done} / {monthSyncProgress.total}
-                      </span>
-                      <span className="font-mono text-slate-600">{progressPct}%</span>
-                    </div>
-                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-teal-600 transition-all duration-200"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                    <div className="text-[11px] text-slate-600 truncate">
-                      {monthSyncProgress.currentTitle}
-                    </div>
-                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                      <span>{monthSyncProgress.created} created</span>
-                      <span>•</span>
-                      <span>{monthSyncProgress.updated} updated</span>
-                      {monthSyncProgress.failed > 0 && (
-                        <>
-                          <span>•</span>
-                          <span className="text-rose-600 font-medium">
-                            {monthSyncProgress.failed} failed
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 max-h-44 overflow-y-auto divide-y divide-slate-200/70">
-                    {activeMonthEvents.slice(0, 6).map((ev) => (
-                      <div
-                        key={ev.raw.id}
-                        className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-800 truncate">
-                            {ev.displayTitle}
-                          </div>
-                          <div className="text-[10px] text-slate-500 truncate">
-                            {ev.canonicalType}
-                            {ev.staffName ? ` · ${ev.staffName}` : ''}
-                          </div>
-                        </div>
-                        <span className="font-mono text-[10px] text-slate-500 whitespace-nowrap shrink-0">
-                          {formatDateDDMMYYYY(ev.raw.startDate)}
-                        </span>
-                      </div>
-                    ))}
-                    {activeMonthEvents.length > 6 && (
-                      <div className="pt-1.5 text-[11px] text-slate-500 font-medium text-center">
-                        + {activeMonthEvents.length - 6} more event
-                        {activeMonthEvents.length - 6 === 1 ? '' : 's'}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {!calendarAccessToken && !monthSyncing && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                    Google Calendar access has not been granted yet in this session. Clicking{' '}
-                    <span className="font-semibold">Grant Permission &amp; Sync</span> will open a
-                    Google sign-in popup to authorize calendar access first.
-                  </div>
-                )}
-              </div>
-
-              <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={monthSyncing}
-                  onClick={() => setMonthSyncModalOpen(false)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={monthSyncing}
-                  onClick={() => void handleConfirmSyncMonthToGoogleCalendar()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-60 cursor-pointer"
-                >
-                  {monthSyncing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  )}
-                  {monthSyncing
-                    ? 'Syncing...'
-                    : calendarAccessToken
-                    ? `Confirm & Sync (${activeMonthEvents.length})`
-                    : `Grant Permission & Sync (${activeMonthEvents.length})`}
-                </button>
               </div>
             </div>
           </div>

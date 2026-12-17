@@ -50,6 +50,7 @@ import {
   Cp204Revision,
   Cp204RevisionMonth,
   Cp204Status,
+  JOB_STATUS_CATEGORIES,
   JobHistoryEntry,
   NavRoute,
   normalizeClientCategory,
@@ -1647,6 +1648,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? setting.inactiveBucket
             : 'auto';
       }
+      const validJobStatusCategory =
+        normalizedGroup === 'JOB STATUS' &&
+        setting.category &&
+        JOB_STATUS_CATEGORIES.includes(setting.category)
+          ? setting.category
+          : undefined;
+      if (validJobStatusCategory) {
+        payload.category = validJobStatusCategory;
+      } else if (isEdit) {
+        payload.category = deleteField();
+      }
       try {
         if (isEdit) {
           await updateDoc(ref, payload);
@@ -1656,7 +1668,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const extraNote =
           normalizedGroup === 'CLIENT STATUS'
             ? `, Name Color: ${String(payload.nameHighlightColor)}, Count As: ${String(payload.inactiveBucket)}`
-            : '';
+            : validJobStatusCategory
+              ? `, Category: ${validJobStatusCategory}`
+              : '';
         void writeAuditLog({
           module: 'Controlled Values',
           action: isEdit ? 'Updated' : 'Created',
@@ -1734,6 +1748,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (item.category) createDoc.category = item.category;
         if (item.nameHighlightColor) createDoc.nameHighlightColor = item.nameHighlightColor;
         if (item.inactiveBucket) createDoc.inactiveBucket = item.inactiveBucket;
         batch.set(ref, createDoc);
@@ -1751,6 +1766,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sortOrder: item.sortOrder,
           updatedAt: serverTimestamp(),
         };
+        if (item.category && !existingDoc?.category) {
+          upgradeDoc.category = item.category;
+        }
         if (item.nameHighlightColor && !existingDoc?.nameHighlightColor) {
           upgradeDoc.nameHighlightColor = item.nameHighlightColor;
         }
