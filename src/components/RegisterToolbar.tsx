@@ -3,12 +3,20 @@ import {
   Search,
   RotateCcw,
   Download,
+  ChevronDown,
   FileSpreadsheet,
   Printer,
   FileText,
 } from 'lucide-react';
 import { ColumnDef } from '../types/tpms';
 import { ColumnManagerPopover } from './ColumnManagerPopover';
+
+export interface RegisterExportMenuItem {
+  key: string;
+  label: string;
+  icon?: React.ReactNode;
+  onClick: () => void;
+}
 
 interface RegisterToolbarProps {
   searchValue: string;
@@ -29,6 +37,7 @@ interface RegisterToolbarProps {
   onExportCsv?: () => void;
   onPrint: () => void;
   onSavePdf: () => void;
+  exportMenuItems?: RegisterExportMenuItem[];
   primaryAction?: React.ReactNode;
   recordCount: number;
   totalCount: number;
@@ -54,6 +63,7 @@ export const RegisterToolbar: React.FC<RegisterToolbarProps> = ({
   onExportCsv,
   onPrint,
   onSavePdf,
+  exportMenuItems,
   primaryAction,
   recordCount,
   totalCount,
@@ -88,7 +98,7 @@ export const RegisterToolbar: React.FC<RegisterToolbarProps> = ({
         </div>
 
         {/* Utility Actions: Reset Filters, Columns, Export Menu, Primary Action */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onResetFilters}
@@ -117,7 +127,7 @@ export const RegisterToolbar: React.FC<RegisterToolbarProps> = ({
             }}
           />
 
-          {/* Export Menu: Excel, Print, Save as PDF */}
+          {/* Export Menu */}
           <div className="relative" ref={expRef}>
             <button
               type="button"
@@ -126,55 +136,79 @@ export const RegisterToolbar: React.FC<RegisterToolbarProps> = ({
             >
               <Download className="w-3.5 h-3.5 text-slate-500" />
               Export
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
             {exportMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-48 bg-white border border-slate-200 rounded-lg shadow-lg z-40 py-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onExportExcel();
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                  Export Excel (.xlsx)
-                </button>
-                {onExportCsv && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      onExportCsv();
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-sky-700" />
-                    Export CSV (.csv)
-                  </button>
+              <div
+                className={`absolute right-0 mt-1.5 ${
+                  exportMenuItems ? 'w-56' : 'w-48'
+                } bg-white border border-slate-200 rounded-lg shadow-lg z-40 py-1.5`}
+              >
+                {exportMenuItems ? (
+                  exportMenuItems.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        item.onClick();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left whitespace-nowrap"
+                    >
+                      {item.icon}
+                      {item.label}
+                    </button>
+                  ))
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        onExportExcel();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                      Export Excel (.xlsx)
+                    </button>
+                    {onExportCsv && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          onExportCsv();
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-sky-700" />
+                        Export CSV (.csv)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        onPrint();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-slate-600" />
+                      Print Register
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        onSavePdf();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-rose-700" />
+                      Save as PDF
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onPrint();
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
-                >
-                  <Printer className="w-3.5 h-3.5 text-slate-600" />
-                  Print Register
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onSavePdf();
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 text-left"
-                >
-                  <FileText className="w-3.5 h-3.5 text-rose-700" />
-                  Save as PDF
-                </button>
               </div>
             )}
           </div>

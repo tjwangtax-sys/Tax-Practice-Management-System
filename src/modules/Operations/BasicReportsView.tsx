@@ -8,22 +8,43 @@ import {
   Clock,
   FileCheck2,
   ArrowLeftRight,
+  CalendarCheck,
+  FileSpreadsheet,
+  FileText,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ClientCategory,
   ColumnDef,
+  Cp204RevisionMonth,
+  formatCurrencyRM,
   FYE_MONTHS,
   JOB_TYPES,
+  safeNum,
   TaxJob,
 } from '../../types/tpms';
 import { useData } from '../../context/DataContext';
 import { useColumnVisibility } from '../../hooks/useColumnVisibility';
 import { RegisterToolbar } from '../../components/RegisterToolbar';
-import { exportToExcel, printRegisterHtml } from '../../lib/exportUtils';
+import {
+  Cp204WorkdoneColumnKey,
+  Cp204WorkdoneRow,
+  Cp204WorkdoneSection,
+  exportCp204WorkdonePdf,
+  exportToCsv,
+  exportToExcel,
+  printRegisterHtml,
+} from '../../lib/exportUtils';
 import { extractFyeMonth, formatDateDDMMYYYY, isIsoDateString } from '../../lib/deadlineUtils';
 import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
 import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
+import {
+  computeCp204MonthlyTimelineTargets,
+  getRevisionForMonth,
+  isEffectiveRevisionStatus,
+  resolveCp204ReminderDeadlines,
+} from '../CP204/cp204Utils';
 import {
   getClientAttentionHintByLookup,
   getClientNameHighlightClassByLookup,
@@ -35,10 +56,108 @@ type ReportTab =
   | 'job-status'
   | 'deadline'
   | 'submission-status'
+  | 'cp204-monthly'
   | 'client-master'
   | 'pic-workload'
   | 'correspondence'
   | 'pic-handover';
+
+type Cp204MonthlyCategory =
+  | 'CP204 Initial'
+  | 'CP204A 6th'
+  | 'CP204A 9th'
+  | 'CP204A 11th';
+
+const CP204_MONTHLY_CATEGORIES: readonly Cp204MonthlyCategory[] = [
+  'CP204 Initial',
+  'CP204A 6th',
+  'CP204A 9th',
+  'CP204A 11th',
+];
+
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+const LONG_MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+function formatYearMonthShort(ym?: string | null): string {
+  const m = /^(\d{4})-(\d{2})$/.exec((ym || '').trim());
+  if (!m) return '—';
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return ym || '—';
+  return `${SHORT_MONTH_NAMES[monthIdx]} ${m[1]}`;
+}
+
+function formatYearMonthLong(ym?: string | null): string {
+  const m = /^(\d{4})-(\d{2})$/.exec((ym || '').trim());
+  if (!m) return 'All Months';
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return ym || 'All Months';
+  return `${LONG_MONTH_NAMES[monthIdx]} ${m[1]}`;
+}
+
+function formatFyeAndYaLabel(fyeMonthNum: number | null, ya?: string | null): string {
+  const cleanYa = (ya || '').trim().replace(/^YA\s*/i, '');
+  if (fyeMonthNum && fyeMonthNum >= 1 && fyeMonthNum <= 12) {
+    const mon = SHORT_MONTH_NAMES[fyeMonthNum - 1];
+    return cleanYa ? `${mon} ${cleanYa}` : mon;
+  }
+  return cleanYa ? `YA ${cleanYa}` : 'FYE';
+}
+
+function formatFyeMonthShort(fyeMonthNum: number | null): string {
+  if (!fyeMonthNum || fyeMonthNum < 1 || fyeMonthNum > 12) return '—';
+  return `${String(fyeMonthNum).padStart(2, '0')} (${SHORT_MONTH_NAMES[fyeMonthNum - 1]})`;
+}
+
+function isSubmittedCp204InitialStatus(status?: string | null): boolean {
+  const norm = (status || '').trim().toLowerCase();
+  return (
+    norm === 'submitted' ||
+    norm === 'completed' ||
+    norm === 'filed' ||
+    norm === 'approved' ||
+    norm === 'self-submit by client' ||
+    norm === 'client self-submit' ||
+    norm === 'self-submit' ||
+    norm === 'self submit'
+  );
+}
+
+function isInactiveOrExemptCp204RecordStatus(status?: string | null): boolean {
+  const norm = (status || '').trim().toLowerCase();
+  return (
+    norm === 'resigned' ||
+    norm.includes('sme exempt') ||
+    norm.includes('inactive') ||
+    norm === 'not required'
+  );
+}
 
 const CLOSED_JOB_STATUSES = new Set([
   'completed',
@@ -135,6 +254,7 @@ const REPORT_TABS: Array<{ id: ReportTab; label: string; icon: React.ComponentTy
   { id: 'job-status', label: 'Job Status', icon: FileBarChart2 },
   { id: 'deadline', label: 'Deadline', icon: Clock },
   { id: 'submission-status', label: 'Submission Status', icon: FileCheck2 },
+  { id: 'cp204-monthly', label: 'CP204 / CP204A Submitted by Month', icon: CalendarCheck },
   { id: 'client-master', label: 'Client Master', icon: Users },
   { id: 'pic-workload', label: 'PIC Workload', icon: CheckCircle2 },
   { id: 'correspondence', label: 'Correspondence', icon: Mail },
@@ -179,6 +299,24 @@ const COLUMNS_BY_REPORT: Record<ReportTab, ColumnDef[]> = {
     { key: 'mitrsStatus', label: 'MITRS', defaultVisible: true },
     { key: 'submissionDate', label: 'Submission Date', defaultVisible: true },
     { key: 'auditFlag', label: 'Submission Audit Flag', defaultVisible: true },
+  ],
+  'cp204-monthly': [
+    { key: 'clientId', label: 'Client ID', defaultVisible: true },
+    { key: 'clientName', label: 'Client Name', defaultVisible: true },
+    { key: 'fyeMonth', label: 'FYE Month', defaultVisible: true },
+    { key: 'ya', label: 'YA', defaultVisible: true },
+    { key: 'cp204Category', label: 'Category', defaultVisible: true },
+    { key: 'dueMonth', label: 'Due Month', defaultVisible: true },
+    { key: 'submissionDate', label: 'Submission Date', defaultVisible: true },
+    {
+      key: 'estimatedTax',
+      label: 'Estimated / Revised (RM)',
+      defaultVisible: true,
+      align: 'right',
+    },
+    { key: 'pic', label: 'PIC', defaultVisible: true },
+    { key: 'cp204Status', label: 'Status', defaultVisible: true },
+    { key: 'ackRef', label: 'Ack / Ref No.', defaultVisible: true },
   ],
   'client-master': [
     { key: 'clientId', label: 'Client ID', defaultVisible: true },
@@ -230,8 +368,20 @@ const COLUMNS_BY_REPORT: Record<ReportTab, ColumnDef[]> = {
 };
 
 export const BasicReportsView: React.FC = () => {
-  const { jobs, clients, correspondenceRecords, history, settings, getSettingsByGroup } = useData();
+  const {
+    jobs,
+    clients,
+    cp204Records,
+    workDoneRecords,
+    correspondenceRecords,
+    history,
+    settings,
+    getSettingsByGroup,
+  } = useData();
   const [activeTab, setActiveTab] = useState<ReportTab>('job-status');
+
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const currentYearMonth = useMemo(() => todayStr.slice(0, 7), [todayStr]);
 
   // Shared Operational Filters
   const [search, setSearch] = useState('');
@@ -246,6 +396,12 @@ export const BasicReportsView: React.FC = () => {
     '' | 'in-scope-corporate' | 'active-compliance' | 'excluded'
   >('');
 
+  // CP204 / CP204A Submitted by Month Filters
+  const [cp204Month, setCp204Month] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [cp204DateMode, setCp204DateMode] = useState<'submission' | 'due'>('submission');
+  const [cp204CategoryFilter, setCp204CategoryFilter] = useState<'' | Cp204MonthlyCategory>('');
+  const [cp204StatusFilter, setCp204StatusFilter] = useState<'' | 'Submitted' | 'Pending'>('');
+
   // PIC Handover Log Filters
   const [handoverDateFrom, setHandoverDateFrom] = useState('');
   const [handoverDateTo, setHandoverDateTo] = useState('');
@@ -259,9 +415,7 @@ export const BasicReportsView: React.FC = () => {
     columns
   );
 
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
-
-  // Client lookup map to resolve client category/FYE on jobs & correspondence
+  // Client lookup map to resolve client category/FYE/TIN on jobs, CP204 & correspondence
   const clientMap = useMemo(() => {
     const byId = new Map<string, (typeof clients)[number]>();
     for (const c of clients) {
@@ -269,6 +423,341 @@ export const BasicReportsView: React.FC = () => {
     }
     return byId;
   }, [clients]);
+
+  const jobByIdMap = useMemo(() => {
+    const map = new Map<string, TaxJob>();
+    for (const j of jobs) map.set(j.id, j);
+    return map;
+  }, [jobs]);
+
+  // Index existing WorkDone billing/remarks notes by normalized clientId::ya (zero extra queries)
+  const workDoneBillingNotesByClientYa = useMemo(() => {
+    const map = new Map<string, { billed: boolean; invoiceNo: string; remarks: string[] }>();
+    for (const wd of workDoneRecords) {
+      const jt = `${wd.jobType || ''} ${wd.workDoneDescription || ''}`.toLowerCase();
+      if (!jt.includes('cp204') && !jt.includes('cp 204') && !jt.includes('cp207')) continue;
+      const clientKey = (wd.clientId || '').trim().toLowerCase();
+      const yaKey = (wd.ya || '').trim();
+      if (!clientKey) continue;
+      const mapKey = `${clientKey}::${yaKey}`;
+      const cur = map.get(mapKey) ?? { billed: false, invoiceNo: '', remarks: [] };
+      const isBilled =
+        wd.financeInvoiceStatus === 'Invoiced' ||
+        wd.workDoneStatus === 'Invoiced' ||
+        Boolean((wd.invoiceNo || '').trim());
+      if (isBilled) {
+        cur.billed = true;
+        if (wd.invoiceNo && !cur.invoiceNo) cur.invoiceNo = wd.invoiceNo.trim();
+      }
+      const cleanRem = (wd.remarks || '').trim();
+      if (cleanRem && !cur.remarks.some((r) => r.toLowerCase() === cleanRem.toLowerCase())) {
+        cur.remarks.push(cleanRem);
+      }
+      map.set(mapKey, cur);
+    }
+    return map;
+  }, [workDoneRecords]);
+
+  // Flatten existing CP204 / CP204A records into monthly milestone entries (zero extra Firestore queries)
+  const allCp204MonthlyEntries = useMemo(() => {
+    const mergeRemarks = (...parts: Array<string | undefined | null>): string => {
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of parts) {
+        const clean = (raw || '').trim();
+        if (!clean || clean === '—') continue;
+        const lower = clean.toLowerCase();
+        if (seen.has(lower)) continue;
+        // Avoid duplicating "ALREADY BILLED" if already inside another remark
+        if (
+          lower === 'already billed' &&
+          out.some((x) => x.toLowerCase().includes('already billed'))
+        ) {
+          continue;
+        }
+        seen.add(lower);
+        out.push(clean);
+      }
+      return out.join(' · ');
+    };
+
+    const entries: Array<{
+      _id: string;
+      clientId: string;
+      clientName: string;
+      tin: string;
+      fyeMonth: string;
+      fyeShortLabel: string;
+      ya: string;
+      cp204Category: Cp204MonthlyCategory;
+      dueIso: string;
+      dueYearMonth: string;
+      dueMonth: string;
+      submissionIso: string;
+      submissionYearMonth: string;
+      submissionDate: string;
+      estimatedTax: number | '—';
+      estimatedTaxNum: number;
+      pic: string;
+      cp204Status: 'Submitted' | 'Pending';
+      rawStatus: string;
+      ackRef: string;
+      workdoneRemarks: string;
+      isSubmitted: boolean;
+    }> = [];
+
+    for (const rec of cp204Records) {
+      const client = clientMap.get((rec.clientId || '').trim().toLowerCase());
+      const deadlines = resolveCp204ReminderDeadlines(rec, client);
+      const fyeNum = extractFyeMonth(rec.fye || client?.fye);
+      const fyeMonth = formatFyeMonthShort(fyeNum);
+      const ya = (rec.ya || '').trim() || '—';
+      const fyeShortLabel = formatFyeAndYaLabel(fyeNum, rec.ya);
+      const clientId = (client?.clientId || rec.clientId || '').trim() || '—';
+      const clientName = (client?.clientName || rec.clientName || '').trim() || '—';
+      const tin = (client?.tin || '').trim();
+      const basePic = (rec.pic || client?.taxPic || '').trim() || '—';
+      const linkedJob = rec.linkedJobId ? jobByIdMap.get(rec.linkedJobId) : undefined;
+      const wdInfo = workDoneBillingNotesByClientYa.get(
+        `${(rec.clientId || '').trim().toLowerCase()}::${(rec.ya || '').trim()}`
+      );
+      const linkedJobBilled = Boolean(
+        linkedJob?.billingStatus &&
+          ['invoiced', 'collected', 'billed'].includes(
+            linkedJob.billingStatus.trim().toLowerCase()
+          )
+      );
+      const billedNote =
+        wdInfo?.billed || linkedJobBilled
+          ? wdInfo?.invoiceNo
+            ? `ALREADY BILLED (${wdInfo.invoiceNo})`
+            : 'ALREADY BILLED'
+          : '';
+
+      // 1. CP204 Initial
+      const initDueIso = isIsoDateString(deadlines.statutoryCp204DueDate)
+        ? deadlines.statutoryCp204DueDate.trim()
+        : '';
+      const initDueYm = initDueIso ? initDueIso.slice(0, 7) : '';
+      const initSubIso = isIsoDateString(rec.originalSubmissionDate)
+        ? rec.originalSubmissionDate.trim()
+        : '';
+      const initSubYm = initSubIso ? initSubIso.slice(0, 7) : '';
+      const initRawStatus = (rec.status || '').trim() || 'In Progress';
+      const initSubmitted =
+        Boolean(initSubIso) || isSubmittedCp204InitialStatus(initRawStatus);
+      const initEst = safeNum(rec.originalEstimatedTax);
+      const initAck =
+        (
+          rec.acknowledgementUrl ||
+          linkedJob?.eFilingAckNo ||
+          linkedJob?.submissionReference ||
+          ''
+        ).trim() || '—';
+      const instCount = Array.isArray(rec.instalments) ? rec.instalments.length : 0;
+      const instNote =
+        instCount > 0 &&
+        initEst > 0 &&
+        !(rec.remarks || '').toLowerCase().includes('instalment')
+          ? `${instCount} instalments`
+          : '';
+      const initWorkdoneRemarks = mergeRemarks(
+        billedNote,
+        rec.remarks,
+        instNote,
+        ...(wdInfo?.remarks || [])
+      );
+
+      entries.push({
+        _id: `${rec.id}__initial`,
+        clientId,
+        clientName,
+        tin,
+        fyeMonth,
+        fyeShortLabel,
+        ya,
+        cp204Category: 'CP204 Initial',
+        dueIso: initDueIso,
+        dueYearMonth: initDueYm,
+        dueMonth: initDueYm ? formatYearMonthShort(initDueYm) : '—',
+        submissionIso: initSubIso,
+        submissionYearMonth: initSubYm,
+        submissionDate: initSubIso ? formatDateDDMMYYYY(initSubIso) : '—',
+        estimatedTax:
+          initSubmitted || initEst > 0 ? Math.round(initEst * 100) / 100 : '—',
+        estimatedTaxNum: initEst,
+        pic: basePic,
+        cp204Status: initSubmitted ? 'Submitted' : 'Pending',
+        rawStatus: initRawStatus,
+        ackRef: initAck,
+        workdoneRemarks: initWorkdoneRemarks,
+        isSubmitted: initSubmitted,
+      });
+
+      // 2. CP204A 6th, 9th & 11th Month Revisions
+      const isRecordActiveForUnloggedRevisions =
+        !isInactiveOrExemptCp204RecordStatus(rec.status) &&
+        !(client && isExcludedComplianceClientStatus(client.clientStatus));
+
+      const revSpecs: Array<{
+        month: Cp204RevisionMonth;
+        category: Cp204MonthlyCategory;
+        dueIso: string;
+      }> = [
+        { month: '6', category: 'CP204A 6th', dueIso: deadlines.rev6DueDate },
+        { month: '9', category: 'CP204A 9th', dueIso: deadlines.rev9DueDate },
+        { month: '11', category: 'CP204A 11th', dueIso: deadlines.rev11DueDate },
+      ];
+
+      for (const spec of revSpecs) {
+        const rev = getRevisionForMonth(rec, spec.month);
+        const revDueIso = isIsoDateString(rev?.submissionDeadline)
+          ? rev!.submissionDeadline.trim()
+          : isIsoDateString(spec.dueIso)
+          ? spec.dueIso.trim()
+          : '';
+        const revDueYm = revDueIso ? revDueIso.slice(0, 7) : '';
+
+        if (rev) {
+          const revSubIso = isIsoDateString(rev.submissionDate)
+            ? rev.submissionDate.trim()
+            : '';
+          const revSubYm = revSubIso ? revSubIso.slice(0, 7) : '';
+          const revRawStatus = (rev.reviewStatus || '').trim() || 'In Progress';
+          const revNorm = revRawStatus.toLowerCase();
+          const revSubmitted =
+            Boolean(revSubIso) ||
+            isEffectiveRevisionStatus(revRawStatus) ||
+            revNorm === 'completed';
+          const revEst = safeNum(rev.proposedEstimatedTax);
+          const revPic = (rev.pic || rec.pic || client?.taxPic || '').trim() || '—';
+          const revAck = (rev.acknowledgementUrl || '').trim() || '—';
+          const revWorkdoneRemarks = mergeRemarks(
+            billedNote,
+            rev.remarks,
+            rev.reason,
+            rec.remarks
+          );
+
+          entries.push({
+            _id: `${rec.id}__rev_${spec.month}`,
+            clientId,
+            clientName,
+            tin,
+            fyeMonth,
+            fyeShortLabel,
+            ya,
+            cp204Category: spec.category,
+            dueIso: revDueIso,
+            dueYearMonth: revDueYm,
+            dueMonth: revDueYm ? formatYearMonthShort(revDueYm) : '—',
+            submissionIso: revSubIso,
+            submissionYearMonth: revSubYm,
+            submissionDate: revSubIso ? formatDateDDMMYYYY(revSubIso) : '—',
+            estimatedTax:
+              revSubmitted || revEst > 0 ? Math.round(revEst * 100) / 100 : '—',
+            estimatedTaxNum: revEst,
+            pic: revPic,
+            cp204Status: revSubmitted ? 'Submitted' : 'Pending',
+            rawStatus: revRawStatus,
+            ackRef: revAck,
+            workdoneRemarks: revWorkdoneRemarks,
+            isSubmitted: revSubmitted,
+          });
+        } else if (isRecordActiveForUnloggedRevisions && revDueYm) {
+          entries.push({
+            _id: `${rec.id}__rev_${spec.month}_due`,
+            clientId,
+            clientName,
+            tin,
+            fyeMonth,
+            fyeShortLabel,
+            ya,
+            cp204Category: spec.category,
+            dueIso: revDueIso,
+            dueYearMonth: revDueYm,
+            dueMonth: formatYearMonthShort(revDueYm),
+            submissionIso: '',
+            submissionYearMonth: '',
+            submissionDate: '—',
+            estimatedTax: '—',
+            estimatedTaxNum: 0,
+            pic: basePic,
+            cp204Status: 'Pending',
+            rawStatus: 'Pending',
+            ackRef: '—',
+            workdoneRemarks: mergeRemarks(billedNote, rec.remarks),
+            isSubmitted: false,
+          });
+        }
+      }
+    }
+
+    return entries;
+  }, [cp204Records, clientMap, jobByIdMap, workDoneBillingNotesByClientYa]);
+
+  // Summary strip KPIs grouped by Category (CP204 Initial | CP204A 6th | CP204A 9th | CP204A 11th | Total Submitted vs. Total Due)
+  const cp204MonthlySummary = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const byCategory: Record<
+      Cp204MonthlyCategory,
+      { submitted: number; due: number; submittedAmount: number }
+    > = {
+      'CP204 Initial': { submitted: 0, due: 0, submittedAmount: 0 },
+      'CP204A 6th': { submitted: 0, due: 0, submittedAmount: 0 },
+      'CP204A 9th': { submitted: 0, due: 0, submittedAmount: 0 },
+      'CP204A 11th': { submitted: 0, due: 0, submittedAmount: 0 },
+    };
+
+    for (const entry of allCp204MonthlyEntries) {
+      if (q) {
+        const hay = [
+          entry.clientId,
+          entry.clientName,
+          entry.tin,
+          entry.pic,
+          entry.ya,
+          entry.cp204Category,
+          entry.ackRef,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+
+      const bucket = byCategory[entry.cp204Category];
+      const matchesDueMonth = !cp204Month || entry.dueYearMonth === cp204Month;
+      const matchesSubMonth =
+        !cp204Month ||
+        (cp204DateMode === 'submission'
+          ? entry.submissionYearMonth === cp204Month
+          : entry.dueYearMonth === cp204Month);
+
+      if (matchesDueMonth) {
+        bucket.due += 1;
+      }
+      if (entry.isSubmitted && matchesSubMonth) {
+        bucket.submitted += 1;
+        bucket.submittedAmount += entry.estimatedTaxNum;
+      }
+    }
+
+    let totalSubmitted = 0;
+    let totalDue = 0;
+    let totalSubmittedAmount = 0;
+    for (const cat of CP204_MONTHLY_CATEGORIES) {
+      totalSubmitted += byCategory[cat].submitted;
+      totalDue += byCategory[cat].due;
+      totalSubmittedAmount += byCategory[cat].submittedAmount;
+    }
+
+    return {
+      byCategory,
+      totalSubmitted,
+      totalDue,
+      totalSubmittedAmount,
+    };
+  }, [allCp204MonthlyEntries, cp204Month, cp204DateMode, search]);
 
   const distinctYas = useMemo(() => {
     const set = new Set<string>();
@@ -514,6 +1003,75 @@ export const BasicReportsView: React.FC = () => {
       });
     }
 
+    if (activeTab === 'cp204-monthly') {
+      return allCp204MonthlyEntries
+        .filter((entry) => {
+          if (cp204Month) {
+            if (cp204DateMode === 'submission') {
+              if (entry.submissionYearMonth !== cp204Month) return false;
+            } else {
+              if (entry.dueYearMonth !== cp204Month) return false;
+            }
+          } else if (cp204DateMode === 'submission' && !cp204StatusFilter) {
+            // In All Months + By Submission Month with All statuses, show entries with a submission date or recorded status
+            // Keep all entries so users can also filter Pending across all months
+          }
+          if (cp204CategoryFilter && entry.cp204Category !== cp204CategoryFilter) return false;
+          if (cp204StatusFilter && entry.cp204Status !== cp204StatusFilter) return false;
+          if (q) {
+            const hay = [
+              entry.clientId,
+              entry.clientName,
+              entry.tin,
+              entry.pic,
+              entry.ya,
+              entry.fyeMonth,
+              entry.cp204Category,
+              entry.dueMonth,
+              entry.cp204Status,
+              entry.rawStatus,
+              entry.ackRef,
+            ]
+              .join(' ')
+              .toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          if (cp204DateMode === 'submission') {
+            const subDiff = (b.submissionIso || '').localeCompare(a.submissionIso || '');
+            if (subDiff !== 0) return subDiff;
+          } else {
+            const dueDiff = (a.dueIso || '').localeCompare(b.dueIso || '');
+            if (dueDiff !== 0) return dueDiff;
+          }
+          const catOrderDiff =
+            CP204_MONTHLY_CATEGORIES.indexOf(a.cp204Category) -
+            CP204_MONTHLY_CATEGORIES.indexOf(b.cp204Category);
+          if (catOrderDiff !== 0) return catOrderDiff;
+          return a.clientName.localeCompare(b.clientName);
+        })
+        .map((entry) => ({
+          _id: entry._id,
+          _dueIso: entry.dueIso,
+          _rawStatus: entry.rawStatus,
+          _fyeShortLabel: entry.fyeShortLabel,
+          _workdoneRemarks: entry.workdoneRemarks,
+          clientId: entry.clientId,
+          clientName: entry.clientName,
+          fyeMonth: entry.fyeMonth,
+          ya: entry.ya,
+          cp204Category: entry.cp204Category,
+          dueMonth: entry.dueMonth,
+          submissionDate: entry.submissionDate,
+          estimatedTax: entry.estimatedTax,
+          pic: entry.pic,
+          cp204Status: entry.cp204Status,
+          ackRef: entry.ackRef,
+        }));
+    }
+
     if (activeTab === 'client-master') {
       return clients
         .filter((c) => {
@@ -709,6 +1267,11 @@ export const BasicReportsView: React.FC = () => {
   }, [
     activeTab,
     filteredJobs,
+    allCp204MonthlyEntries,
+    cp204Month,
+    cp204DateMode,
+    cp204CategoryFilter,
+    cp204StatusFilter,
     clients,
     correspondenceRecords,
     allHandoverEvents,
@@ -822,6 +1385,11 @@ export const BasicReportsView: React.FC = () => {
       jobTypeFilter ||
       yaFilter ||
       submissionFilter ||
+      (activeTab === 'cp204-monthly' &&
+        (cp204Month !== currentYearMonth ||
+          cp204DateMode !== 'submission' ||
+          Boolean(cp204CategoryFilter) ||
+          Boolean(cp204StatusFilter))) ||
       handoverDateFrom ||
       handoverDateTo ||
       departingPicFilter ||
@@ -838,6 +1406,12 @@ export const BasicReportsView: React.FC = () => {
     setJobTypeFilter('');
     setYaFilter('');
     setSubmissionFilter('');
+    if (activeTab === 'cp204-monthly') {
+      setCp204Month(currentYearMonth);
+      setCp204DateMode('submission');
+      setCp204CategoryFilter('');
+      setCp204StatusFilter('');
+    }
     setHandoverDateFrom('');
     setHandoverDateTo('');
     setDepartingPicFilter('');
@@ -847,10 +1421,220 @@ export const BasicReportsView: React.FC = () => {
   };
 
   const activeTabLabel = REPORT_TABS.find((t) => t.id === activeTab)?.label || 'Report';
+  const cp204PeriodLabel = cp204Month ? formatYearMonthShort(cp204Month) : 'All Months';
+  const cp204LongPeriodLabel = formatYearMonthLong(cp204Month);
+  const cp204DateModeLabel =
+    cp204DateMode === 'submission' ? 'By Submission Month' : 'By Due Month';
+  const exportFileBase =
+    activeTab === 'cp204-monthly'
+      ? `TPMS_CP204_Submitted_${cp204Month || 'All_Months'}_${cp204DateMode}`
+      : `TPMS_Report_${activeTab}_${todayStr}`;
   const visibleCols = useMemo(
     () => columns.filter((c) => visibleColumns[c.key]),
     [columns, visibleColumns]
   );
+
+  const handleExportCp204WorkdonePdf = () => {
+    const categoryToColKey: Record<Cp204MonthlyCategory, Cp204WorkdoneColumnKey> = {
+      'CP204 Initial': 'cp204',
+      'CP204A 6th': 'cp204a6',
+      'CP204A 9th': 'cp204a9',
+      'CP204A 11th': 'cp204a11',
+    };
+
+    const groupedMap = new Map<
+      string,
+      {
+        colKey: Cp204WorkdoneColumnKey;
+        fyeLabel: string;
+        rows: Cp204WorkdoneRow[];
+      }
+    >();
+
+    const fyeCountsByCol: Record<Cp204WorkdoneColumnKey, Map<string, number>> = {
+      cp204: new Map(),
+      cp204a6: new Map(),
+      cp204a9: new Map(),
+      cp204a11: new Map(),
+      cp207: new Map(),
+    };
+
+    const addRowToGroup = (
+      colKey: Cp204WorkdoneColumnKey,
+      fyeLabel: string,
+      row: Cp204WorkdoneRow
+    ) => {
+      const cleanFye = fyeLabel.trim() || 'FYE';
+      const groupKey = `${colKey}::${cleanFye}`;
+      const existing = groupedMap.get(groupKey);
+      if (existing) {
+        existing.rows.push(row);
+      } else {
+        groupedMap.set(groupKey, { colKey, fyeLabel: cleanFye, rows: [row] });
+      }
+      fyeCountsByCol[colKey].set(cleanFye, (fyeCountsByCol[colKey].get(cleanFye) || 0) + 1);
+    };
+
+    // 1. Add currently visible/filtered CP204 & CP204A rows
+    for (const r of excel.rows) {
+      const cat = String(r.cp204Category || '') as Cp204MonthlyCategory;
+      const colKey = categoryToColKey[cat];
+      if (!colKey) continue;
+      const fyeLabel =
+        typeof r._fyeShortLabel === 'string' && r._fyeShortLabel.trim()
+          ? r._fyeShortLabel.trim()
+          : 'FYE';
+      const subDateStr =
+        typeof r.submissionDate === 'string' && r.submissionDate !== '—'
+          ? r.submissionDate
+          : '';
+      addRowToGroup(colKey, fyeLabel, {
+        companyName: String(r.clientName || '—'),
+        activeColumn: colKey,
+        isSubmitted: r.cp204Status === 'Submitted',
+        submittedDateLabel: subDateStr || undefined,
+        remarks:
+          typeof r._workdoneRemarks === 'string' ? r._workdoneRemarks.trim() : '',
+      });
+    }
+
+    // 2. Include CP207 records if any exist in already-loaded jobs for the selected month
+    if (!cp204CategoryFilter) {
+      const q = search.trim().toLowerCase();
+      for (const j of jobs) {
+        const cp207Hay = `${j.jobType || ''} ${j.formType || ''} ${j.serviceDescription || ''}`;
+        if (!/\bcp\s*207\b/i.test(cp207Hay)) continue;
+
+        const subIso = isIsoDateString(j.submissionDate)
+          ? j.submissionDate!.trim()
+          : isIsoDateString(j.completedDate)
+          ? j.completedDate!.trim()
+          : '';
+        const dueIso = getEffectiveDeadline(j);
+        const subYm = subIso ? subIso.slice(0, 7) : '';
+        const dueYm = dueIso ? dueIso.slice(0, 7) : '';
+
+        if (cp204Month) {
+          if (cp204DateMode === 'submission' && subYm !== cp204Month) continue;
+          if (cp204DateMode === 'due' && dueYm !== cp204Month) continue;
+        }
+
+        const isSubmitted =
+          Boolean(subIso) ||
+          ['submitted', 'completed', 'filed'].includes((j.status || '').trim().toLowerCase());
+        if (cp204StatusFilter === 'Submitted' && !isSubmitted) continue;
+        if (cp204StatusFilter === 'Pending' && isSubmitted) continue;
+
+        const client = clientMap.get((j.clientId || '').trim().toLowerCase());
+        if (q) {
+          const hay = [j.clientId, j.clientName, client?.tin, j.taxPic, j.ya, j.remarks]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+
+        const fyeNum = extractFyeMonth(j.fye || client?.fye);
+        const fyeLabel = formatFyeAndYaLabel(fyeNum, j.ya);
+        const billedTag =
+          j.billingStatus &&
+          ['invoiced', 'collected', 'billed'].includes(j.billingStatus.trim().toLowerCase())
+            ? 'ALREADY BILLED'
+            : '';
+        const remarksText = [billedTag, (j.remarks || '').trim()]
+          .filter(Boolean)
+          .join(' · ');
+
+        addRowToGroup('cp207', fyeLabel, {
+          companyName: (client?.clientName || j.clientName || '—').trim(),
+          activeColumn: 'cp207',
+          isSubmitted,
+          submittedDateLabel: subIso ? formatDateDDMMYYYY(subIso) : undefined,
+          remarks: remarksText,
+        });
+      }
+    }
+
+    // Resolve crisp {FYE} labels for the 5 category column headers
+    const timelineTargets = cp204Month ? computeCp204MonthlyTimelineTargets(cp204Month) : null;
+    const pickDominantFye = (
+      colKey: Cp204WorkdoneColumnKey,
+      fallbackTarget?: { targetFyeMonth: number; targetYa: string }
+    ): string => {
+      const counts = fyeCountsByCol[colKey];
+      if (counts.size > 0) {
+        let topLabel = 'FYE';
+        let topCount = -1;
+        for (const [label, cnt] of counts.entries()) {
+          if (cnt > topCount) {
+            topCount = cnt;
+            topLabel = label;
+          }
+        }
+        return topLabel;
+      }
+      if (fallbackTarget) {
+        return formatFyeAndYaLabel(fallbackTarget.targetFyeMonth, fallbackTarget.targetYa);
+      }
+      return 'FYE';
+    };
+
+    const columnFyeLabels: Record<Cp204WorkdoneColumnKey, string> = {
+      cp204: pickDominantFye('cp204', timelineTargets?.initial),
+      cp204a6: pickDominantFye('cp204a6', timelineTargets?.rev6),
+      cp204a9: pickDominantFye('cp204a9', timelineTargets?.rev9),
+      cp204a11: pickDominantFye('cp204a11', timelineTargets?.rev11),
+      cp207: pickDominantFye('cp207'),
+    };
+
+    const sectionOrder: Cp204WorkdoneColumnKey[] = [
+      'cp204',
+      'cp204a6',
+      'cp204a9',
+      'cp204a11',
+      'cp207',
+    ];
+
+    const buildSectionHeading = (colKey: Cp204WorkdoneColumnKey, fyeLabel: string): string => {
+      switch (colKey) {
+        case 'cp204':
+          return `CP 204 for ${fyeLabel}`;
+        case 'cp204a6':
+          return `CP 204A for ${fyeLabel} (6th revision)`;
+        case 'cp204a9':
+          return `CP 204A for ${fyeLabel} (9th revision)`;
+        case 'cp204a11':
+          return `CP 204A for ${fyeLabel} (11th revision)`;
+        case 'cp207':
+          return `CP 207 for ${fyeLabel}`;
+      }
+    };
+
+    const sections: Cp204WorkdoneSection[] = [];
+    for (const colKey of sectionOrder) {
+      const matchingGroups = Array.from(groupedMap.values())
+        .filter((g) => g.colKey === colKey && g.rows.length > 0)
+        .sort((a, b) => a.fyeLabel.localeCompare(b.fyeLabel));
+
+      for (const grp of matchingGroups) {
+        sections.push({
+          heading: buildSectionHeading(colKey, grp.fyeLabel),
+          rows: [...grp.rows].sort((a, b) => a.companyName.localeCompare(b.companyName)),
+        });
+      }
+    }
+
+    const totalPdfRows = sections.reduce((sum, s) => sum + s.rows.length, 0);
+    exportCp204WorkdonePdf({
+      monthLabel: cp204LongPeriodLabel,
+      subtitle: `${cp204DateModeLabel} • ${totalPdfRows} ${
+        totalPdfRows === 1 ? 'entry' : 'entries'
+      }`,
+      generatedDateDDMMYYYY: formatDateDDMMYYYY(todayStr),
+      columnFyeLabels,
+      sections,
+      filename: `Workdone_${cp204Month || 'All_Months'}_${cp204DateMode}.pdf`,
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -1000,11 +1784,106 @@ export const BasicReportsView: React.FC = () => {
         </div>
       )}
 
+      {/* CP204 / CP204A Submitted by Month — Category Summary Strip */}
+      {activeTab === 'cp204-monthly' && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          {(
+            [
+              {
+                category: 'CP204 Initial' as Cp204MonthlyCategory,
+                accent: 'text-teal-700',
+                activeBorder: 'border-teal-600 ring-1 ring-teal-600/20 bg-teal-50/40',
+                hoverBorder: 'border-slate-200 hover:border-teal-300',
+              },
+              {
+                category: 'CP204A 6th' as Cp204MonthlyCategory,
+                accent: 'text-sky-700',
+                activeBorder: 'border-sky-600 ring-1 ring-sky-600/20 bg-sky-50/40',
+                hoverBorder: 'border-slate-200 hover:border-sky-300',
+              },
+              {
+                category: 'CP204A 9th' as Cp204MonthlyCategory,
+                accent: 'text-violet-700',
+                activeBorder: 'border-violet-600 ring-1 ring-violet-600/20 bg-violet-50/40',
+                hoverBorder: 'border-slate-200 hover:border-violet-300',
+              },
+              {
+                category: 'CP204A 11th' as Cp204MonthlyCategory,
+                accent: 'text-amber-700',
+                activeBorder: 'border-amber-600 ring-1 ring-amber-600/20 bg-amber-50/40',
+                hoverBorder: 'border-slate-200 hover:border-amber-300',
+              },
+            ] as const
+          ).map((card) => {
+            const stats = cp204MonthlySummary.byCategory[card.category];
+            const isSelected = cp204CategoryFilter === card.category;
+            return (
+              <button
+                key={card.category}
+                type="button"
+                onClick={() =>
+                  setCp204CategoryFilter((prev) =>
+                    prev === card.category ? '' : card.category
+                  )
+                }
+                className={`text-left bg-white border rounded-lg px-3 py-2 transition-colors ${
+                  isSelected ? card.activeBorder : card.hoverBorder
+                }`}
+              >
+                <div className="text-[11px] font-medium text-slate-500">{card.category}</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5">
+                  <span
+                    className={`text-lg font-bold font-mono tabular-nums ${card.accent}`}
+                  >
+                    {stats.submitted.toLocaleString()}
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                    / {stats.due.toLocaleString()} due
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                  {cp204PeriodLabel} · {stats.submitted} submitted
+                </div>
+              </button>
+            );
+          })}
+
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 col-span-2 sm:col-span-1">
+            <div className="text-[11px] font-medium text-slate-600">
+              Total Submitted vs. Due
+            </div>
+            <div className="mt-0.5 flex items-baseline gap-1.5">
+              <span className="text-lg font-bold font-mono tabular-nums text-emerald-700">
+                {cp204MonthlySummary.totalSubmitted.toLocaleString()}
+              </span>
+              <span className="text-xs font-mono tabular-nums text-slate-500">
+                / {cp204MonthlySummary.totalDue.toLocaleString()}
+              </span>
+              {cp204MonthlySummary.totalDue > 0 && (
+                <span className="ml-auto text-[11px] font-mono font-semibold text-teal-700">
+                  {Math.round(
+                    (cp204MonthlySummary.totalSubmitted / cp204MonthlySummary.totalDue) * 100
+                  )}
+                  %
+                </span>
+              )}
+            </div>
+            <div className="text-[10px] text-slate-500 font-mono tabular-nums mt-0.5 truncate">
+              Est: {formatCurrencyRM(cp204MonthlySummary.totalSubmittedAmount)}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Register Toolbar with Required Filters */}
       <RegisterToolbar
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder={`Search ${activeTabLabel} report...`}
+        searchPlaceholder={
+          activeTab === 'cp204-monthly'
+            ? 'Search Client Name, Client ID, TIN, or PIC...'
+            : `Search ${activeTabLabel} report...`
+        }
         hasActiveFilters={hasActiveFilters}
         onResetFilters={resetFilters}
         columns={columns}
@@ -1012,35 +1891,143 @@ export const BasicReportsView: React.FC = () => {
         onToggleColumn={toggleColumn}
         onResetColumns={resetColumns}
         onExportExcel={() =>
-          exportToExcel(
-            `TPMS_Report_${activeTab}_${new Date().toISOString().slice(0, 10)}.xlsx`,
-            activeTabLabel,
-            visibleCols,
-            excel.rows
-          )
+          exportToExcel(`${exportFileBase}.xlsx`, activeTabLabel, visibleCols, excel.rows)
         }
+        onExportCsv={() => exportToCsv(`${exportFileBase}.csv`, visibleCols, excel.rows)}
         onPrint={() =>
           printRegisterHtml(
             `Basic Report — ${activeTabLabel}`,
-            `Generated ${formatDateDDMMYYYY(todayStr)} • ${excel.rows.length} rows`,
+            activeTab === 'cp204-monthly'
+              ? `${cp204PeriodLabel} (${cp204DateModeLabel}) • Generated ${formatDateDDMMYYYY(
+                  todayStr
+                )} • ${excel.rows.length} rows`
+              : `Generated ${formatDateDDMMYYYY(todayStr)} • ${excel.rows.length} rows`,
             visibleCols,
             excel.rows,
             false
           )
         }
         onSavePdf={() =>
-          printRegisterHtml(
-            `Basic Report — ${activeTabLabel}`,
-            `Generated ${formatDateDDMMYYYY(todayStr)} • ${excel.rows.length} rows`,
-            visibleCols,
-            excel.rows,
-            true
-          )
+          activeTab === 'cp204-monthly'
+            ? handleExportCp204WorkdonePdf()
+            : printRegisterHtml(
+                `Basic Report — ${activeTabLabel}`,
+                `Generated ${formatDateDDMMYYYY(todayStr)} • ${excel.rows.length} rows`,
+                visibleCols,
+                excel.rows,
+                true
+              )
+        }
+        exportMenuItems={
+          activeTab === 'cp204-monthly'
+            ? [
+                {
+                  key: 'pdf-workdone',
+                  label: 'Export PDF (Workdone Format)',
+                  icon: <FileText className="w-3.5 h-3.5 text-rose-700 shrink-0" />,
+                  onClick: handleExportCp204WorkdonePdf,
+                },
+                {
+                  key: 'excel',
+                  label: 'Export Excel (.xlsx)',
+                  icon: <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 shrink-0" />,
+                  onClick: () =>
+                    exportToExcel(`${exportFileBase}.xlsx`, activeTabLabel, visibleCols, excel.rows),
+                },
+                {
+                  key: 'csv',
+                  label: 'Export CSV (.csv)',
+                  icon: <FileText className="w-3.5 h-3.5 text-sky-700 shrink-0" />,
+                  onClick: () => exportToCsv(`${exportFileBase}.csv`, visibleCols, excel.rows),
+                },
+              ]
+            : undefined
         }
         recordCount={excel.rows.length}
         totalCount={reportRows.length}
         filters={
-          activeTab === 'pic-handover' ? (
+          activeTab === 'cp204-monthly' ? (
+            <>
+              {/* Month Selector (YYYY-MM picker + All Months toggle) */}
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="month"
+                  aria-label="Filter Month"
+                  value={cp204Month}
+                  onChange={(e) => setCp204Month(e.target.value)}
+                  className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCp204Month((prev) => (prev === '' ? currentYearMonth : ''))
+                  }
+                  className={`px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    cp204Month === ''
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  All Months
+                </button>
+              </div>
+
+              {/* Date Basis Toggle: By Submission Month vs By Due Month */}
+              <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCp204DateMode('submission')}
+                  className={`px-2 py-0.5 rounded font-medium transition-colors whitespace-nowrap ${
+                    cp204DateMode === 'submission'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  By Submission Month
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCp204DateMode('due')}
+                  className={`px-2 py-0.5 rounded font-medium transition-colors whitespace-nowrap ${
+                    cp204DateMode === 'due'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  By Due Month
+                </button>
+              </div>
+
+              {/* Category Filter */}
+              <select
+                value={cp204CategoryFilter}
+                onChange={(e) =>
+                  setCp204CategoryFilter(e.target.value as '' | Cp204MonthlyCategory)
+                }
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Categories</option>
+                {CP204_MONTHLY_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
+              {/* Status Filter */}
+              <select
+                value={cp204StatusFilter}
+                onChange={(e) =>
+                  setCp204StatusFilter(e.target.value as '' | 'Submitted' | 'Pending')
+                }
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Statuses</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Pending">Pending / Not Submitted</option>
+              </select>
+            </>
+          ) : activeTab === 'pic-handover' ? (
             <>
               <div className="inline-flex items-center gap-1 text-xs text-slate-600">
                 <span className="text-[11px] font-medium text-slate-500">From</span>
@@ -1256,7 +2243,21 @@ export const BasicReportsView: React.FC = () => {
                   colSpan={Math.max(visibleCols.length, 1)}
                   className="py-12 text-center text-slate-400"
                 >
-                  No matching records for the selected report and filters.
+                  <div>No matching records for the selected report and filters.</div>
+                  {activeTab === 'cp204-monthly' &&
+                    cp204DateMode === 'submission' &&
+                    cp204Month !== '' && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => setCp204DateMode('due')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 transition-colors"
+                        >
+                          Switch to &ldquo;By Due Month&rdquo; to view filings due in{' '}
+                          {cp204PeriodLabel}
+                        </button>
+                      </div>
+                    )}
                 </td>
               </tr>
             ) : (
@@ -1363,6 +2364,99 @@ export const BasicReportsView: React.FC = () => {
                           <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-medium">
                             {strVal}
                           </span>
+                        </td>
+                      );
+                    }
+
+                    if (col.key === 'cp204Category') {
+                      const catPillCls =
+                        strVal === 'CP204 Initial'
+                          ? 'bg-teal-50 text-teal-800 border-teal-200'
+                          : strVal === 'CP204A 6th'
+                          ? 'bg-sky-50 text-sky-800 border-sky-200'
+                          : strVal === 'CP204A 9th'
+                          ? 'bg-violet-50 text-violet-800 border-violet-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200';
+                      return (
+                        <td key={col.key} className="py-2 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${catPillCls}`}
+                          >
+                            {strVal}
+                          </span>
+                        </td>
+                      );
+                    }
+
+                    if (col.key === 'cp204Status') {
+                      const isSub = strVal === 'Submitted';
+                      const rawSt =
+                        typeof row._rawStatus === 'string' && row._rawStatus.trim()
+                          ? row._rawStatus.trim()
+                          : strVal;
+                      return (
+                        <td
+                          key={col.key}
+                          title={rawSt !== strVal ? `Recorded status: ${rawSt}` : undefined}
+                          className="py-2 px-3 whitespace-nowrap"
+                        >
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-medium ${
+                              isSub
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {strVal}
+                          </span>
+                        </td>
+                      );
+                    }
+
+                    if (col.key === 'estimatedTax') {
+                      const formattedEst =
+                        typeof val === 'number' ? formatCurrencyRM(val) : '—';
+                      return (
+                        <td
+                          key={col.key}
+                          className="py-2 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap"
+                        >
+                          {formattedEst}
+                        </td>
+                      );
+                    }
+
+                    if (col.key === 'dueMonth') {
+                      const dueIso = typeof row._dueIso === 'string' ? row._dueIso : '';
+                      return (
+                        <td
+                          key={col.key}
+                          title={dueIso ? `Statutory Due: ${formatDateDDMMYYYY(dueIso)}` : undefined}
+                          className="py-2 px-3 font-mono text-slate-700 whitespace-nowrap"
+                        >
+                          {strVal}
+                        </td>
+                      );
+                    }
+
+                    if (col.key === 'ackRef') {
+                      const isSafeHttpUrl = /^https?:\/\//i.test(strVal);
+                      return (
+                        <td key={col.key} className="py-2 px-3 whitespace-nowrap">
+                          {isSafeHttpUrl ? (
+                            <a
+                              href={strVal}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={strVal}
+                              className="inline-flex items-center gap-1 text-teal-700 hover:text-teal-900 hover:underline font-medium"
+                            >
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                              Ack Link
+                            </a>
+                          ) : (
+                            <span className="font-mono text-slate-700">{strVal}</span>
+                          )}
                         </td>
                       );
                     }
