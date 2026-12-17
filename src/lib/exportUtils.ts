@@ -1457,12 +1457,13 @@ export interface Cp204WorkdoneRow {
 
 export interface Cp204WorkdoneSection {
   heading: string; // e.g. "CP 204 for Dec 2027" | "CP 204A for Jun 2027 (6th revision)"
+  columnKey?: Cp204WorkdoneColumnKey;
   rows: Cp204WorkdoneRow[];
 }
 
 export interface Cp204WorkdonePdfPayload {
   monthLabel: string; // e.g. "November 2026" or "All Months"
-  subtitle?: string; // e.g. "By Submission Month • 18 entries"
+  subtitle?: string; // e.g. "By Submission Month | 18 entries"
   generatedDateDDMMYYYY: string; // dd/mm/yyyy
   columnFyeLabels: Record<Cp204WorkdoneColumnKey, string>;
   sections: Cp204WorkdoneSection[];
@@ -1478,9 +1479,110 @@ const WORKDONE_CATEGORY_COL_KEYS: readonly Cp204WorkdoneColumnKey[] = [
 ];
 
 /**
+ * Normalizes arbitrary Unicode text to clean printable ASCII so jsPDF's built-in
+ * Type1 Helvetica (/WinAnsiEncoding) never falls back to garbled UTF-16BE output
+ * or renders stray glyphs across columns.
+ */
+function sanitizePdfText(value: unknown, preserveNewlines = false): string {
+  if (value === null || value === undefined) return '';
+  let str = String(value);
+
+  // Normalize common Unicode punctuation & symbols to safe ASCII equivalents
+  str = str
+    .replace(/[\u2014\u2013\u2212]/g, '-') // em-dash, en-dash, minus
+    .replace(/[\u2018\u2019\u201A\u2032]/g, "'") // curly single quotes
+    .replace(/[\u201C\u201D\u201E\u2033]/g, '"') // curly double quotes
+    .replace(/\u2026/g, '...') // ellipsis
+    .replace(/[\u2022\u00B7\u25CF\u25AA]/g, '|') // bullets / middle dots
+    .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g, ' ') // special spaces / zero-width
+    .replace(/[\u2713\u2714\u2705\u2611]/g, '') // checkmarks (rendered as vector graphics)
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, ' ');
+
+  // Strip any remaining characters outside printable ASCII (0x20..0x7E) and optional \n
+  if (preserveNewlines) {
+    str = str.replace(/[^\x20-\x7E\n]/g, '');
+    return str
+      .split('\n')
+      .map((line) => line.replace(/ {2,}/g, ' ').trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  str = str.replace(/[^\x20-\x7E]/g, ' ');
+  return str.replace(/ {2,}/g, ' ').trim();
+}
+
+/**
+ * Wraps sanitized text strictly within `maxWidthMm` using the currently active
+ * jsPDF font/size, breaking ultra-long unbroken tokens character-by-character so
+ * cell text never overflows column borders or gets clipped.
+ */
+function wrapPdfTextStrict(doc: jsPDF, text: string, maxWidthMm: number): string[] {
+  const safeMax = Math.max(6, maxWidthMm);
+  const cleaned = sanitizePdfText(text, true);
+  if (!cleaned) return [];
+
+  const result: string[] = [];
+  const paragraphs = cleaned.split('\n');
+
+  for (const para of paragraphs) {
+    if (!para) continue;
+    const initialLines = doc.splitTextToSize(para, safeMax) as string[];
+    for (const rawLine of initialLines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (doc.getTextWidth(line) <= safeMax + 0.05) {
+        result.push(line);
+        continue;
+      }
+      // Hard-split any unbroken token (e.g. long URL/reference) that still exceeds safeMax
+      let current = '';
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        const candidate = current + ch;
+        if (current && doc.getTextWidth(candidate) > safeMax) {
+          result.push(current);
+          current = ch;
+        } else {
+          current = candidate;
+        }
+      }
+      if (current) result.push(current);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Wraps column headers cleanly: keeps single line when it fits; otherwise prefers
+ * breaking right before "(" so "(Dec 2026)" is never split across lines.
+ */
+function wrapWorkdoneHeader(doc: jsPDF, label: string, maxWidthMm: number): string[] {
+  const clean = sanitizePdfText(label);
+  if (!clean) return [''];
+  if (doc.getTextWidth(clean) <= maxWidthMm + 0.05) {
+    return [clean];
+  }
+  const parenIdx = clean.indexOf(' (');
+  if (parenIdx > 0) {
+    const first = clean.slice(0, parenIdx).trim();
+    const second = clean.slice(parenIdx + 1).trim();
+    if (
+      doc.getTextWidth(first) <= maxWidthMm + 0.05 &&
+      doc.getTextWidth(second) <= maxWidthMm + 0.05
+    ) {
+      return [first, second];
+    }
+  }
+  return wrapPdfTextStrict(doc, clean, maxWidthMm);
+}
+
+/**
  * Exports the monthly "Workdone for the month of {Month YYYY}" checklist PDF
- * with repeating headers/footers, alphabetical category sections, vector checkmarks,
- * and billing/instalment remarks.
+ * with repeating headers/footers, alphabetical category sections, aligned row dates,
+ * reconciling section subtotals, vector checkmarks, and billing/instalment remarks.
  */
 export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
   try {
@@ -1498,7 +1600,8 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
     const contentWidth = pageWidth - marginX * 2; // 277mm
     const maxY = pageHeight - footerReserve;
 
-    // Exact 7 columns: Company Name | CP204 ({FYE}) | CP204A-6th ({FYE}) | CP204A-9th ({FYE}) | CP204A-11th ({FYE}) | CP207 ({FYE}) | Remarks
+    // Exact 7 columns totaling 277mm; widths sized so every header (including
+    // "CP204A-11th (Dec 2026)") fits cleanly on a single unbroken line at 7.2pt bold.
     const fye = payload.columnFyeLabels;
     const columns: Array<{
       key: 'companyName' | Cp204WorkdoneColumnKey | 'remarks';
@@ -1506,18 +1609,38 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
       width: number;
       align: 'left' | 'center';
     }> = [
-      { key: 'companyName', label: 'Company Name', width: 78, align: 'left' },
-      { key: 'cp204', label: `CP204 (${fye.cp204 || 'FYE'})`, width: 26, align: 'center' },
-      { key: 'cp204a6', label: `CP204A-6th (${fye.cp204a6 || 'FYE'})`, width: 28, align: 'center' },
-      { key: 'cp204a9', label: `CP204A-9th (${fye.cp204a9 || 'FYE'})`, width: 28, align: 'center' },
+      { key: 'companyName', label: 'Company Name', width: 68, align: 'left' },
       {
-        key: 'cp204a11',
-        label: `CP204A-11th (${fye.cp204a11 || 'FYE'})`,
+        key: 'cp204',
+        label: `CP204 (${sanitizePdfText(fye.cp204) || 'FYE'})`,
         width: 28,
         align: 'center',
       },
-      { key: 'cp207', label: `CP207 (${fye.cp207 || 'FYE'})`, width: 24, align: 'center' },
-      { key: 'remarks', label: 'Remarks', width: 65, align: 'left' },
+      {
+        key: 'cp204a6',
+        label: `CP204A-6th (${sanitizePdfText(fye.cp204a6) || 'FYE'})`,
+        width: 32,
+        align: 'center',
+      },
+      {
+        key: 'cp204a9',
+        label: `CP204A-9th (${sanitizePdfText(fye.cp204a9) || 'FYE'})`,
+        width: 32,
+        align: 'center',
+      },
+      {
+        key: 'cp204a11',
+        label: `CP204A-11th (${sanitizePdfText(fye.cp204a11) || 'FYE'})`,
+        width: 34,
+        align: 'center',
+      },
+      {
+        key: 'cp207',
+        label: `CP207 (${sanitizePdfText(fye.cp207) || 'FYE'})`,
+        width: 25,
+        align: 'center',
+      },
+      { key: 'remarks', label: 'Remarks', width: 58, align: 'left' },
     ];
 
     const colX: number[] = [];
@@ -1527,81 +1650,173 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
       runningX += c.width;
     }
 
-    const fontSize = 8;
-    const lineHeight = 3.5;
-    const cellPadX = 1.8;
-    const cellPadY = 1.4;
+    const nameFontSize = 7.8;
+    const remarkFontSize = 7.4;
+    const dateFontSize = 7.1;
+    const headerFontSize = 7.2;
+    const lineHeight = 3.45;
+    const cellPadX = 1.6;
+    const cellPadY = 1.45;
+    const minRowHeight = 6.35;
+    const sectionHeaderH = 6.0;
+    const subtotalRowH = 5.8;
 
-    const headerTitle = `Workdone for the month of ${payload.monthLabel}`;
-    const totalRows = payload.sections.reduce((sum, s) => sum + s.rows.length, 0);
+    const cleanMonthLabel = sanitizePdfText(payload.monthLabel) || 'All Months';
+    const headerTitle = `Workdone for the month of ${cleanMonthLabel}`;
+    const cleanSubtitle = payload.subtitle ? sanitizePdfText(payload.subtitle) : '';
+    const cleanGeneratedDate = sanitizePdfText(payload.generatedDateDDMMYYYY);
+
+    const activeSections = payload.sections.filter((s) => s.rows.length > 0);
+    const totalExpectedRows = activeSections.reduce((sum, s) => sum + s.rows.length, 0);
 
     let y = marginTop;
 
     const drawPageHeader = () => {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
+      doc.setFontSize(11.8);
       doc.setTextColor(15, 23, 42);
-      doc.text(headerTitle, marginX, y + 4.2);
+      doc.text(headerTitle, marginX, y + 4.1);
 
-      if (payload.subtitle) {
+      if (cleanSubtitle) {
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
+        doc.setFontSize(7.8);
         doc.setTextColor(71, 85, 105);
-        doc.text(payload.subtitle, pageWidth - marginX, y + 4.0, { align: 'right' });
+        doc.text(cleanSubtitle, pageWidth - marginX, y + 3.9, { align: 'right' });
       }
 
-      y += 6.2;
+      y += 6.0;
       doc.setDrawColor(15, 118, 110);
-      doc.setLineWidth(0.5);
+      doc.setLineWidth(0.45);
+      doc.setLineCap('butt');
+      doc.setLineJoin('miter');
       doc.line(marginX, y, pageWidth - marginX, y);
-      y += 2.4;
+      y += 2.2;
     };
 
     const drawTableHeader = () => {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.8);
+      doc.setFontSize(headerFontSize);
+
+      const headerLineH = 3.2;
       const wrappedHeaders = columns.map((c) =>
-        doc.splitTextToSize(c.label, Math.max(8, c.width - cellPadX * 2)) as string[]
+        wrapWorkdoneHeader(doc, c.label, c.width - cellPadX * 2)
       );
       const maxHeaderLines = Math.max(1, ...wrappedHeaders.map((l) => l.length));
-      const headerHeight = maxHeaderLines * 3.4 + cellPadY * 2;
+      const headerHeight = Math.max(6.8, maxHeaderLines * headerLineH + cellPadY * 2);
 
       doc.setFillColor(241, 245, 249);
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.22);
+      doc.setLineCap('butt');
+      doc.setLineJoin('miter');
       doc.rect(marginX, y, contentWidth, headerHeight, 'FD');
 
       doc.setTextColor(15, 23, 42);
       columns.forEach((col, idx) => {
         if (idx > 0) {
           doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.18);
           doc.line(colX[idx], y, colX[idx], y + headerHeight);
         }
         const lines = wrappedHeaders[idx];
-        const blockH = lines.length * 3.4;
-        const startY = y + (headerHeight - blockH) / 2 + 2.6;
+        const blockH = lines.length * headerLineH;
+        const firstBaselineY = y + (headerHeight - blockH) / 2 + 2.4;
         lines.forEach((line, lIdx) => {
           const tx =
             col.align === 'center' ? colX[idx] + col.width / 2 : colX[idx] + cellPadX;
-          doc.text(line, tx, startY + lIdx * 3.4, { align: col.align });
+          doc.text(line, tx, firstBaselineY + lIdx * headerLineH, { align: col.align });
         });
       });
 
       y += headerHeight;
     };
 
-    const drawVectorCheckmark = (cx: number, cy: number) => {
-      doc.setDrawColor(4, 120, 87);
-      doc.setLineWidth(0.5);
-      doc.line(cx - 1.5, cy, cx - 0.35, cy + 1.25);
-      doc.line(cx - 0.35, cy + 1.25, cx + 1.85, cy - 1.35);
+    const drawSectionBanner = (heading: string, rightLabel: string, isContinuation: boolean) => {
+      doc.setFillColor(isContinuation ? 245 : 240, isContinuation ? 250 : 253, isContinuation ? 249 : 250);
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.22);
+      doc.setLineCap('butt');
+      doc.setLineJoin('miter');
+      doc.rect(marginX, y, contentWidth, sectionHeaderH, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.1);
+      doc.setTextColor(15, 118, 110);
+      const cleanHeading = sanitizePdfText(heading);
+      doc.text(
+        isContinuation ? `${cleanHeading} (Continued)` : cleanHeading,
+        marginX + cellPadX,
+        y + 4.1
+      );
+
+      if (rightLabel) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.3);
+        doc.setTextColor(71, 85, 105);
+        doc.text(sanitizePdfText(rightLabel), marginX + contentWidth - cellPadX, y + 4.0, {
+          align: 'right',
+        });
+      }
+      y += sectionHeaderH;
     };
 
-    const startNewPage = () => {
+    const drawVectorCheckmark = (leftX: number, midY: number) => {
+      // Crisp 2.6mm wide vector tick centered vertically on midY
+      doc.setDrawColor(4, 120, 87);
+      doc.setLineWidth(0.48);
+      doc.setLineCap('round');
+      doc.setLineJoin('round');
+      doc.line(leftX, midY + 0.05, leftX + 0.9, midY + 0.95);
+      doc.line(leftX + 0.9, midY + 0.95, leftX + 2.6, midY - 1.05);
+      // Immediately restore standard grid stroke styles
+      doc.setLineCap('butt');
+      doc.setLineJoin('miter');
+      doc.setLineWidth(0.18);
+    };
+
+    const startNewPage = (continuationHeading?: string, continuationNote?: string) => {
       doc.addPage();
       y = marginTop;
       drawPageHeader();
       drawTableHeader();
+      if (continuationHeading) {
+        drawSectionBanner(continuationHeading, continuationNote || '', true);
+      }
+    };
+
+    const measureRowLayout = (row: Cp204WorkdoneRow) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(nameFontSize);
+      const rawName = sanitizePdfText(row.companyName) || '-';
+      const nameLines = wrapPdfTextStrict(doc, rawName, columns[0].width - cellPadX * 2);
+      const safeNameLines = nameLines.length > 0 ? nameLines : ['-'];
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(remarkFontSize);
+      const remarkLines = wrapPdfTextStrict(doc, row.remarks || '', columns[6].width - cellPadX * 2);
+
+      // Guard against pathologically huge notes overflowing an entire page
+      const maxPrintableRowH = Math.max(24, maxY - marginTop - 28);
+      const maxAllowedLines = Math.max(2, Math.floor((maxPrintableRowH - cellPadY * 2) / lineHeight));
+
+      const clampLines = (lines: string[]): string[] => {
+        if (lines.length <= maxAllowedLines) return lines;
+        const sliced = lines.slice(0, maxAllowedLines);
+        const last = sliced[sliced.length - 1];
+        sliced[sliced.length - 1] = last.length > 4 ? `${last.slice(0, -3)}...` : '...';
+        return sliced;
+      };
+
+      const finalNameLines = clampLines(safeNameLines);
+      const finalRemarkLines = clampLines(remarkLines);
+      const lineCount = Math.max(1, finalNameLines.length, finalRemarkLines.length);
+      const rowHeight = Math.max(minRowHeight, lineCount * lineHeight + cellPadY * 2);
+
+      return {
+        nameLines: finalNameLines,
+        remarkLines: finalRemarkLines,
+        rowHeight,
+      };
     };
 
     drawPageHeader();
@@ -1614,8 +1829,9 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
       cp204a11: 0,
       cp207: 0,
     };
+    let totalRenderedRows = 0;
 
-    if (totalRows === 0) {
+    if (totalExpectedRows === 0) {
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.2);
       doc.rect(marginX, y, contentWidth, 10, 'S');
@@ -1630,140 +1846,188 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
       );
       y += 10;
     } else {
-      const sectionHeaderH = 6.2;
+      for (const section of activeSections) {
+        const sectionRowCount = section.rows.length;
+        const firstRowLayout = measureRowLayout(section.rows[0]);
 
-      for (const section of payload.sections) {
-        if (section.rows.length === 0) continue;
-
-        // Avoid orphaned section header at bottom of page
-        if (y + sectionHeaderH + 8 > maxY) {
+        // Prevent orphaned section header by checking actual height of header + first row
+        if (y + sectionHeaderH + firstRowLayout.rowHeight > maxY) {
           startNewPage();
         }
 
-        // Bold section header row spanning all 7 columns
-        doc.setFillColor(240, 253, 250);
-        doc.setDrawColor(148, 163, 184);
-        doc.setLineWidth(0.22);
-        doc.rect(marginX, y, contentWidth, sectionHeaderH, 'FD');
+        const sectionCountLabel = `${sectionRowCount} ${
+          sectionRowCount === 1 ? 'company' : 'companies'
+        }`;
+        drawSectionBanner(section.heading, sectionCountLabel, false);
 
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.3);
-        doc.setTextColor(15, 118, 110);
-        doc.text(section.heading, marginX + cellPadX, y + 4.3);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.4);
-        doc.setTextColor(71, 85, 105);
-        doc.text(
-          `${section.rows.length} ${section.rows.length === 1 ? 'company' : 'companies'}`,
-          marginX + contentWidth - cellPadX,
-          y + 4.2,
-          { align: 'right' }
-        );
-        y += sectionHeaderH;
+        const sectionColCounts: Record<Cp204WorkdoneColumnKey, number> = {
+          cp204: 0,
+          cp204a6: 0,
+          cp204a9: 0,
+          cp204a11: 0,
+          cp207: 0,
+        };
+        let sectionRenderedCount = 0;
 
         section.rows.forEach((row, rowIdx) => {
-          columnTotals[row.activeColumn] += 1;
-
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(fontSize);
-
-          const nameLines = doc.splitTextToSize(
-            row.companyName || '—',
-            columns[0].width - cellPadX * 2
-          ) as string[];
-          const remarkText = (row.remarks || '').trim();
-          const remarkLines = remarkText
-            ? (doc.splitTextToSize(
-                remarkText,
-                columns[6].width - cellPadX * 2
-              ) as string[])
-            : [];
-
-          const minTickRowH = row.submittedDateLabel ? 8.2 : 6.6;
-          const textRowH =
-            Math.max(1, nameLines.length, remarkLines.length) * lineHeight + cellPadY * 2;
-          const rowHeight = Math.max(minTickRowH, textRowH);
+          const layout = rowIdx === 0 ? firstRowLayout : measureRowLayout(row);
+          const { nameLines, remarkLines, rowHeight } = layout;
 
           if (y + rowHeight > maxY) {
-            startNewPage();
+            startNewPage(
+              section.heading,
+              `Continued (${rowIdx + 1} of ${sectionRowCount})`
+            );
           }
 
+          sectionColCounts[row.activeColumn] += 1;
+          columnTotals[row.activeColumn] += 1;
+          sectionRenderedCount += 1;
+          totalRenderedRows += 1;
+
+          // Alternating zebra fill
           if (rowIdx % 2 === 1) {
             doc.setFillColor(248, 250, 252);
             doc.rect(marginX, y, contentWidth, rowHeight, 'F');
           }
 
+          // Row outer border & vertical column dividers
           doc.setDrawColor(203, 213, 225);
           doc.setLineWidth(0.18);
+          doc.setLineCap('butt');
+          doc.setLineJoin('miter');
           doc.rect(marginX, y, contentWidth, rowHeight, 'S');
-
           for (let cIdx = 1; cIdx < columns.length; cIdx += 1) {
             doc.line(colX[cIdx], y, colX[cIdx], y + rowHeight);
           }
 
+          // Baseline for Line 0 shared across Company Name, Active Category Date, and Remarks
+          const firstLineBaselineY = y + cellPadY + 2.55;
+
           // Col 0: Company Name
           doc.setFont('helvetica', 'normal');
-          doc.setFontSize(fontSize);
+          doc.setFontSize(nameFontSize);
           doc.setTextColor(15, 23, 42);
           nameLines.forEach((line, lIdx) => {
-            doc.text(line, colX[0] + cellPadX, y + cellPadY + (lIdx + 0.78) * lineHeight);
+            doc.text(line, colX[0] + cellPadX, firstLineBaselineY + lIdx * lineHeight);
           });
 
-          // Cols 1..5: Category checkmark / submitted date
+          // Cols 1..5: Vector checkmark + submission date locked on the exact same row baseline
           WORKDONE_CATEGORY_COL_KEYS.forEach((colKey, idx) => {
             if (row.activeColumn !== colKey) return;
             const colIndex = idx + 1;
-            const centerX = colX[colIndex] + columns[colIndex].width / 2;
+            const colLeft = colX[colIndex];
+            const colWidth = columns[colIndex].width;
+            const centerX = colLeft + colWidth / 2;
+            const iconMidY = firstLineBaselineY - 0.85;
 
             if (row.isSubmitted) {
-              if (row.submittedDateLabel) {
-                drawVectorCheckmark(centerX, y + 2.9);
+              const cleanDate = sanitizePdfText(row.submittedDateLabel);
+              if (cleanDate) {
                 doc.setFont('helvetica', 'normal');
-                doc.setFontSize(6.6);
-                doc.setTextColor(71, 85, 105);
-                doc.text(row.submittedDateLabel, centerX, y + 6.9, { align: 'center' });
+                doc.setFontSize(dateFontSize);
+                doc.setTextColor(30, 41, 59);
+                const dateW = doc.getTextWidth(cleanDate);
+                const tickW = 2.6;
+                const gapW = 1.25;
+                const groupW = tickW + gapW + dateW;
+                const startX = colLeft + Math.max(cellPadX, (colWidth - groupW) / 2);
+
+                drawVectorCheckmark(startX, iconMidY);
+                doc.text(cleanDate, startX + tickW + gapW, firstLineBaselineY);
               } else {
-                drawVectorCheckmark(centerX, y + rowHeight / 2);
+                drawVectorCheckmark(centerX - 1.3, iconMidY);
               }
             } else {
               doc.setFont('helvetica', 'italic');
-              doc.setFontSize(7.2);
+              doc.setFontSize(7.1);
               doc.setTextColor(180, 83, 9);
-              doc.text('Pending', centerX, y + rowHeight / 2 + 1.0, { align: 'center' });
+              doc.text('Pending', centerX, firstLineBaselineY, { align: 'center' });
             }
           });
 
           // Col 6: Remarks
           if (remarkLines.length > 0) {
             doc.setFont('helvetica', 'normal');
-            doc.setFontSize(7.6);
+            doc.setFontSize(remarkFontSize);
             doc.setTextColor(51, 65, 85);
             remarkLines.forEach((line, lIdx) => {
-              doc.text(line, colX[6] + cellPadX, y + cellPadY + (lIdx + 0.78) * lineHeight);
+              doc.text(line, colX[6] + cellPadX, firstLineBaselineY + lIdx * lineHeight);
             });
           }
 
           y += rowHeight;
         });
+
+        // Reconciling Section Subtotal Row (shows exact rendered count in matching column)
+        if (y + subtotalRowH > maxY) {
+          startNewPage();
+        }
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.2);
+        doc.setLineCap('butt');
+        doc.setLineJoin('miter');
+        doc.rect(marginX, y, contentWidth, subtotalRowH, 'FD');
+
+        for (let cIdx = 1; cIdx < columns.length; cIdx += 1) {
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.16);
+          doc.line(colX[cIdx], y, colX[cIdx], y + subtotalRowH);
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.3);
+        doc.setTextColor(51, 65, 85);
+        const subtotalLabel = wrapPdfTextStrict(
+          doc,
+          `Subtotal - ${sanitizePdfText(section.heading)}`,
+          columns[0].width - cellPadX * 2
+        )[0] || 'Subtotal';
+        doc.text(subtotalLabel, colX[0] + cellPadX, y + 3.9);
+
+        WORKDONE_CATEGORY_COL_KEYS.forEach((colKey, idx) => {
+          const colIndex = idx + 1;
+          const subCnt = sectionColCounts[colKey];
+          if (subCnt > 0) {
+            const centerX = colX[colIndex] + columns[colIndex].width / 2;
+            doc.setTextColor(15, 118, 110);
+            doc.text(String(subCnt), centerX, y + 3.9, { align: 'center' });
+          }
+        });
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.1);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          `${sectionRenderedCount} ${sectionRenderedCount === 1 ? 'row' : 'rows'}`,
+          colX[6] + cellPadX,
+          y + 3.9
+        );
+
+        y += subtotalRowH;
       }
 
-      // Total summary row at the bottom
+      // Grand TOTAL summary row at the bottom (reconciles directly with all section subtotals)
       const totalRowH = 6.8;
       if (y + totalRowH > maxY) {
         startNewPage();
       }
       doc.setFillColor(241, 245, 249);
-      doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.24);
+      doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.26);
+      doc.setLineCap('butt');
+      doc.setLineJoin('miter');
       doc.rect(marginX, y, contentWidth, totalRowH, 'FD');
 
       for (let cIdx = 1; cIdx < columns.length; cIdx += 1) {
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.2);
         doc.line(colX[cIdx], y, colX[cIdx], y + totalRowH);
       }
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(8.0);
       doc.setTextColor(15, 23, 42);
       doc.text('TOTAL', colX[0] + cellPadX, y + 4.6);
 
@@ -1771,14 +2035,10 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
         const colIndex = idx + 1;
         const count = columnTotals[colKey];
         const centerX = colX[colIndex] + columns[colIndex].width / 2;
-        doc.text(count > 0 ? String(count) : '—', centerX, y + 4.6, { align: 'center' });
+        doc.text(count > 0 ? String(count) : '-', centerX, y + 4.6, { align: 'center' });
       });
 
-      doc.text(
-        `Total Entries: ${totalRows}`,
-        colX[6] + cellPadX,
-        y + 4.6
-      );
+      doc.text(`Total Entries: ${totalRenderedRows}`, colX[6] + cellPadX, y + 4.6);
     }
 
     // Footer on EVERY page: generation date (dd/mm/yyyy) + Page X of Y
@@ -1787,11 +2047,13 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
       doc.setPage(p);
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.25);
+      doc.setLineCap('butt');
+      doc.setLineJoin('miter');
       doc.line(marginX, pageHeight - 9.5, pageWidth - marginX, pageHeight - 9.5);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.6);
       doc.setTextColor(100, 116, 139);
-      doc.text(`Generated: ${payload.generatedDateDDMMYYYY}`, marginX, pageHeight - 5.4);
+      doc.text(`Generated: ${cleanGeneratedDate}`, marginX, pageHeight - 5.4);
       doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 5.4, {
         align: 'right',
       });
@@ -1800,7 +2062,7 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
     const safeFile =
       payload.filename && payload.filename.endsWith('.pdf')
         ? payload.filename
-        : `Workdone_${sanitizeFilenameBase(payload.monthLabel)}.pdf`;
+        : `Workdone_${sanitizeFilenameBase(cleanMonthLabel)}.pdf`;
 
     const blob = doc.output('blob');
     triggerBlobDownload(blob, safeFile);

@@ -1464,8 +1464,8 @@ export const BasicReportsView: React.FC = () => {
       fyeLabel: string,
       row: Cp204WorkdoneRow
     ) => {
-      const cleanFye = fyeLabel.trim() || 'FYE';
-      const groupKey = `${colKey}::${cleanFye}`;
+      const cleanFye = fyeLabel.replace(/\s+/g, ' ').trim() || 'FYE';
+      const groupKey = `${colKey}::${cleanFye.toLowerCase()}`;
       const existing = groupedMap.get(groupKey);
       if (existing) {
         existing.rows.push(row);
@@ -1485,11 +1485,11 @@ export const BasicReportsView: React.FC = () => {
           ? r._fyeShortLabel.trim()
           : 'FYE';
       const subDateStr =
-        typeof r.submissionDate === 'string' && r.submissionDate !== '—'
-          ? r.submissionDate
+        typeof r.submissionDate === 'string' && r.submissionDate !== '—' && r.submissionDate !== '-'
+          ? r.submissionDate.trim()
           : '';
       addRowToGroup(colKey, fyeLabel, {
-        companyName: String(r.clientName || '—'),
+        companyName: String(r.clientName || '-').trim() || '-',
         activeColumn: colKey,
         isSubmitted: r.cp204Status === 'Submitted',
         submittedDateLabel: subDateStr || undefined,
@@ -1542,10 +1542,10 @@ export const BasicReportsView: React.FC = () => {
             : '';
         const remarksText = [billedTag, (j.remarks || '').trim()]
           .filter(Boolean)
-          .join(' · ');
+          .join(' | ');
 
         addRowToGroup('cp207', fyeLabel, {
-          companyName: (client?.clientName || j.clientName || '—').trim(),
+          companyName: (client?.clientName || j.clientName || '-').trim() || '-',
           activeColumn: 'cp207',
           isSubmitted,
           submittedDateLabel: subIso ? formatDateDDMMYYYY(subIso) : undefined,
@@ -1554,12 +1554,11 @@ export const BasicReportsView: React.FC = () => {
       }
     }
 
-    // Resolve crisp {FYE} labels for the 5 category column headers
+    // Resolve crisp {FYE} labels for the 5 category column headers:
+    // When a specific month (YYYY-MM) is active, use its statutory monthly timeline target
+    // (e.g., for Nov 2026: CP204 = Dec 2027, 6th = May 2027, 9th = Feb 2027, 11th = Dec 2026).
     const timelineTargets = cp204Month ? computeCp204MonthlyTimelineTargets(cp204Month) : null;
-    const pickDominantFye = (
-      colKey: Cp204WorkdoneColumnKey,
-      fallbackTarget?: { targetFyeMonth: number; targetYa: string }
-    ): string => {
+    const pickDominantFye = (colKey: Cp204WorkdoneColumnKey): string => {
       const counts = fyeCountsByCol[colKey];
       if (counts.size > 0) {
         let topLabel = 'FYE';
@@ -1572,17 +1571,24 @@ export const BasicReportsView: React.FC = () => {
         }
         return topLabel;
       }
-      if (fallbackTarget) {
-        return formatFyeAndYaLabel(fallbackTarget.targetFyeMonth, fallbackTarget.targetYa);
-      }
       return 'FYE';
     };
 
+    const resolveColumnFyeLabel = (
+      colKey: Cp204WorkdoneColumnKey,
+      target?: { targetFyeMonth: number; targetYa: string }
+    ): string => {
+      if (target) {
+        return formatFyeAndYaLabel(target.targetFyeMonth, target.targetYa);
+      }
+      return pickDominantFye(colKey);
+    };
+
     const columnFyeLabels: Record<Cp204WorkdoneColumnKey, string> = {
-      cp204: pickDominantFye('cp204', timelineTargets?.initial),
-      cp204a6: pickDominantFye('cp204a6', timelineTargets?.rev6),
-      cp204a9: pickDominantFye('cp204a9', timelineTargets?.rev9),
-      cp204a11: pickDominantFye('cp204a11', timelineTargets?.rev11),
+      cp204: resolveColumnFyeLabel('cp204', timelineTargets?.initial),
+      cp204a6: resolveColumnFyeLabel('cp204a6', timelineTargets?.rev6),
+      cp204a9: resolveColumnFyeLabel('cp204a9', timelineTargets?.rev9),
+      cp204a11: resolveColumnFyeLabel('cp204a11', timelineTargets?.rev11),
       cp207: pickDominantFye('cp207'),
     };
 
@@ -1609,16 +1615,33 @@ export const BasicReportsView: React.FC = () => {
       }
     };
 
+    const fyeSortKey = (label: string): number => {
+      const m = /^([A-Za-z]{3})\s+(\d{4})$/.exec(label.trim());
+      if (!m) return Number.MAX_SAFE_INTEGER;
+      const monIdx = SHORT_MONTH_NAMES.findIndex(
+        (name) => name.toLowerCase() === m[1].toLowerCase()
+      );
+      const yr = Number(m[2]);
+      if (monIdx < 0 || !Number.isFinite(yr)) return Number.MAX_SAFE_INTEGER;
+      return yr * 12 + monIdx;
+    };
+
     const sections: Cp204WorkdoneSection[] = [];
     for (const colKey of sectionOrder) {
       const matchingGroups = Array.from(groupedMap.values())
         .filter((g) => g.colKey === colKey && g.rows.length > 0)
-        .sort((a, b) => a.fyeLabel.localeCompare(b.fyeLabel));
+        .sort((a, b) => {
+          const diff = fyeSortKey(a.fyeLabel) - fyeSortKey(b.fyeLabel);
+          return diff !== 0 ? diff : a.fyeLabel.localeCompare(b.fyeLabel);
+        });
 
       for (const grp of matchingGroups) {
         sections.push({
           heading: buildSectionHeading(colKey, grp.fyeLabel),
-          rows: [...grp.rows].sort((a, b) => a.companyName.localeCompare(b.companyName)),
+          columnKey: colKey,
+          rows: [...grp.rows].sort((a, b) =>
+            a.companyName.localeCompare(b.companyName, undefined, { sensitivity: 'base' })
+          ),
         });
       }
     }
@@ -1626,7 +1649,7 @@ export const BasicReportsView: React.FC = () => {
     const totalPdfRows = sections.reduce((sum, s) => sum + s.rows.length, 0);
     exportCp204WorkdonePdf({
       monthLabel: cp204LongPeriodLabel,
-      subtitle: `${cp204DateModeLabel} • ${totalPdfRows} ${
+      subtitle: `${cp204DateModeLabel} | ${totalPdfRows} ${
         totalPdfRows === 1 ? 'entry' : 'entries'
       }`,
       generatedDateDDMMYYYY: formatDateDDMMYYYY(todayStr),
