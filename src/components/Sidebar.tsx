@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   CreditCard,
   MailOpen,
+  FileText,
   Receipt,
   FileBarChart2,
   TrendingUp,
@@ -62,6 +63,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'form-e', label: 'Form E', icon: FileSpreadsheet },
       { id: 'tax-payment-monitor', label: 'Tax Payment Monitor', icon: CreditCard },
       { id: 'correspondence', label: 'Correspondence', icon: MailOpen },
+      { id: 'letters', label: 'Letters', icon: FileText },
     ],
   },
   {

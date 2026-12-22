@@ -20,6 +20,7 @@ export type NavRoute =
   | 'form-e'
   | 'tax-payment-monitor'
   | 'correspondence'
+  | 'letters'
   | 'work-done-finance'
   | 'basic-reports'
   | 'kpi-performance'
@@ -818,6 +819,9 @@ export const CORRESPONDENCE_ACTION_STATUSES = [
 
 export type CorrespondenceActionStatus = (typeof CORRESPONDENCE_ACTION_STATUSES)[number];
 
+export const LETTER_DIRECTIONS = ['Generated', 'Uploaded'] as const;
+export type LetterDirection = (typeof LETTER_DIRECTIONS)[number];
+
 export interface CorrespondenceRecord {
   id: string;
   correspondenceId: string;
@@ -839,6 +843,18 @@ export interface CorrespondenceRecord {
   actionDate: string;
   remarks: string;
   attachmentUrl: string;
+  // Standardized Letters module metadata (optional, backward-compatible)
+  letterDirection?: LetterDirection;
+  letterTemplateKey?: string;
+  letterTemplateName?: string;
+  recipientName?: string;
+  recipientAddress?: string;
+  letterBody?: string;
+  uploadedFileName?: string;
+  uploadedFileMime?: string;
+  uploadedFileSize?: number;
+  uploadedFileStorageKey?: string;
+  uploadedFileDataUrl?: string;
   createdBy: string;
   updatedBy?: string;
   createdAt?: Timestamp;

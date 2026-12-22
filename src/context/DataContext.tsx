@@ -1122,6 +1122,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               actionDate: raw.actionDate ?? '',
               remarks: raw.remarks ?? '',
               attachmentUrl: raw.attachmentUrl ?? '',
+              letterDirection:
+                raw.letterDirection === 'Generated' || raw.letterDirection === 'Uploaded'
+                  ? raw.letterDirection
+                  : undefined,
+              letterTemplateKey: raw.letterTemplateKey ?? '',
+              letterTemplateName: raw.letterTemplateName ?? '',
+              recipientName: raw.recipientName ?? '',
+              recipientAddress: raw.recipientAddress ?? '',
+              letterBody: raw.letterBody ?? '',
+              uploadedFileName: raw.uploadedFileName ?? '',
+              uploadedFileMime: raw.uploadedFileMime ?? '',
+              uploadedFileSize:
+                typeof raw.uploadedFileSize === 'number' && Number.isFinite(raw.uploadedFileSize)
+                  ? raw.uploadedFileSize
+                  : undefined,
+              uploadedFileStorageKey: raw.uploadedFileStorageKey ?? '',
+              uploadedFileDataUrl: raw.uploadedFileDataUrl ?? '',
               createdBy: raw.createdBy ?? '',
               updatedBy: raw.updatedBy,
               createdAt: raw.createdAt,
@@ -3990,7 +4007,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = existingId || sanitizeDocId(correspondenceId);
       const ref = doc(db, 'correspondence', docId);
 
-      const basePayload = {
+      const safeFileDataUrl =
+        typeof record.uploadedFileDataUrl === 'string' &&
+        record.uploadedFileDataUrl.startsWith('data:') &&
+        record.uploadedFileDataUrl.length <= 490_000
+          ? record.uploadedFileDataUrl
+          : '';
+      const resolvedDirection =
+        record.letterDirection === 'Generated' || record.letterDirection === 'Uploaded'
+          ? record.letterDirection
+          : existingRec?.letterDirection;
+
+      const basePayload: Record<string, unknown> = {
         correspondenceId,
         clientId: clampStr(record.clientId, 40),
         clientName: clampStr(record.clientName, 200),
@@ -4014,6 +4042,77 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: serverTimestamp(),
       };
 
+      if (resolvedDirection) {
+        basePayload.letterDirection = resolvedDirection;
+      }
+      if (record.letterTemplateKey !== undefined || existingRec?.letterTemplateKey) {
+        basePayload.letterTemplateKey = clampStr(
+          record.letterTemplateKey ?? existingRec?.letterTemplateKey,
+          80
+        );
+      }
+      if (record.letterTemplateName !== undefined || existingRec?.letterTemplateName) {
+        basePayload.letterTemplateName = clampStr(
+          record.letterTemplateName ?? existingRec?.letterTemplateName,
+          120
+        );
+      }
+      if (record.recipientName !== undefined || existingRec?.recipientName) {
+        basePayload.recipientName = clampStr(
+          record.recipientName ?? existingRec?.recipientName,
+          200
+        );
+      }
+      if (record.recipientAddress !== undefined || existingRec?.recipientAddress) {
+        basePayload.recipientAddress = clampStr(
+          record.recipientAddress ?? existingRec?.recipientAddress,
+          600
+        );
+      }
+      if (record.letterBody !== undefined || existingRec?.letterBody) {
+        basePayload.letterBody = clampStr(
+          record.letterBody ?? existingRec?.letterBody,
+          12000
+        );
+      }
+      if (record.uploadedFileName !== undefined || existingRec?.uploadedFileName) {
+        basePayload.uploadedFileName = clampStr(
+          record.uploadedFileName ?? existingRec?.uploadedFileName,
+          240
+        );
+      }
+      if (record.uploadedFileMime !== undefined || existingRec?.uploadedFileMime) {
+        basePayload.uploadedFileMime = clampStr(
+          record.uploadedFileMime ?? existingRec?.uploadedFileMime,
+          120
+        );
+      }
+      if (
+        typeof record.uploadedFileSize === 'number' &&
+        Number.isFinite(record.uploadedFileSize) &&
+        record.uploadedFileSize >= 0
+      ) {
+        basePayload.uploadedFileSize = Math.round(record.uploadedFileSize);
+      } else if (existingRec?.uploadedFileSize !== undefined) {
+        basePayload.uploadedFileSize = existingRec.uploadedFileSize;
+      }
+      if (record.uploadedFileStorageKey !== undefined || existingRec?.uploadedFileStorageKey) {
+        basePayload.uploadedFileStorageKey = clampStr(
+          record.uploadedFileStorageKey ?? existingRec?.uploadedFileStorageKey,
+          120
+        );
+      }
+      if (record.uploadedFileDataUrl !== undefined) {
+        basePayload.uploadedFileDataUrl = safeFileDataUrl;
+      } else if (existingRec?.uploadedFileDataUrl) {
+        basePayload.uploadedFileDataUrl = existingRec.uploadedFileDataUrl;
+      }
+
+      const directionTag = resolvedDirection ? ` · ${resolvedDirection}` : '';
+      const fileTag = basePayload.uploadedFileName
+        ? ` [File: ${String(basePayload.uploadedFileName)}]`
+        : '';
+
       try {
         if (existingId) {
           await updateDoc(ref, basePayload);
@@ -4028,9 +4127,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           module: 'Correspondence',
           action: existingId ? 'Updated' : 'Created',
           recordId: correspondenceId,
-          clientId: basePayload.clientId,
-          clientName: basePayload.clientName,
-          details: `${existingId ? 'Updated' : 'Logged'} ${correspondenceId} [${basePayload.category} · ${basePayload.letterType}] "${basePayload.letterSubject}" (Status: ${basePayload.actionStatus})`,
+          clientId: String(basePayload.clientId),
+          clientName: String(basePayload.clientName),
+          details: `${existingId ? 'Updated' : 'Logged'} ${correspondenceId} [${String(basePayload.category)} · ${String(basePayload.letterType)}${directionTag}] "${String(basePayload.letterSubject)}"${fileTag} (Status: ${String(basePayload.actionStatus)})`,
         });
         return docId;
       } catch (err) {

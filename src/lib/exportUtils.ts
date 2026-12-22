@@ -2072,3 +2072,354 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
     showToast(`Workdone PDF export failed: ${msg}`, 'error');
   }
 }
+
+// =============================================================================
+// Formal Standardized Tax Letter PDF & Print Export (A4 Portrait)
+// =============================================================================
+export interface FormalTaxLetterPayload {
+  referenceNo: string;
+  correspondenceId?: string;
+  letterDateLabel: string; // dd/mm/yyyy
+  clientName: string;
+  clientId: string;
+  tin?: string;
+  companyNo?: string;
+  fye?: string;
+  ya?: string;
+  pic?: string;
+  templateName?: string;
+  recipientName: string;
+  recipientAddress: string;
+  subject: string;
+  body: string;
+  filename?: string;
+}
+
+/**
+ * Generates and downloads a formal A4 Portrait PDF tax letter using jsPDF with
+ * clean WinAnsi/ASCII sanitization, automatic multi-page continuation, and
+ * repeating header/footer page numbers.
+ */
+export function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): void {
+  try {
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageWidth = 210;
+    const pageHeight = 297;
+    const marginX = 20;
+    const marginTop = 18;
+    const footerReserve = 18;
+    const contentWidth = pageWidth - marginX * 2; // 170mm
+    const maxY = pageHeight - footerReserve;
+
+    const refNo = sanitizePdfText(payload.referenceNo) || '-';
+    const dateLabel = sanitizePdfText(payload.letterDateLabel) || '-';
+    const clientName = sanitizePdfText(payload.clientName) || '-';
+    const clientId = sanitizePdfText(payload.clientId) || '-';
+    const tin = sanitizePdfText(payload.tin) || '-';
+    const companyNo = sanitizePdfText(payload.companyNo);
+    const fye = sanitizePdfText(payload.fye) || '-';
+    const ya = sanitizePdfText(payload.ya) || '-';
+    const pic = sanitizePdfText(payload.pic) || '-';
+    const subject = sanitizePdfText(payload.subject) || 'OFFICIAL TAX CORRESPONDENCE';
+    const recipientNameLines = wrapPdfTextStrict(doc, payload.recipientName || clientName, 102);
+    const recipientAddrLines = wrapPdfTextStrict(doc, payload.recipientAddress || '', 102);
+
+    let y = marginTop;
+
+    const drawLetterhead = (isContinuation: boolean) => {
+      if (!isContinuation) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13.5);
+        doc.setTextColor(15, 118, 110);
+        doc.text('TAX PRACTICE MANAGEMENT SYSTEM', marginX, y + 4);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.2);
+        doc.setTextColor(71, 85, 105);
+        doc.text('Licensed Tax Agents & Corporate Tax Advisory (Malaysia)', marginX, y + 8.8);
+
+        y += 12;
+        doc.setDrawColor(15, 118, 110);
+        doc.setLineWidth(0.7);
+        doc.line(marginX, y, pageWidth - marginX, y);
+        y += 6.5;
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`Our Ref: ${refNo}`, marginX, y + 3);
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${clientName} (YA ${ya})`, pageWidth - marginX, y + 3, { align: 'right' });
+        y += 5.5;
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.3);
+        doc.line(marginX, y, pageWidth - marginX, y);
+        y += 6;
+      }
+    };
+
+    drawLetterhead(false);
+
+    // Reference / Date & Recipient block
+    const topBlockY = y;
+    let leftY = topBlockY;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    for (const line of recipientNameLines) {
+      doc.text(line, marginX, leftY);
+      leftY += 4.3;
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(51, 65, 85);
+    for (const line of recipientAddrLines) {
+      doc.text(line, marginX, leftY);
+      leftY += 4.1;
+    }
+
+    let rightY = topBlockY;
+    const metaRightX = pageWidth - marginX;
+    const metaRows: Array<[string, string]> = [
+      ['Our Ref:', refNo],
+      ['Date:', dateLabel],
+      ['Client ID:', clientId],
+      ['TIN:', tin],
+    ];
+    if (companyNo) metaRows.push(['Reg. No.:', companyNo]);
+    metaRows.push(['FYE / YA:', `${fye} / YA ${ya}`]);
+
+    for (const [k, v] of metaRows) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(71, 85, 105);
+      doc.text(k, metaRightX - 44, rightY);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+      const valText = wrapPdfTextStrict(doc, v, 43)[0] || '-';
+      doc.text(valText, metaRightX, rightY, { align: 'right' });
+      rightY += 4.1;
+    }
+
+    y = Math.max(leftY, rightY) + 5;
+
+    // Bold Subject Line with bottom border
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.8);
+    doc.setTextColor(15, 23, 42);
+    const subjectLines = wrapPdfTextStrict(doc, `RE: ${subject}`, contentWidth);
+    for (const sLine of subjectLines) {
+      doc.text(sLine, marginX, y);
+      y += 4.6;
+    }
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.35);
+    doc.line(marginX, y - 1.4, pageWidth - marginX, y - 1.4);
+    y += 5.5;
+
+    // Body paragraphs
+    const bodyFontSize = 9.5;
+    const bodyLineH = 4.6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(bodyFontSize);
+    doc.setTextColor(30, 41, 59);
+
+    const rawBody = (payload.body || '').replace(/\r\n?/g, '\n');
+    const paragraphs = rawBody.split('\n');
+
+    for (const para of paragraphs) {
+      const cleaned = sanitizePdfText(para);
+      if (!cleaned) {
+        y += 3.2;
+        if (y > maxY) {
+          doc.addPage();
+          y = marginTop;
+          drawLetterhead(true);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(bodyFontSize);
+          doc.setTextColor(30, 41, 59);
+        }
+        continue;
+      }
+
+      const wrapped = wrapPdfTextStrict(doc, cleaned, contentWidth);
+      for (const line of wrapped) {
+        if (y + bodyLineH > maxY) {
+          doc.addPage();
+          y = marginTop;
+          drawLetterhead(true);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(bodyFontSize);
+          doc.setTextColor(30, 41, 59);
+        }
+        doc.text(line, marginX, y);
+        y += bodyLineH;
+      }
+    }
+
+    // Footer on EVERY page
+    const totalPages = doc.getNumberOfPages();
+    for (let p = 1; p <= totalPages; p += 1) {
+      doc.setPage(p);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.25);
+      doc.line(marginX, pageHeight - 13, pageWidth - marginX, pageHeight - 13);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        `Ref: ${refNo}  |  PIC: ${pic}  |  Private & Confidential`,
+        marginX,
+        pageHeight - 8.5
+      );
+      doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 8.5, {
+        align: 'right',
+      });
+    }
+
+    const safeFile =
+      payload.filename && payload.filename.endsWith('.pdf')
+        ? payload.filename
+        : `Letter_${sanitizeFilenameBase(clientName)}_${sanitizeFilenameBase(refNo)}.pdf`;
+
+    const blob = doc.output('blob');
+    triggerBlobDownload(blob, safeFile);
+    showToast(`Downloaded ${safeFile}`, 'success', 3200);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showToast(`Letter PDF export failed: ${msg}`, 'error');
+  }
+}
+
+/**
+ * Prints a formal A4 Portrait tax letter via the popup-free hidden iframe helper.
+ */
+export function printFormalTaxLetter(payload: FormalTaxLetterPayload): void {
+  const recipientHtml = escapeHtml(payload.recipientName || payload.clientName).replace(
+    /\n/g,
+    '<br />'
+  );
+  const addressHtml = escapeHtml(payload.recipientAddress || '').replace(/\n/g, '<br />');
+  const bodyHtml = escapeHtml(payload.body || '')
+    .split('\n')
+    .map((line) => (line.trim() ? `<p>${line}</p>` : '<div class="spacer"></div>'))
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(payload.subject || 'Tax Letter')}</title>
+  <style>
+    @page { size: A4 portrait; margin: 18mm 20mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif;
+      color: #0f172a;
+      font-size: 10.5pt;
+      line-height: 1.5;
+      margin: 0;
+      padding: 0;
+    }
+    .letterhead {
+      border-bottom: 2px solid #0f766e;
+      padding-bottom: 8px;
+      margin-bottom: 18px;
+    }
+    .firm-title {
+      font-size: 14pt;
+      font-weight: 700;
+      color: #0f766e;
+      margin: 0;
+      letter-spacing: 0.02em;
+    }
+    .firm-sub {
+      font-size: 8.5pt;
+      color: #475569;
+      margin: 2px 0 0 0;
+    }
+    .meta-grid {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 18px;
+    }
+    .recipient {
+      flex: 1;
+      font-size: 10pt;
+    }
+    .recipient-name {
+      font-weight: 700;
+      margin-bottom: 3px;
+    }
+    .meta-box {
+      width: 220px;
+      font-size: 9pt;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 2px;
+    }
+    .meta-k { color: #64748b; font-weight: 600; }
+    .meta-v { color: #0f172a; text-align: right; font-family: ui-monospace, monospace; }
+    .subject {
+      font-weight: 700;
+      font-size: 10.5pt;
+      border-bottom: 1px solid #0f172a;
+      padding-bottom: 4px;
+      margin-bottom: 14px;
+    }
+    .body p {
+      margin: 0 0 4px 0;
+      white-space: pre-wrap;
+    }
+    .body .spacer {
+      height: 10px;
+    }
+    .footer {
+      margin-top: 24px;
+      border-top: 1px solid #cbd5e1;
+      padding-top: 6px;
+      font-size: 8pt;
+      color: #64748b;
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <div class="letterhead">
+    <p class="firm-title">TAX PRACTICE MANAGEMENT SYSTEM</p>
+    <p class="firm-sub">Licensed Tax Agents &amp; Corporate Tax Advisory (Malaysia)</p>
+  </div>
+  <div class="meta-grid">
+    <div class="recipient">
+      <div class="recipient-name">${recipientHtml}</div>
+      <div>${addressHtml}</div>
+    </div>
+    <div class="meta-box">
+      <div class="meta-row"><span class="meta-k">Our Ref:</span><span class="meta-v">${escapeHtml(payload.referenceNo || '-')}</span></div>
+      <div class="meta-row"><span class="meta-k">Date:</span><span class="meta-v">${escapeHtml(payload.letterDateLabel || '-')}</span></div>
+      <div class="meta-row"><span class="meta-k">Client ID:</span><span class="meta-v">${escapeHtml(payload.clientId || '-')}</span></div>
+      <div class="meta-row"><span class="meta-k">TIN:</span><span class="meta-v">${escapeHtml(payload.tin || '-')}</span></div>
+      <div class="meta-row"><span class="meta-k">FYE / YA:</span><span class="meta-v">${escapeHtml(payload.fye || '-')} / YA ${escapeHtml(payload.ya || '-')}</span></div>
+    </div>
+  </div>
+  <div class="subject">RE: ${escapeHtml(payload.subject || '')}</div>
+  <div class="body">${bodyHtml}</div>
+  <div class="footer">
+    <span>Ref: ${escapeHtml(payload.referenceNo || '-')} | PIC: ${escapeHtml(payload.pic || '-')}</span>
+    <span>Private &amp; Confidential</span>
+  </div>
+</body>
+</html>`;
+
+  printHtml(html);
+}

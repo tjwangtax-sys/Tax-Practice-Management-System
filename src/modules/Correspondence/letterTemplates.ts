@@ -1,0 +1,447 @@
+import {
+  ClientRecord,
+  CorrespondenceCategory,
+  CorrespondenceLetterType,
+  Cp204Record,
+  TaxJob,
+} from '../../types/tpms';
+import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
+
+export interface LetterTemplateContext {
+  client: ClientRecord | null;
+  job: TaxJob | null;
+  cp204Record: Cp204Record | null;
+  ya: string;
+  pic: string;
+  letterDateIso: string;
+  referenceNo: string;
+}
+
+export interface LetterTemplateSpec {
+  key: string;
+  name: string;
+  shortLabel: string;
+  group: 'CP204 & Compliance' | 'LHDN Audit & Appeal' | 'Client Engagement & Handover';
+  description: string;
+  defaultCategory: CorrespondenceCategory;
+  defaultLetterType: CorrespondenceLetterType;
+  badgeColor: string;
+  build: (ctx: LetterTemplateContext) => {
+    recipientName: string;
+    recipientAddress: string;
+    subject: string;
+    body: string;
+  };
+}
+
+const MONTH_FULL_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+const MONTH_LAST_DAY = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+export function formatClientFyeDisplay(fyeRaw?: string | null): string {
+  const m = extractFyeMonth(fyeRaw);
+  if (!m || m < 1 || m > 12) return (fyeRaw || '').trim() || 'N/A';
+  return `${MONTH_LAST_DAY[m - 1]} ${MONTH_FULL_NAMES[m - 1]}`;
+}
+
+export function formatRmAmount(val?: number | null): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return 'RM 0.00';
+  return `RM ${val.toLocaleString('en-MY', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function buildSuggestedLetterRefNo(
+  templateKey: string,
+  clientId: string,
+  letterDateIso: string
+): string {
+  const yr = /^\d{4}/.test(letterDateIso) ? letterDateIso.slice(0, 4) : String(new Date().getFullYear());
+  const prefixMap: Record<string, string> = {
+    cp204_reminder: 'CP204',
+    tax_audit_cover: 'AUD',
+    appeal_cover: 'APP',
+    engagement_letter: 'ENG',
+    eot_application: 'EOT',
+    handover_letter: 'HOV',
+    general_letter: 'LTR',
+  };
+  const tag = prefixMap[templateKey] || 'LTR';
+  const cleanClient = (clientId || 'CLIENT').replace(/[^A-Za-z0-9-]/g, '').toUpperCase().slice(0, 14);
+  const mmdd = /^\d{4}-(\d{2})-(\d{2})$/.test(letterDateIso)
+    ? `${letterDateIso.slice(5, 7)}${letterDateIso.slice(8, 10)}`
+    : '0000';
+  return `TPMS/${tag}/${yr}/${cleanClient}/${mmdd}`;
+}
+
+function getClientAddress(client: ClientRecord | null): string {
+  if (!client) return '[Client Correspondence / Registered Address]';
+  return (
+    (client.correspondenceAddress || '').trim() ||
+    (client.registeredAddress || '').trim() ||
+    '[Client Address]'
+  );
+}
+
+function getClientSalutation(client: ClientRecord | null): string {
+  const contact = (client?.contactPerson || '').trim();
+  if (contact) return `Dear ${contact},`;
+  if (client?.category === 'Individual') return `Dear ${client.clientName},`;
+  return 'Dear Sir / Madam,';
+}
+
+export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
+  {
+    key: 'cp204_reminder',
+    name: 'CP204 / CP204A Tax Estimate Reminder',
+    shortLabel: 'CP204 / CP204A Reminder',
+    group: 'CP204 & Compliance',
+    description: 'Formal reminder to client for Initial CP204 submission or 6th/9th/11th month CP204A revision.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Reminder',
+    badgeColor: '#0F766E',
+    build: ({ client, cp204Record, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+      const origEst =
+        cp204Record && cp204Record.originalEstimatedTax > 0
+          ? formatRmAmount(cp204Record.originalEstimatedTax)
+          : '[Estimated Tax Payable (RM)]';
+      const revList = Array.isArray(cp204Record?.revisions) ? cp204Record.revisions : [];
+      const latestRev = revList.length > 0 ? revList[revList.length - 1] : null;
+      const latestRevLine = latestRev
+        ? `Latest Revision (${latestRev.revisionMonth}th Month CP204A): ${formatRmAmount(
+            latestRev.proposedEstimatedTax
+          )} (${latestRev.reviewStatus || 'Recorded'})`
+        : 'Current CP204A Revision Status: Pending client confirmation for 6th / 9th / 11th month review';
+
+      return {
+        recipientName: `The Board of Directors\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `REMINDER ON SUBMISSION OF CP204 / CP204A TAX ESTIMATE — YEAR OF ASSESSMENT ${yaDisplay}`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the above matter regarding ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}).`,
+          '',
+          `Under Section 107C of the Income Tax Act 1967, every company is required to furnish an estimate of tax payable (Form CP204) no later than 30 days before the beginning of the basis period, and may revise the tax estimate via Form CP204A in the 6th, 9th, and/or 11th month of the basis period.`,
+          '',
+          'Summary of Current Tax Estimate Details:',
+          `- Year of Assessment (YA): ${yaDisplay}`,
+          `- Financial Year End (FYE): ${fyeDisplay}`,
+          `- Initial CP204 Estimate: ${origEst}`,
+          `- ${latestRevLine}`,
+          `- Letter Date: ${formatDateDDMMYYYY(letterDateIso)}`,
+          '',
+          'Kindly review your latest management accounts and projected chargeable income for the current financial year, and revert to us with your signed confirmation on whether any initial estimate or CP204A revision is required at least five (5) working days prior to the statutory due date.',
+          '',
+          'Please note that under Section 107C(10), where the actual tax payable exceeds the revised tax estimate by more than 30%, a 10% penalty may be imposed on the excess difference.',
+          '',
+          `Should you require any clarification or assistance in projecting your revised estimate, please do not hesitate to contact ${picDisplay}.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'tax_audit_cover',
+    name: 'Tax Audit / LHDN Query Cover Letter',
+    shortLabel: 'Tax Audit / Query Cover',
+    group: 'LHDN Audit & Appeal',
+    description: 'Formal cover letter submitting supporting schedules and explanations to LHDN for desk/field audit or Section 78/81 query.',
+    defaultCategory: 'LHDN',
+    defaultLetterType: 'Audit',
+    badgeColor: '#B91C1C',
+    build: ({ client, job, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
+      const lhdnRef = (job?.letterRefNo || '').trim() || '[LHDN Letter Reference No.]';
+      const jobInfo = job ? `${job.jobCode} (${job.jobType || job.module})` : 'Tax Audit / Query';
+
+      return {
+        recipientName: 'Ketua Pengarah Hasil Dalam Negeri\nLembaga Hasil Dalam Negeri Malaysia (LHDNM)',
+        recipientAddress: 'Cawangan / Bahagian Audit Cukai\n[Insert LHDNM Branch Address]',
+        subject: `${clientName.toUpperCase()} (TIN: ${tin}) — SUBMISSION OF SUPPORTING DOCUMENTS AND EXPLANATIONS FOR YEAR OF ASSESSMENT ${yaDisplay}`,
+        body: [
+          'Dear Sir / Madam,',
+          '',
+          `We act as the appointed tax agent for ${clientName} (Registration No.: ${companyNo} | Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}).`,
+          '',
+          `We refer to your letter/notice bearing Reference No. ${lhdnRef} in respect of ${jobInfo} for Year of Assessment ${yaDisplay}.`,
+          '',
+          'On behalf of our client, we enclose herewith the requested supporting schedules, reconciliations, and documentary evidence for your kind review and consideration:',
+          '1. Audited Financial Statements and Detailed Tax Computation for YA ' + yaDisplay,
+          '2. General Ledger Extracts and Supporting Tax Invoices / Payment Vouchers',
+          '3. Written Explanations and Reconciliations Addressing Specific Audit Queries',
+          '4. [Add additional enclosed schedules / appendices here]',
+          '',
+          `We trust the enclosed documentation clarifies the matters raised as of ${formatDateDDMMYYYY(
+            letterDateIso
+          )}. Should your office require any further particulars or wish to schedule a discussion, please contact our Person-in-Charge, ${picDisplay}.`,
+          '',
+          'Thank you for your kind attention and cooperation.',
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `For and on behalf of ${clientName}`,
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'appeal_cover',
+    name: 'Notice of Appeal (Form Q) Cover Letter',
+    shortLabel: 'Tax Appeal Cover Letter',
+    group: 'LHDN Audit & Appeal',
+    description: 'Formal cover letter accompanying Form Q appeal under Section 99 of the Income Tax Act 1967.',
+    defaultCategory: 'LHDN',
+    defaultLetterType: 'Appeal',
+    badgeColor: '#C2410C',
+    build: ({ client, job, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
+      const lhdnRef = (job?.letterRefNo || '').trim() || '[Notice of Assessment / Form J / JA Ref No.]';
+
+      return {
+        recipientName: 'Ketua Pengarah Hasil Dalam Negeri\nLembaga Hasil Dalam Negeri Malaysia (LHDNM)',
+        recipientAddress: 'Unit Rayuan / Cawangan Pemprosesan\n[Insert LHDNM Branch Address]',
+        subject: `${clientName.toUpperCase()} (TIN: ${tin}) — NOTICE OF APPEAL (FORM Q) UNDER SECTION 99 ITA 1967 FOR YA ${yaDisplay}`,
+        body: [
+          'Dear Sir / Madam,',
+          '',
+          `We refer to the Notice of Assessment / Additional Assessment (Reference No.: ${lhdnRef}) issued to our client, ${clientName} (Reg. No.: ${companyNo} | Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}), for Year of Assessment ${yaDisplay}.`,
+          '',
+          'Pursuant to Section 99(1) of the Income Tax Act 1967, our client respectfully submits the completed Notice of Appeal (Form Q) together with the Statement of Grounds of Appeal and supporting documents enclosed herewith.',
+          '',
+          'Key Grounds of Appeal (Summary):',
+          '1. [State primary technical / factual ground of appeal and statutory provision]',
+          '2. [State request for remission / cancellation of Section 113(2) penalty, where applicable]',
+          '',
+          'We kindly request your office to acknowledge receipt of this Form Q submission and review the assessment accordingly. Please also confirm any deferment/standover arrangement pending determination of the appeal.',
+          '',
+          `Prepared on ${formatDateDDMMYYYY(letterDateIso)}. Please direct all correspondence on this appeal to ${picDisplay}.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'engagement_letter',
+    name: 'Tax Engagement / Re-Appointment Letter',
+    shortLabel: 'Engagement Letter',
+    group: 'Client Engagement & Handover',
+    description: 'Formal tax compliance engagement or re-appointment confirmation detailing scope, FYE, YA, and responsibilities.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Notice',
+    badgeColor: '#0369A1',
+    build: ({ client, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye);
+      const yaDisplay = ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+
+      return {
+        recipientName: `The Board of Directors\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `LETTER OF ENGAGEMENT — TAX COMPLIANCE SERVICES FOR YEAR OF ASSESSMENT ${yaDisplay}`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We are pleased to confirm our appointment as tax agent for ${clientName} (Registration No.: ${companyNo} | Client ID: ${clientId} | TIN: ${tin} | Financial Year End: ${fyeDisplay}) for Year of Assessment ${yaDisplay} and subsequent years until otherwise agreed.`,
+          '',
+          '1. Scope of Tax Compliance Services:',
+          '- Preparation and electronic filing of the annual Income Tax Return (Form C / Form B / Form BE / Form E, as applicable) via MyTax.',
+          '- Monitoring and submission of CP204 initial tax estimates and CP204A 6th/9th/11th month revisions upon client instruction.',
+          '- Attending to routine correspondence and enquiries from LHDNM (separate engagement applies for tax audits, investigations, or formal appeals).',
+          '',
+          '2. Client Responsibilities:',
+          '- Timely provision of complete audited financial statements, management accounts, tax schedules, and signed approvals ahead of statutory deadlines.',
+          '- Prompt settlement of tax instalments and balances payable directly to LHDNM.',
+          '',
+          `3. Engagement Coordination & Billing:`,
+          `Your dedicated Person-in-Charge is ${picDisplay}. Professional fees and disbursements will be billed upon completion of each milestone in accordance with our agreed fee schedule.`,
+          '',
+          `Kindly sign and return the duplicate copy of this letter dated ${formatDateDDMMYYYY(
+            letterDateIso
+          )} as confirmation of your acceptance.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'eot_application',
+    name: 'Extension of Time (EOT) Application Letter',
+    shortLabel: 'EOT Application',
+    group: 'Client Engagement & Handover',
+    description: 'Formal request for Extension of Time (EOT) to submit tax reply, audit documents, or compliance filing.',
+    defaultCategory: 'LHDN',
+    defaultLetterType: 'Query',
+    badgeColor: '#B45309',
+    build: ({ client, job, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
+      const origDeadline = job?.finalApplicableDeadline
+        ? formatDateDDMMYYYY(job.finalApplicableDeadline)
+        : job?.dueDate
+        ? formatDateDDMMYYYY(job.dueDate)
+        : '[Original Due Date]';
+      const refNo = (job?.letterRefNo || '').trim() || '[LHDN Notice / Reference No.]';
+
+      return {
+        recipientName: 'Ketua Pengarah Hasil Dalam Negeri\nLembaga Hasil Dalam Negeri Malaysia (LHDNM)',
+        recipientAddress: '[Insert LHDNM Branch / Unit Address]',
+        subject: `${clientName.toUpperCase()} (TIN: ${tin}) — APPLICATION FOR EXTENSION OF TIME (EOT) FOR YA ${yaDisplay}`,
+        body: [
+          'Dear Sir / Madam,',
+          '',
+          `We refer to your notice bearing Reference No. ${refNo} regarding ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}) for Year of Assessment ${yaDisplay}, where the current submission deadline is ${origDeadline}.`,
+          '',
+          'Our client is presently compiling the required supporting records, third-party confirmations, and reconciliations to ensure a complete and accurate submission. Due to the volume of historical documentation involved, we respectfully request an Extension of Time (EOT) of [30 days / until DD/MM/YYYY] to submit our full response.',
+          '',
+          `We assure your office that every effort is being made to finalize the submission within the extended period requested as of ${formatDateDDMMYYYY(
+            letterDateIso
+          )}.`,
+          '',
+          `We sincerely appreciate your kind understanding and look forward to your favorable reply. For any enquiries, please contact ${picDisplay}.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'handover_letter',
+    name: 'Tax File Handover / Clearance Letter',
+    shortLabel: 'Handover / Clearance',
+    group: 'Client Engagement & Handover',
+    description: 'Formal tax file handover or professional clearance letter upon resignation or change of tax agent.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Other',
+    badgeColor: '#64748B',
+    build: ({ client, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye);
+      const yaDisplay = ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+
+      return {
+        recipientName: `The Board of Directors / Incoming Tax Agent\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `TAX FILE HANDOVER AND PROFESSIONAL CLEARANCE — ${clientName.toUpperCase()} (TIN: ${tin})`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the cessation of our appointment as tax agent for ${clientName} (Registration No.: ${companyNo} | Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}).`,
+          '',
+          `As of ${formatDateDDMMYYYY(
+            letterDateIso
+          )}, we confirm the handover of the tax compliance records up to Year of Assessment ${yaDisplay}, including:`,
+          '1. Copies of submitted Income Tax Returns (Form C / Form E) and Tax Computations',
+          '2. CP204 / CP204A Tax Estimate filings and instalment schedules',
+          '3. Relevant LHDNM notices, acknowledgements, and correspondence on file',
+          '',
+          'Please also note that our MyTax Tax Agent appointment will be revoked / updated accordingly upon completion of the handover.',
+          '',
+          `We confirm that, subject to settlement of any outstanding professional fees, we have no professional objection to the incoming tax agent accepting the appointment. Please acknowledge receipt of the enclosed documents by signing and returning the duplicate copy to ${picDisplay}.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'general_letter',
+    name: 'General / Custom Tax Letter',
+    shortLabel: 'General Tax Letter',
+    group: 'Client Engagement & Handover',
+    description: 'Clean formal letterhead template pre-filled with client, TIN, FYE, YA, and PIC metadata.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Other',
+    badgeColor: '#475569',
+    build: ({ client, ya, pic, letterDateIso }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye);
+      const yaDisplay = ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+
+      return {
+        recipientName: clientName,
+        recipientAddress: getClientAddress(client),
+        subject: `TAX COMPLIANCE MATTER — ${clientName.toUpperCase()} (YA ${yaDisplay})`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the above matter for ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay} | YA ${yaDisplay}).`,
+          '',
+          '[Enter letter body here...]',
+          '',
+          `Issued on ${formatDateDDMMYYYY(letterDateIso)}. Please contact ${picDisplay} if you require further assistance.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+];
+
+export function getLetterTemplateByKey(key?: string | null): LetterTemplateSpec | undefined {
+  if (!key) return undefined;
+  return LETTER_TEMPLATES.find((t) => t.key === key);
+}

@@ -8,6 +8,8 @@ import {
   ExternalLink,
   RefreshCw,
   Pencil,
+  MailOpen,
+  FileText,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -49,6 +51,7 @@ import {
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 import { JobModal } from '../Jobs/JobModal';
+import { LettersSubView } from './LettersSubView';
 
 type DueDateFilter = '' | 'overdue' | 'due7' | 'due14';
 type QuickFilter = 'all' | 'open' | 'due7' | 'overdue' | 'closed';
@@ -635,10 +638,21 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
 };
 
 // =============================================================================
-// Correspondence Register Main View
+// Correspondence & Letters Main View
 // =============================================================================
-export const CorrespondenceView: React.FC = () => {
+export interface CorrespondenceViewProps {
+  initialSubView?: 'register' | 'letters';
+}
+
+export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
+  initialSubView = 'register',
+}) => {
   const { isReadOnly, hasFullOperationalAccess } = useAuth();
+  const [subView, setSubView] = useState<'register' | 'letters'>(initialSubView);
+
+  useEffect(() => {
+    setSubView(initialSubView);
+  }, [initialSubView]);
   const {
     clients,
     correspondenceRecords,
@@ -967,16 +981,31 @@ export const CorrespondenceView: React.FC = () => {
     }
   };
 
+  const letterCounts = useMemo(() => {
+    let generated = 0;
+    let uploaded = 0;
+    for (const r of correspondenceRecords) {
+      if (r.letterDirection === 'Generated' || r.letterTemplateKey || r.letterBody) {
+        generated += 1;
+      } else {
+        uploaded += 1;
+      }
+    }
+    return { generated, uploaded };
+  }, [correspondenceRecords]);
+
   return (
     <div className="space-y-3.5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display font-bold text-lg text-slate-900 tracking-tight">
-            Correspondence
+            {subView === 'letters' ? 'Letters — Generate & Upload' : 'Correspondence'}
           </h1>
           <p className="text-xs text-slate-500">
-            Central register for LHDN notices, queries, assessments, audits, appeals, SSM letters, and response deadlines
+            {subView === 'letters'
+              ? 'Generate standardized Malaysian tax letters from templates and upload or log incoming and signed letters'
+              : 'Central register for LHDN notices, queries, assessments, audits, appeals, SSM letters, and response deadlines'}
           </p>
         </div>
         <button
@@ -989,6 +1018,54 @@ export const CorrespondenceView: React.FC = () => {
           Refresh
         </button>
       </div>
+
+      {/* Sub-View Switcher: Correspondence Register | Letters (Generate & Upload) */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2 no-print">
+        <button
+          type="button"
+          onClick={() => setSubView('register')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+            subView === 'register'
+              ? 'bg-teal-700 text-white border-teal-700'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <MailOpen className="w-3.5 h-3.5" />
+          <span>Correspondence Register</span>
+          <span
+            className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
+              subView === 'register' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {correspondenceRecords.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubView('letters')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+            subView === 'letters'
+              ? 'bg-teal-700 text-white border-teal-700'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Letters (Generate &amp; Upload)</span>
+          <span
+            className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
+              subView === 'letters' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {letterCounts.generated} Gen · {letterCounts.uploaded} Upl
+          </span>
+        </button>
+      </div>
+
+      {subView === 'letters' ? (
+        <LettersSubView />
+      ) : (
+        <>
 
       {/* Clickable Summary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1512,6 +1589,8 @@ export const CorrespondenceView: React.FC = () => {
         client={profileClient}
         onClose={() => setProfileClient(null)}
       />
+        </>
+      )}
     </div>
   );
 };

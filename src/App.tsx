@@ -129,7 +129,9 @@ const AppWorkspace: React.FC = () => {
       case 'tax-payment-monitor':
         return <TaxPaymentMonitorView initialFilter={navPreset} />;
       case 'correspondence':
-        return <CorrespondenceView />;
+        return <CorrespondenceView initialSubView="register" />;
+      case 'letters':
+        return <CorrespondenceView initialSubView="letters" />;
       case 'work-done-finance':
         return <WorkDoneFinanceView />;
       case 'basic-reports':
