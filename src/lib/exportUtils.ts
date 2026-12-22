@@ -2,6 +2,14 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { showToast } from './toast';
 import type { ClientRecord } from '../types/tpms';
+import {
+  DEFAULT_FIRM_LETTERHEAD,
+  FirmLetterheadConfig,
+  getEffectiveLetterheadLogoSrc,
+  getFirmMonogram,
+  hexToRgbTuple,
+  loadFirmLetterheadConfig,
+} from '../modules/Correspondence/letterTemplates';
 
 export interface ExportColumn {
   key: string;
@@ -2093,6 +2101,256 @@ export interface FormalTaxLetterPayload {
   subject: string;
   body: string;
   filename?: string;
+  includeLetterhead?: boolean;
+  letterhead?: FirmLetterheadConfig;
+}
+
+interface ResolvedPdfLogoAsset {
+  dataUrl: string;
+  format: 'PNG' | 'JPEG';
+  width: number;
+  height: number;
+}
+
+// Cache only successfully resolved logo assets (never permanently cache null failures)
+const pdfLogoAssetCache = new Map<string, ResolvedPdfLogoAsset>();
+
+function detectDataUrlPdfFormat(dataUrl: string): 'PNG' | 'JPEG' | null {
+  const head = dataUrl.slice(0, 48).toLowerCase();
+  if (head.startsWith('data:image/png')) return 'PNG';
+  if (head.startsWith('data:image/jpeg') || head.startsWith('data:image/jpg')) return 'JPEG';
+  return null;
+}
+
+function drawImageElementToPngAsset(img: HTMLImageElement): ResolvedPdfLogoAsset | null {
+  try {
+    const naturalW = img.naturalWidth || img.width;
+    const naturalH = img.naturalHeight || img.height;
+    if (!naturalW || !naturalH) return null;
+    const maxW = 640;
+    const maxH = 240;
+    const scale = Math.min(1, maxW / naturalW, maxH / naturalH);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(naturalW * scale));
+    canvas.height = Math.max(1, Math.round(naturalH * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const pngDataUrl = canvas.toDataURL('image/png');
+    if (!pngDataUrl.startsWith('data:image/png')) return null;
+    return {
+      dataUrl: pngDataUrl,
+      format: 'PNG',
+      width: canvas.width,
+      height: canvas.height,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function decodeDataUrlToPdfLogoAsset(dataUrl: string): Promise<ResolvedPdfLogoAsset | null> {
+  const clean = dataUrl.trim();
+  if (!clean.startsWith('data:image/')) return null;
+  const nativeFormat = detectDataUrlPdfFormat(clean);
+
+  if (typeof window === 'undefined' || typeof Image === 'undefined') {
+    return nativeFormat
+      ? { dataUrl: clean, format: nativeFormat, width: 320, height: 110 }
+      : null;
+  }
+
+  const decoded = await new Promise<ResolvedPdfLogoAsset | null>((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (val: ResolvedPdfLogoAsset | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(null), 5000);
+
+    img.onload = () => {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) {
+        finish(null);
+        return;
+      }
+      // If already a compact PNG or JPEG data URL, pass it directly to jsPDF with exact aspect ratio
+      if (nativeFormat && w <= 800 && h <= 360) {
+        finish({ dataUrl: clean, format: nativeFormat, width: w, height: h });
+        return;
+      }
+      // Otherwise rasterize/downscale via canvas (also converts WEBP/SVG/GIF data URLs to PNG)
+      const rasterized = drawImageElementToPngAsset(img);
+      if (rasterized) {
+        finish(rasterized);
+        return;
+      }
+      if (nativeFormat) {
+        finish({ dataUrl: clean, format: nativeFormat, width: w, height: h });
+        return;
+      }
+      finish(null);
+    };
+    img.onerror = () => finish(null);
+    img.src = clean;
+  });
+
+  if (decoded) return decoded;
+  // Last-resort guarantee for valid PNG/JPEG base64 uploads so they never degrade to monogram
+  if (nativeFormat) {
+    return { dataUrl: clean, format: nativeFormat, width: 320, height: 110 };
+  }
+  return null;
+}
+
+async function loadRemoteUrlViaFetch(url: string): Promise<ResolvedPdfLogoAsset | null> {
+  if (typeof fetch === 'undefined' || typeof FileReader === 'undefined') return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => controller?.abort(), 3500)
+      : undefined;
+  try {
+    const res = await fetch(url, {
+      mode: 'cors',
+      cache: 'no-cache',
+      signal: controller?.signal,
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        if (result.startsWith('data:image/')) resolve(result);
+        else reject(new Error('Non-image response'));
+      };
+      reader.onerror = () => reject(new Error('Blob read error'));
+      reader.readAsDataURL(blob);
+    });
+    return await decodeDataUrlToPdfLogoAsset(dataUrl);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+async function loadRemoteUrlViaCorsImage(url: string): Promise<ResolvedPdfLogoAsset | null> {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return null;
+  // Add a benign cache-buster so Chrome does not reuse a cached non-CORS <img> response
+  const sep = url.includes('?') ? '&' : '?';
+  const corsUrl = `${url}${sep}_tpms_pdf_cors=1`;
+
+  return await new Promise<ResolvedPdfLogoAsset | null>((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (val: ResolvedPdfLogoAsset | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(null), 3500);
+    img.crossOrigin = 'anonymous';
+    img.onload = () => finish(drawImageElementToPngAsset(img));
+    img.onerror = () => finish(null);
+    img.src = corsUrl;
+  });
+}
+
+function tryExtractFromLoadedDomImage(url: string): ResolvedPdfLogoAsset | null {
+  if (typeof document === 'undefined') return null;
+  const imgs = Array.from(document.querySelectorAll('img'));
+  for (const el of imgs) {
+    if (!el.complete || !el.naturalWidth || !el.naturalHeight) continue;
+    if (el.currentSrc === url || el.src === url || el.getAttribute('src') === url) {
+      const asset = drawImageElementToPngAsset(el);
+      if (asset) return asset;
+    }
+  }
+  return null;
+}
+
+/**
+ * Loads an uploaded/base64 data-URL logo or CORS-accessible remote image into a
+ * jsPDF-ready PNG/JPEG asset with exact natural aspect ratio.
+ * Returns null gracefully if a remote URL is blocked by CORS so PDF export
+ * cleanly falls back to the firm monogram badge without throwing.
+ */
+async function resolveLogoAssetForPdf(logoSrc: string): Promise<ResolvedPdfLogoAsset | null> {
+  const src = (logoSrc || '').trim();
+  if (!src) return null;
+  const cached = pdfLogoAssetCache.get(src);
+  if (cached) return cached;
+
+  let asset: ResolvedPdfLogoAsset | null = null;
+  if (src.startsWith('data:image/')) {
+    asset = await decodeDataUrlToPdfLogoAsset(src);
+  } else {
+    // 1) Try CORS fetch -> Blob -> base64 data URL (avoids browser non-CORS <img> cache traps)
+    asset = await loadRemoteUrlViaFetch(src);
+    // 2) Fallback: anonymous CORS Image with cache-buster
+    if (!asset) {
+      asset = await loadRemoteUrlViaCorsImage(src);
+    }
+    // 3) Fallback: inspect an already-loaded DOM <img> matching this URL (if not CORS-tainted)
+    if (!asset) {
+      asset = tryExtractFromLoadedDomImage(src);
+    }
+  }
+
+  if (asset) {
+    pdfLogoAssetCache.set(src, asset);
+  }
+  return asset;
+}
+
+function resolveEffectiveLetterhead(payload: FormalTaxLetterPayload): {
+  include: boolean;
+  config: FirmLetterheadConfig;
+} {
+  const include = payload.includeLetterhead !== false;
+  const config = payload.letterhead || loadFirmLetterheadConfig() || DEFAULT_FIRM_LETTERHEAD;
+  return { include, config };
+}
+
+function buildLetterheadContactLines(cfg: FirmLetterheadConfig): {
+  phoneLine: string;
+  webLine: string;
+  compactFooterLine: string;
+} {
+  const telParts: string[] = [];
+  if (cfg.phone?.trim()) telParts.push(`Tel: ${cfg.phone.trim()}`);
+  if (cfg.whatsapp?.trim()) telParts.push(`WhatsApp: ${cfg.whatsapp.trim()}`);
+  const phoneLine = telParts.join('  |  ');
+
+  const webParts: string[] = [];
+  if (cfg.email?.trim()) webParts.push(cfg.email.trim());
+  if (cfg.website?.trim()) webParts.push(cfg.website.trim());
+  const webLine = webParts.join('  |  ');
+
+  const footerParts: string[] = [];
+  if (cfg.firmName?.trim()) footerParts.push(cfg.firmName.trim());
+  if (cfg.department?.trim()) footerParts.push(cfg.department.trim());
+  if (cfg.phone?.trim()) footerParts.push(`Tel: ${cfg.phone.trim()}`);
+  if (cfg.whatsapp?.trim()) footerParts.push(`WhatsApp: ${cfg.whatsapp.trim()}`);
+  if (cfg.email?.trim()) footerParts.push(cfg.email.trim());
+  if (cfg.website?.trim()) footerParts.push(cfg.website.trim());
+
+  return {
+    phoneLine,
+    webLine,
+    compactFooterLine: footerParts.join('  |  '),
+  };
 }
 
 /**
@@ -2103,18 +2361,23 @@ export interface FormalTaxLetterPayload {
 function renderFormalTaxLetterToJsPdf(
   doc: jsPDF,
   payload: FormalTaxLetterPayload,
-  startOnNewPage: boolean
+  startOnNewPage: boolean,
+  logoAsset: ResolvedPdfLogoAsset | null
 ): { startPage: number; endPage: number; refNo: string; pic: string; clientName: string } {
   if (startOnNewPage) {
     doc.addPage();
   }
   const startPage = doc.getNumberOfPages();
 
+  const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
+  const [accentR, accentG, accentB] = hexToRgbTuple(lh.accentColor);
+  const contactLines = buildLetterheadContactLines(lh);
+
   const pageWidth = 210;
   const pageHeight = 297;
   const marginX = 20;
-  const marginTop = 18;
-  const footerReserve = 18;
+  const marginTop = 16;
+  const footerReserve = includeLetterhead ? 21 : 17;
   const contentWidth = pageWidth - marginX * 2; // 170mm
   const maxY = pageHeight - footerReserve;
 
@@ -2126,43 +2389,146 @@ function renderFormalTaxLetterToJsPdf(
   const companyNo = sanitizePdfText(payload.companyNo);
   const fye = sanitizePdfText(payload.fye) || '-';
   const ya = sanitizePdfText(payload.ya) || '-';
-  const pic = sanitizePdfText(payload.pic) || '-';
+  const rawPic = sanitizePdfText(payload.pic).trim();
+  const pic = rawPic && rawPic !== '-' ? rawPic : '';
   const subject = sanitizePdfText(payload.subject) || 'OFFICIAL TAX CORRESPONDENCE';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  const recipientNameLines = wrapPdfTextStrict(doc, payload.recipientName || clientName, 102);
+  const recipientNameLines = wrapPdfTextStrict(doc, payload.recipientName || clientName, 78);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  const recipientAddrLines = wrapPdfTextStrict(doc, payload.recipientAddress || '', 102);
+  const recipientAddrLines = wrapPdfTextStrict(doc, payload.recipientAddress || '', 78);
 
   let y = marginTop;
 
   const drawLetterhead = (isContinuation: boolean) => {
+    if (!includeLetterhead) {
+      if (!isContinuation) {
+        // Reserve clean top space for physical pre-printed firm letterhead stationery
+        y = marginTop + 26;
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.2);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`Our Ref: ${refNo}`, marginX, y + 3);
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${clientName} (YA ${ya})`, pageWidth - marginX, y + 3, { align: 'right' });
+        y += 5.5;
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.25);
+        doc.line(marginX, y, pageWidth - marginX, y);
+        y += 6;
+      }
+      return;
+    }
+
     if (!isContinuation) {
+      const headerStartY = y;
+      const rightEdgeX = pageWidth - marginX;
+
+      // Left: Firm Logo (uploaded/base64/CORS image, or crisp vector monogram fallback)
+      let leftBottomY = headerStartY + 15;
+      let drewLogoImage = false;
+      if (logoAsset) {
+        try {
+          const maxLogoW = 54;
+          const maxLogoH = 18;
+          const ratio = logoAsset.width / Math.max(1, logoAsset.height);
+          let drawW = maxLogoH * ratio;
+          let drawH = maxLogoH;
+          if (drawW > maxLogoW) {
+            drawW = maxLogoW;
+            drawH = maxLogoW / ratio;
+          }
+          doc.addImage(
+            logoAsset.dataUrl,
+            logoAsset.format,
+            marginX,
+            headerStartY,
+            drawW,
+            drawH
+          );
+          leftBottomY = headerStartY + drawH;
+          drewLogoImage = true;
+        } catch {
+          drewLogoImage = false;
+        }
+      }
+      if (!drewLogoImage) {
+        // Crisp vector emblem fallback in brand accent color
+        const badgeW = 24;
+        const badgeH = 13;
+        doc.setFillColor(accentR, accentG, accentB);
+        doc.roundedRect(marginX, headerStartY + 1, badgeW, badgeH, 1.5, 1.5, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(255, 255, 255);
+        const monogram = getFirmMonogram(sanitizePdfText(lh.firmName));
+        doc.text(monogram, marginX + badgeW / 2, headerStartY + 9.2, { align: 'center' });
+        leftBottomY = headerStartY + badgeH + 1;
+      }
+
+      // Right: Firm Name, Department & Contact Details
+      let rightY = headerStartY + 3.6;
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(13.5);
-      doc.setTextColor(15, 118, 110);
-      doc.text('TAX PRACTICE MANAGEMENT SYSTEM', marginX, y + 4);
+      doc.setFontSize(12.5);
+      doc.setTextColor(accentR, accentG, accentB);
+      doc.text(sanitizePdfText(lh.firmName) || 'WANG & PARTNERS PLT', rightEdgeX, rightY, {
+        align: 'right',
+      });
+      rightY += 4.3;
+
+      if (lh.department?.trim()) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.6);
+        doc.setTextColor(30, 41, 59);
+        doc.text(sanitizePdfText(lh.department), rightEdgeX, rightY, { align: 'right' });
+        rightY += 3.7;
+      }
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.2);
+      doc.setFontSize(7.6);
       doc.setTextColor(71, 85, 105);
-      doc.text('Licensed Tax Agents & Corporate Tax Advisory (Malaysia)', marginX, y + 8.8);
 
-      y += 12;
-      doc.setDrawColor(15, 118, 110);
-      doc.setLineWidth(0.7);
-      doc.line(marginX, y, pageWidth - marginX, y);
-      y += 6.5;
+      if (lh.address?.trim()) {
+        const addrLines = wrapPdfTextStrict(doc, lh.address, 106);
+        for (const aLine of addrLines.slice(0, 2)) {
+          doc.text(aLine, rightEdgeX, rightY, { align: 'right' });
+          rightY += 3.3;
+        }
+      }
+      if (contactLines.phoneLine) {
+        doc.text(sanitizePdfText(contactLines.phoneLine), rightEdgeX, rightY, { align: 'right' });
+        rightY += 3.3;
+      }
+      if (contactLines.webLine) {
+        doc.text(sanitizePdfText(contactLines.webLine), rightEdgeX, rightY, { align: 'right' });
+        rightY += 3.3;
+      }
+
+      y = Math.max(leftBottomY, rightY) + 2.2;
+      // Subtle horizontal divider in firm brand accent (#790D16)
+      doc.setDrawColor(accentR, accentG, accentB);
+      doc.setLineWidth(0.55);
+      doc.line(marginX, y, rightEdgeX, y);
+      y += 6.2;
     } else {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`Our Ref: ${refNo}`, marginX, y + 3);
+      doc.setFontSize(8.3);
+      doc.setTextColor(accentR, accentG, accentB);
+      doc.text(
+        sanitizePdfText([lh.firmName, lh.department].filter(Boolean).join(' - ')) ||
+          'WANG & PARTNERS PLT',
+        marginX,
+        y + 3
+      );
       doc.setFont('helvetica', 'normal');
-      doc.text(`${clientName} (YA ${ya})`, pageWidth - marginX, y + 3, { align: 'right' });
-      y += 5.5;
-      doc.setDrawColor(203, 213, 225);
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Ref: ${refNo}  |  ${clientName} (YA ${ya})`, pageWidth - marginX, y + 3, {
+        align: 'right',
+      });
+      y += 5.3;
+      doc.setDrawColor(accentR, accentG, accentB);
       doc.setLineWidth(0.3);
       doc.line(marginX, y, pageWidth - marginX, y);
       y += 6;
@@ -2190,26 +2556,37 @@ function renderFormalTaxLetterToJsPdf(
   }
 
   let rightY = topBlockY;
-  const metaRightX = pageWidth - marginX;
-  const metaRows: Array<[string, string]> = [
-    ['Our Ref:', refNo],
-    ['Date:', dateLabel],
-    ['Client ID:', clientId],
-    ['TIN:', tin],
+  const metaRightX = pageWidth - marginX; // 190mm
+  const metaLabelX = 106; // leaves 8mm gutter after 78mm recipient block (20..98mm)
+  const metaValX = 124; // 18mm dedicated label column (widest label "Client ID:" is ~13.5mm -> guaranteed 4.5mm+ gap)
+  const metaValMaxW = metaRightX - metaValX; // 66mm dedicated left-aligned value column
+  const metaRows: Array<{ label: string; value: string; boldValue?: boolean }> = [
+    { label: 'Our Ref:', value: refNo, boldValue: true },
+    { label: 'Date:', value: dateLabel },
+    { label: 'Client ID:', value: clientId },
+    { label: 'TIN:', value: tin },
   ];
-  if (companyNo) metaRows.push(['Reg. No.:', companyNo]);
-  metaRows.push(['FYE / YA:', `${fye} / YA ${ya}`]);
+  if (companyNo) metaRows.push({ label: 'Reg. No.:', value: companyNo });
+  metaRows.push({ label: 'FYE / YA:', value: `${fye} / YA ${ya}` });
 
-  for (const [k, v] of metaRows) {
+  for (const row of metaRows) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
+    doc.setFontSize(8.0);
     doc.setTextColor(71, 85, 105);
-    doc.text(k, metaRightX - 44, rightY);
-    doc.setFont('helvetica', 'normal');
+    doc.text(row.label, metaLabelX, rightY);
+
+    // Monospace left-aligned value at fixed metaValX:
+    // 1) Mathematically prevents value from ever colliding with "Our Ref:" label
+    // 2) Keeps "I" vs "1" (e.g. CP204I) visually unmistakable and matches Print Preview
+    doc.setFont('courier', row.boldValue ? 'bold' : 'normal');
+    doc.setFontSize(7.8);
     doc.setTextColor(15, 23, 42);
-    const valText = wrapPdfTextStrict(doc, v, 43)[0] || '-';
-    doc.text(valText, metaRightX, rightY, { align: 'right' });
-    rightY += 4.1;
+    const valLines = wrapPdfTextStrict(doc, row.value, metaValMaxW);
+    const safeLines = valLines.length > 0 ? valLines : ['-'];
+    safeLines.forEach((vLine, lIdx) => {
+      doc.text(vLine, metaValX, rightY + lIdx * 3.6);
+    });
+    rightY += Math.max(1, safeLines.length) * 3.6 + 0.6;
   }
 
   y = Math.max(leftY, rightY) + 5;
@@ -2273,23 +2650,45 @@ function renderFormalTaxLetterToJsPdf(
 
   for (let p = startPage; p <= endPage; p += 1) {
     doc.setPage(p);
-    doc.setDrawColor(203, 213, 225);
-    doc.setLineWidth(0.25);
-    doc.line(marginX, pageHeight - 13, pageWidth - marginX, pageHeight - 13);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
-    doc.setTextColor(100, 116, 139);
-    doc.text(
-      `Ref: ${refNo}  |  PIC: ${pic}  |  Private & Confidential`,
-      marginX,
-      pageHeight - 8.5
-    );
-    doc.text(
-      `Page ${p - startPage + 1} of ${letterPageCount}`,
-      pageWidth - marginX,
-      pageHeight - 8.5,
-      { align: 'right' }
-    );
+    if (includeLetterhead) {
+      doc.setDrawColor(accentR, accentG, accentB);
+      doc.setLineWidth(0.32);
+      doc.line(marginX, pageHeight - 15.5, pageWidth - marginX, pageHeight - 15.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(accentR, accentG, accentB);
+      const compactFooter = sanitizePdfText(contactLines.compactFooterLine);
+      if (compactFooter) {
+        doc.text(compactFooter, marginX, pageHeight - 11.6);
+      }
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.1);
+      doc.setTextColor(100, 116, 139);
+      const footerLeftParts = [`Ref: ${refNo}`];
+      if (pic) footerLeftParts.push(`PIC: ${pic}`);
+      footerLeftParts.push('Private & Confidential');
+      doc.text(footerLeftParts.join('  |  '), marginX, pageHeight - 7.8);
+      doc.text(
+        `Page ${p - startPage + 1} of ${letterPageCount}`,
+        pageWidth - marginX,
+        pageHeight - 7.8,
+        { align: 'right' }
+      );
+    } else {
+      // Minimal reference / pagination line only so pre-printed paper footers stay unobstructed
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(148, 163, 184);
+      doc.text(`Ref: ${refNo}`, marginX, pageHeight - 9);
+      doc.text(
+        `Page ${p - startPage + 1} of ${letterPageCount}`,
+        pageWidth - marginX,
+        pageHeight - 9,
+        { align: 'right' }
+      );
+    }
   }
 
   return { startPage, endPage, refNo, pic, clientName };
@@ -2297,18 +2696,23 @@ function renderFormalTaxLetterToJsPdf(
 
 /**
  * Generates and downloads a formal A4 Portrait PDF tax letter using jsPDF with
- * clean WinAnsi/ASCII sanitization, automatic multi-page continuation, and
- * repeating header/footer page numbers.
+ * TJW Group firm letterhead (optional), clean WinAnsi/ASCII sanitization, automatic
+ * multi-page continuation, and repeating header/footer page numbers.
  */
-export function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): void {
+export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): Promise<void> {
   try {
+    const { include, config } = resolveEffectiveLetterhead(payload);
+    const logoAsset = include
+      ? await resolveLogoAssetForPdf(getEffectiveLetterheadLogoSrc(config))
+      : null;
+
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
       format: 'a4',
     });
 
-    const rendered = renderFormalTaxLetterToJsPdf(doc, payload, false);
+    const rendered = renderFormalTaxLetterToJsPdf(doc, payload, false, logoAsset);
 
     const safeFile =
       payload.filename && payload.filename.endsWith('.pdf')
@@ -2328,17 +2732,29 @@ export function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): void 
 
 /**
  * Generates and downloads ONE combined multi-page A4 Portrait PDF containing all
- * selected client letters with clean page breaks and independent per-letter page numbers.
+ * selected client letters with repeating firm letterhead, clean page breaks, and
+ * independent per-letter page numbers.
  */
-export function exportBatchFormalTaxLettersPdf(
+export async function exportBatchFormalTaxLettersPdf(
   payloads: FormalTaxLetterPayload[],
   filename?: string
-): void {
+): Promise<void> {
   if (!payloads.length) {
     showToast('No letters selected to export.', 'warning', 2500);
     return;
   }
   try {
+    // Resolve each unique active logo source once so every client page draws the real logo cleanly
+    const resolvedLogoMap = new Map<string, ResolvedPdfLogoAsset | null>();
+    for (const payload of payloads) {
+      const { include, config } = resolveEffectiveLetterhead(payload);
+      if (!include) continue;
+      const src = getEffectiveLetterheadLogoSrc(config);
+      if (src && !resolvedLogoMap.has(src)) {
+        resolvedLogoMap.set(src, await resolveLogoAssetForPdf(src));
+      }
+    }
+
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
@@ -2346,7 +2762,10 @@ export function exportBatchFormalTaxLettersPdf(
     });
 
     payloads.forEach((payload, idx) => {
-      renderFormalTaxLetterToJsPdf(doc, payload, idx > 0);
+      const { include, config } = resolveEffectiveLetterhead(payload);
+      const src = include ? getEffectiveLetterheadLogoSrc(config) : '';
+      const logoAsset = src ? (resolvedLogoMap.get(src) ?? null) : null;
+      renderFormalTaxLetterToJsPdf(doc, payload, idx > 0, logoAsset);
     });
 
     const today = new Date().toISOString().slice(0, 10);
@@ -2370,6 +2789,11 @@ export function exportBatchFormalTaxLettersPdf(
 }
 
 function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast: boolean): string {
+  const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
+  const accent = /^#[0-9A-Fa-f]{6}$/.test(lh.accentColor || '') ? lh.accentColor : '#790D16';
+  const logoSrc = getEffectiveLetterheadLogoSrc(lh);
+  const contactLines = buildLetterheadContactLines(lh);
+
   const recipientHtml = escapeHtml(payload.recipientName || payload.clientName).replace(
     /\n/g,
     '<br />'
@@ -2380,11 +2804,55 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
     .map((line) => (line.trim() ? `<p>${line}</p>` : '<div class="spacer"></div>'))
     .join('');
 
+  const letterheadHtml = includeLetterhead
+    ? `<div class="letterhead" style="border-bottom-color: ${accent};">
+        <div class="lh-logo">
+          ${
+            logoSrc
+              ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(lh.firmName)}" />`
+              : `<div class="lh-badge" style="background: ${accent};">${escapeHtml(
+                  getFirmMonogram(lh.firmName)
+                )}</div>`
+          }
+        </div>
+        <div class="lh-details">
+          <p class="firm-title" style="color: ${accent};">${escapeHtml(lh.firmName || 'WANG & PARTNERS PLT')}</p>
+          ${lh.department ? `<p class="firm-dept">${escapeHtml(lh.department)}</p>` : ''}
+          ${lh.address ? `<p class="firm-meta">${escapeHtml(lh.address)}</p>` : ''}
+          ${contactLines.phoneLine ? `<p class="firm-meta">${escapeHtml(contactLines.phoneLine)}</p>` : ''}
+          ${contactLines.webLine ? `<p class="firm-meta">${escapeHtml(contactLines.webLine)}</p>` : ''}
+        </div>
+      </div>`
+    : `<div class="preprinted-spacer"></div>`;
+
+  const rawPrintPic = (payload.pic || '').trim();
+  const cleanPrintPic = rawPrintPic && rawPrintPic !== '-' ? rawPrintPic : '';
+  const printFooterLeft = [
+    `Ref: ${payload.referenceNo || '-'}`,
+    cleanPrintPic ? `PIC: ${cleanPrintPic}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const footerHtml = includeLetterhead
+    ? `<div class="footer" style="border-top-color: ${accent};">
+        <div class="footer-firm" style="color: ${accent};">${escapeHtml(
+          contactLines.compactFooterLine
+        )}</div>
+        <div class="footer-meta">
+          <span>${escapeHtml(printFooterLeft)}</span>
+          <span>Private &amp; Confidential</span>
+        </div>
+      </div>`
+    : `<div class="footer footer-minimal">
+        <div class="footer-meta">
+          <span>Ref: ${escapeHtml(payload.referenceNo || '-')}</span>
+          <span></span>
+        </div>
+      </div>`;
+
   return `<article class="letter-sheet${isLast ? ' letter-sheet-last' : ''}">
-    <div class="letterhead">
-      <p class="firm-title">TAX PRACTICE MANAGEMENT SYSTEM</p>
-      <p class="firm-sub">Licensed Tax Agents &amp; Corporate Tax Advisory (Malaysia)</p>
-    </div>
+    ${letterheadHtml}
     <div class="meta-grid">
       <div class="recipient">
         <div class="recipient-name">${recipientHtml}</div>
@@ -2400,10 +2868,7 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
     </div>
     <div class="subject">RE: ${escapeHtml(payload.subject || '')}</div>
     <div class="body">${bodyHtml}</div>
-    <div class="footer">
-      <span>Ref: ${escapeHtml(payload.referenceNo || '-')} | PIC: ${escapeHtml(payload.pic || '-')}</span>
-      <span>Private &amp; Confidential</span>
-    </div>
+    ${footerHtml}
   </article>`;
 }
 
@@ -2421,13 +2886,13 @@ function buildFormalTaxLettersPrintDocument(
   <meta charset="utf-8" />
   <title>${escapeHtml(docTitle)}</title>
   <style>
-    @page { size: A4 portrait; margin: 18mm 20mm; }
+    @page { size: A4 portrait; margin: 16mm 20mm; }
     * { box-sizing: border-box; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif;
       color: #0f172a;
-      font-size: 10.5pt;
-      line-height: 1.5;
+      font-size: 10pt;
+      line-height: 1.48;
       margin: 0;
       padding: 0;
     }
@@ -2440,70 +2905,118 @@ function buildFormalTaxLettersPrintDocument(
       break-after: auto;
     }
     .letterhead {
-      border-bottom: 2px solid #0f766e;
-      padding-bottom: 8px;
-      margin-bottom: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 1.8px solid #790D16;
+      padding-bottom: 10px;
+      margin-bottom: 16px;
+    }
+    .lh-logo {
+      flex: 0 0 auto;
+      max-width: 190px;
+    }
+    .lh-logo img {
+      max-height: 56px;
+      max-width: 190px;
+      object-fit: contain;
+      display: block;
+    }
+    .lh-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 14px;
+      border-radius: 4px;
+      color: #fff;
+      font-weight: 700;
+      font-size: 12pt;
+    }
+    .lh-details {
+      flex: 1;
+      text-align: right;
     }
     .firm-title {
-      font-size: 14pt;
+      font-size: 13.5pt;
       font-weight: 700;
-      color: #0f766e;
+      color: #790D16;
       margin: 0;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.01em;
     }
-    .firm-sub {
-      font-size: 8.5pt;
+    .firm-dept {
+      font-size: 9pt;
+      font-weight: 600;
+      color: #1e293b;
+      margin: 1px 0 3px 0;
+    }
+    .firm-meta {
+      font-size: 7.8pt;
       color: #475569;
-      margin: 2px 0 0 0;
+      margin: 1px 0 0 0;
+      line-height: 1.35;
+    }
+    .preprinted-spacer {
+      height: 26mm;
     }
     .meta-grid {
       display: flex;
       justify-content: space-between;
       gap: 20px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
     .recipient {
       flex: 1;
-      font-size: 10pt;
+      font-size: 9.8pt;
     }
     .recipient-name {
       font-weight: 700;
       margin-bottom: 3px;
     }
     .meta-box {
-      width: 220px;
-      font-size: 9pt;
+      width: 260px;
+      font-size: 8.6pt;
     }
     .meta-row {
       display: flex;
       justify-content: space-between;
-      gap: 8px;
+      gap: 10px;
       margin-bottom: 2px;
     }
-    .meta-k { color: #64748b; font-weight: 600; }
-    .meta-v { color: #0f172a; text-align: right; font-family: ui-monospace, monospace; }
+    .meta-k { color: #64748b; font-weight: 600; white-space: nowrap; }
+    .meta-v { color: #0f172a; text-align: right; font-family: ui-monospace, monospace; word-break: break-word; }
     .subject {
       font-weight: 700;
-      font-size: 10.5pt;
+      font-size: 10.2pt;
       border-bottom: 1px solid #0f172a;
       padding-bottom: 4px;
-      margin-bottom: 14px;
+      margin-bottom: 13px;
     }
     .body p {
       margin: 0 0 4px 0;
       white-space: pre-wrap;
     }
     .body .spacer {
-      height: 10px;
+      height: 9px;
     }
     .footer {
       margin-top: 24px;
-      border-top: 1px solid #cbd5e1;
+      border-top: 1.2px solid #790D16;
       padding-top: 6px;
-      font-size: 8pt;
+      font-size: 7.6pt;
       color: #64748b;
+    }
+    .footer-firm {
+      font-weight: 600;
+      margin-bottom: 2px;
+    }
+    .footer-meta {
       display: flex;
       justify-content: space-between;
+    }
+    .footer-minimal {
+      border-top: none;
+      color: #94a3b8;
     }
   </style>
 </head>

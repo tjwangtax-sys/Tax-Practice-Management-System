@@ -129,9 +129,23 @@ const AppWorkspace: React.FC = () => {
       case 'tax-payment-monitor':
         return <TaxPaymentMonitorView initialFilter={navPreset} />;
       case 'correspondence':
-        return <CorrespondenceView initialSubView="register" />;
+        return (
+          <CorrespondenceView
+            activeSubView="register"
+            onSubViewChange={(next) =>
+              handleSelectRoute(next === 'letters' ? 'letters' : 'correspondence')
+            }
+          />
+        );
       case 'letters':
-        return <CorrespondenceView initialSubView="letters" />;
+        return (
+          <CorrespondenceView
+            activeSubView="letters"
+            onSubViewChange={(next) =>
+              handleSelectRoute(next === 'letters' ? 'letters' : 'correspondence')
+            }
+          />
+        );
       case 'work-done-finance':
         return <WorkDoneFinanceView />;
       case 'basic-reports':

@@ -7,6 +7,287 @@ import {
 } from '../../types/tpms';
 import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 
+// =============================================================================
+// Shared Firm Letterhead Configuration (No Firestore Queries — Local Preference)
+// =============================================================================
+export interface FirmLetterheadConfig {
+  firmName: string;
+  department: string;
+  tagline: string;
+  logoUrl: string;
+  uploadedLogoDataUrl: string;
+  address: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  website: string;
+  accentColor: string;
+}
+
+export const DEFAULT_FIRM_LETTERHEAD: FirmLetterheadConfig = {
+  firmName: 'WANG & PARTNERS PLT',
+  department: '',
+  tagline: 'Licensed Tax Agents & Corporate Tax Advisory (Malaysia)',
+  logoUrl: 'https://tjwang.com.my/assets/TJW-Logo-50thAnniversary.png',
+  uploadedLogoDataUrl: '',
+  address: 'No 24, Jalan Sulam, Taman Sentosa, 80150 Johor Bahru, Johor.',
+  phone: '',
+  whatsapp: '+6010-941 3963',
+  email: 'tax@tjwang.com.my',
+  website: 'www.tjwang.com.my',
+  accentColor: '#790D16',
+};
+
+const LETTERHEAD_STORAGE_KEY = 'tpms_firm_letterhead_v1';
+
+// Module-level in-memory fallback so uploaded base64 logos stay active across modal switches
+// even if browser localStorage quota is constrained (zero extra Firestore queries).
+let inMemoryLetterheadCache: FirmLetterheadConfig | null = null;
+
+function normalizeLoadedLetterhead(parsed: Partial<FirmLetterheadConfig>): FirmLetterheadConfig {
+  const rawFirmName =
+    typeof parsed.firmName === 'string' && parsed.firmName.trim()
+      ? parsed.firmName
+      : DEFAULT_FIRM_LETTERHEAD.firmName;
+  const rawDepartment =
+    typeof parsed.department === 'string'
+      ? parsed.department
+      : DEFAULT_FIRM_LETTERHEAD.department;
+  const rawAddress =
+    typeof parsed.address === 'string' ? parsed.address : DEFAULT_FIRM_LETTERHEAD.address;
+  const rawPhone =
+    typeof parsed.phone === 'string' ? parsed.phone : DEFAULT_FIRM_LETTERHEAD.phone;
+  const rawWhatsapp =
+    typeof parsed.whatsapp === 'string' ? parsed.whatsapp : DEFAULT_FIRM_LETTERHEAD.whatsapp;
+
+  // Gracefully replace earlier placeholder/old default values with current defaults while preserving custom edits
+  const migratedFirmName =
+    rawFirmName.trim() === 'TJW Group' ? DEFAULT_FIRM_LETTERHEAD.firmName : rawFirmName;
+  const migratedDepartment =
+    rawFirmName.trim() === 'TJW Group' && rawDepartment.trim() === 'Tax Department'
+      ? ''
+      : rawDepartment;
+  const migratedAddress =
+    rawAddress.trim() === 'Kuala Lumpur, Malaysia' ||
+    rawAddress.trim() === 'Johor Bahru, Johor, Malaysia'
+      ? DEFAULT_FIRM_LETTERHEAD.address
+      : rawAddress;
+  const migratedPhone = rawPhone.trim() === '+603-2141 0000' ? '' : rawPhone;
+  const migratedWhatsapp =
+    rawWhatsapp.trim() === '+6012-000 0000' || rawWhatsapp.trim() === '+6017-705 2152'
+      ? DEFAULT_FIRM_LETTERHEAD.whatsapp
+      : rawWhatsapp;
+
+  return {
+    firmName: migratedFirmName,
+    department: migratedDepartment,
+    tagline:
+      typeof parsed.tagline === 'string' ? parsed.tagline : DEFAULT_FIRM_LETTERHEAD.tagline,
+    logoUrl:
+      typeof parsed.logoUrl === 'string' ? parsed.logoUrl : DEFAULT_FIRM_LETTERHEAD.logoUrl,
+    uploadedLogoDataUrl:
+      typeof parsed.uploadedLogoDataUrl === 'string' &&
+      parsed.uploadedLogoDataUrl.trim().startsWith('data:image/')
+        ? parsed.uploadedLogoDataUrl.trim()
+        : '',
+    address: migratedAddress,
+    phone: migratedPhone,
+    whatsapp: migratedWhatsapp,
+    email: typeof parsed.email === 'string' ? parsed.email : DEFAULT_FIRM_LETTERHEAD.email,
+    website:
+      typeof parsed.website === 'string' ? parsed.website : DEFAULT_FIRM_LETTERHEAD.website,
+    accentColor:
+      typeof parsed.accentColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(parsed.accentColor)
+        ? parsed.accentColor
+        : DEFAULT_FIRM_LETTERHEAD.accentColor,
+  };
+}
+
+export function loadFirmLetterheadConfig(): FirmLetterheadConfig {
+  if (inMemoryLetterheadCache) {
+    return { ...inMemoryLetterheadCache };
+  }
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...DEFAULT_FIRM_LETTERHEAD };
+    }
+    const raw = window.localStorage.getItem(LETTERHEAD_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_FIRM_LETTERHEAD };
+    const parsed = JSON.parse(raw) as Partial<FirmLetterheadConfig>;
+    const normalized = normalizeLoadedLetterhead(parsed);
+    inMemoryLetterheadCache = normalized;
+    return { ...normalized };
+  } catch {
+    return { ...DEFAULT_FIRM_LETTERHEAD };
+  }
+}
+
+export function saveFirmLetterheadConfig(config: FirmLetterheadConfig): void {
+  const clean: FirmLetterheadConfig = {
+    ...config,
+    uploadedLogoDataUrl:
+      config.uploadedLogoDataUrl && config.uploadedLogoDataUrl.trim().startsWith('data:image/')
+        ? config.uploadedLogoDataUrl.trim()
+        : '',
+  };
+  inMemoryLetterheadCache = clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LETTERHEAD_STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Keep inMemoryLetterheadCache active even if localStorage quota is exceeded
+  }
+}
+
+export function resetFirmLetterheadConfig(): FirmLetterheadConfig {
+  inMemoryLetterheadCache = { ...DEFAULT_FIRM_LETTERHEAD };
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LETTERHEAD_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+  return { ...DEFAULT_FIRM_LETTERHEAD };
+}
+
+export function getEffectiveLetterheadLogoSrc(config: FirmLetterheadConfig): string {
+  const uploaded = (config.uploadedLogoDataUrl || '').trim();
+  if (uploaded.startsWith('data:image/')) {
+    return uploaded;
+  }
+  return (config.logoUrl || '').trim();
+}
+
+export function isBase64DataImageUrl(src?: string | null): boolean {
+  return typeof src === 'string' && src.trim().startsWith('data:image/');
+}
+
+export function getFirmMonogram(firmName?: string | null): string {
+  const cleaned = (firmName || '').trim();
+  if (!cleaned) return 'W&P';
+  const initials = cleaned
+    .split(/\s+/)
+    .map((w) => w[0] || '')
+    .join('')
+    .slice(0, 4)
+    .toUpperCase();
+  return initials || 'W&P';
+}
+
+/**
+ * Converts any uploaded image file (PNG, JPG, WEBP, SVG, GIF) into a compact,
+ * PDF-ready base64 data URL (PNG with transparency preserved, or JPEG fallback if large)
+ * sized crisply for A4 letterhead headers and safe localStorage persistence.
+ */
+export async function convertLogoFileToBase64DataUrl(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      if (res.startsWith('data:image/')) resolve(res);
+      else reject(new Error('Selected file could not be read as an image.'));
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected logo image.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof window === 'undefined' || typeof Image === 'undefined') {
+    return rawDataUrl;
+  }
+
+  // Rasterize & resize via offscreen canvas so WEBP/SVG/large PNGs become crisp jsPDF-native PNG/JPEG
+  try {
+    const normalized = await new Promise<string>((resolve, reject) => {
+      const img = new Image();
+      const timer = window.setTimeout(() => reject(new Error('Logo decode timeout')), 5000);
+      img.onload = () => {
+        window.clearTimeout(timer);
+        try {
+          const naturalW = img.naturalWidth || img.width;
+          const naturalH = img.naturalHeight || img.height;
+          if (!naturalW || !naturalH) {
+            reject(new Error('Invalid image dimensions'));
+            return;
+          }
+          const maxW = 640;
+          const maxH = 240;
+          const scale = Math.min(1, maxW / naturalW, maxH / naturalH);
+          const targetW = Math.max(1, Math.round(naturalW * scale));
+          const targetH = Math.max(1, Math.round(naturalH * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas context unavailable'));
+            return;
+          }
+          ctx.clearRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          const pngUrl = canvas.toDataURL('image/png');
+          // If PNG is compact enough for localStorage & multi-page batch PDFs, keep lossless transparency
+          if (pngUrl.length <= 420_000) {
+            resolve(pngUrl);
+            return;
+          }
+
+          // Otherwise compress cleanly onto a white background as high-quality JPEG
+          const jpgCanvas = document.createElement('canvas');
+          jpgCanvas.width = targetW;
+          jpgCanvas.height = targetH;
+          const jCtx = jpgCanvas.getContext('2d');
+          if (jCtx) {
+            jCtx.fillStyle = '#FFFFFF';
+            jCtx.fillRect(0, 0, targetW, targetH);
+            jCtx.drawImage(img, 0, 0, targetW, targetH);
+            resolve(jpgCanvas.toDataURL('image/jpeg', 0.9));
+            return;
+          }
+          resolve(pngUrl);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('Failed to decode uploaded logo image'));
+      };
+      img.src = rawDataUrl;
+    });
+
+    if (normalized.startsWith('data:image/')) {
+      return normalized;
+    }
+  } catch {
+    // Fall back to original data URL if already PNG or JPEG
+    if (
+      rawDataUrl.startsWith('data:image/png') ||
+      rawDataUrl.startsWith('data:image/jpeg') ||
+      rawDataUrl.startsWith('data:image/jpg')
+    ) {
+      return rawDataUrl;
+    }
+  }
+
+  return rawDataUrl;
+}
+
+export function hexToRgbTuple(hex?: string | null): [number, number, number] {
+  const clean = (hex || '').trim().replace(/^#/, '');
+  if (/^[0-9A-Fa-f]{6}$/.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return [121, 13, 22]; // #790D16
+}
+
 export interface LetterTemplateContext {
   client: ClientRecord | null;
   job: TaxJob | null;

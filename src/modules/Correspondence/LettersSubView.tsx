@@ -62,7 +62,7 @@ import {
 } from '../../lib/letterFileStore';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
-import { formatClientFyeDisplay } from './letterTemplates';
+import { formatClientFyeDisplay, loadFirmLetterheadConfig } from './letterTemplates';
 import { GenerateLetterModal } from './GenerateLetterModal';
 import { UploadLetterModal } from './UploadLetterModal';
 import { BatchGenerateLettersModal } from './BatchGenerateLettersModal';
@@ -152,7 +152,7 @@ export const LettersSubView: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [letterTypeFilter, setLetterTypeFilter] = useState('');
-  const [directionFilter, setDirectionFilter] = useState<'' | LetterDirection>('');
+  const [directionFilter, setDirectionFilter] = useState<'' | LetterDirection>('Generated');
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -388,7 +388,7 @@ export const LettersSubView: React.FC = () => {
       companyNo: matchedClient?.companyNo || '',
       fye: formatClientFyeDisplay(matchedClient?.fye),
       ya: r.ya || '-',
-      pic: r.pic || matchedClient?.taxPic || '-',
+      pic: (r.pic || matchedClient?.taxPic || '').trim(),
       templateName: r.letterTemplateName || r.letterType,
       recipientName: r.recipientName || r.clientName,
       recipientAddress:
@@ -398,6 +398,8 @@ export const LettersSubView: React.FC = () => {
         '',
       subject: r.letterSubject,
       body: r.letterBody || r.detailedInformation || '',
+      includeLetterhead: true,
+      letterhead: loadFirmLetterheadConfig(),
     };
   };
 
@@ -1067,7 +1069,7 @@ export const LettersSubView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  exportFormalTaxLetterPdf(buildPayloadFromRecord(r))
+                                  void exportFormalTaxLetterPdf(buildPayloadFromRecord(r))
                                 }
                                 className="p-1 rounded text-rose-600 hover:text-rose-800 hover:bg-rose-50"
                                 title="Export Letter PDF"

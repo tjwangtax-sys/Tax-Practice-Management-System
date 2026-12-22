@@ -640,19 +640,33 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
 // =============================================================================
 // Correspondence & Letters Main View
 // =============================================================================
+export type CorrespondenceSubView = 'register' | 'letters';
+
 export interface CorrespondenceViewProps {
-  initialSubView?: 'register' | 'letters';
+  activeSubView?: CorrespondenceSubView;
+  onSubViewChange?: (subView: CorrespondenceSubView) => void;
+  /** Optional fallback when rendered uncontrolled */
+  initialSubView?: CorrespondenceSubView;
 }
 
 export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
+  activeSubView,
+  onSubViewChange,
   initialSubView = 'register',
 }) => {
   const { isReadOnly, hasFullOperationalAccess } = useAuth();
-  const [subView, setSubView] = useState<'register' | 'letters'>(initialSubView);
+  const [internalSubView, setInternalSubView] = useState<CorrespondenceSubView>(
+    activeSubView ?? initialSubView
+  );
 
-  useEffect(() => {
-    setSubView(initialSubView);
-  }, [initialSubView]);
+  // When controlled by App routing (`activeSubView`), use it as the single source of truth
+  // so sidebar highlights and in-page sub-tabs can never drift out of sync.
+  const subView: CorrespondenceSubView = activeSubView ?? internalSubView;
+
+  const handleSelectSubView = (next: CorrespondenceSubView) => {
+    setInternalSubView(next);
+    onSubViewChange?.(next);
+  };
   const {
     clients,
     correspondenceRecords,
@@ -1023,7 +1037,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2 no-print">
         <button
           type="button"
-          onClick={() => setSubView('register')}
+          onClick={() => handleSelectSubView('register')}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
             subView === 'register'
               ? 'bg-teal-700 text-white border-teal-700'
@@ -1043,7 +1057,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setSubView('letters')}
+          onClick={() => handleSelectSubView('letters')}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
             subView === 'letters'
               ? 'bg-teal-700 text-white border-teal-700'

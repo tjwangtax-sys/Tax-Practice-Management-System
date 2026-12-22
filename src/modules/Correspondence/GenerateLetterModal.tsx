@@ -40,11 +40,16 @@ import {
 import { showToast } from '../../lib/toast';
 import {
   buildSuggestedLetterRefNo,
+  FirmLetterheadConfig,
   formatClientFyeDisplay,
   formatRmAmount,
+  getEffectiveLetterheadLogoSrc,
+  getFirmMonogram,
   getLetterTemplateByKey,
   LETTER_TEMPLATES,
+  loadFirmLetterheadConfig,
 } from './letterTemplates';
+import { LetterheadControlBar } from './LetterheadControlBar';
 
 interface GenerateLetterModalProps {
   open: boolean;
@@ -89,6 +94,11 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const [letterSubject, setLetterSubject] = useState('');
   const [letterBody, setLetterBody] = useState('');
   const [remarks, setRemarks] = useState('');
+  const [includeLetterhead, setIncludeLetterhead] = useState<boolean>(true);
+  const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(() =>
+    loadFirmLetterheadConfig()
+  );
+  const [previewLogoError, setPreviewLogoError] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -180,6 +190,9 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     if (!open) return;
     setError(null);
     setViewMode('edit');
+    setIncludeLetterhead(true);
+    setLetterheadConfig(loadFirmLetterheadConfig());
+    setPreviewLogoError(false);
     const today = new Date().toISOString().slice(0, 10);
     if (editing) {
       setTemplateKey(editing.letterTemplateKey || LETTER_TEMPLATES[0].key);
@@ -270,12 +283,14 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     companyNo: selectedClient?.companyNo || '',
     fye: formatClientFyeDisplay(selectedClient?.fye || selectedJob?.fye || matchedCp204?.fye),
     ya: ya || '-',
-    pic: pic || selectedClient?.taxPic || '-',
+    pic: (pic || selectedClient?.taxPic || '').trim(),
     templateName: activeTemplate.name,
     recipientName: recipientName.trim() || selectedClient?.clientName || clientName || 'Recipient',
     recipientAddress: recipientAddress.trim(),
     subject: letterSubject.trim() || activeTemplate.name,
     body: letterBody,
+    includeLetterhead,
+    letterhead: letterheadConfig,
   });
 
   const handleSave = async (andExportPdf: boolean) => {
@@ -328,7 +343,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       );
 
       if (andExportPdf) {
-        exportFormalTaxLetterPdf(buildLetterPayload());
+        await exportFormalTaxLetterPdf(buildLetterPayload());
       }
       showToast(
         editing ? 'Generated letter updated in register.' : 'Generated letter logged to register.',
@@ -424,6 +439,17 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
               </div>
             </div>
           )}
+
+          <LetterheadControlBar
+            includeLetterhead={includeLetterhead}
+            onToggleInclude={setIncludeLetterhead}
+            config={letterheadConfig}
+            onChangeConfig={(next) => {
+              setPreviewLogoError(false);
+              setLetterheadConfig(next);
+            }}
+            disabled={saving}
+          />
 
           {viewMode === 'edit' ? (
             <>
@@ -723,66 +749,157 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           ) : (
             /* Live Formal Letter Print Preview */
             <div className="bg-slate-100/80 border border-slate-200 rounded-lg p-5 flex justify-center">
-              <div className="bg-white border border-slate-300 shadow-sm w-full max-w-[720px] p-8 sm:p-10 text-slate-900 space-y-5">
-                <div className="border-b-2 border-teal-700 pb-2.5">
-                  <div className="font-display font-bold text-base text-teal-800 tracking-tight">
-                    TAX PRACTICE MANAGEMENT SYSTEM
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Licensed Tax Agents &amp; Corporate Tax Advisory (Malaysia)
-                  </div>
-                </div>
+              {(() => {
+                const lh = letterheadConfig;
+                const accent = lh.accentColor || '#790D16';
+                const logoSrc = getEffectiveLetterheadLogoSrc(lh);
+                const telLine = [
+                  lh.phone?.trim() ? `Tel: ${lh.phone.trim()}` : '',
+                  lh.whatsapp?.trim() ? `WhatsApp: ${lh.whatsapp.trim()}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                const webLine = [lh.email?.trim(), lh.website?.trim()].filter(Boolean).join(' · ');
+                const compactFooterLine = [
+                  lh.firmName?.trim(),
+                  lh.department?.trim(),
+                  lh.phone?.trim() ? `Tel: ${lh.phone.trim()}` : '',
+                  lh.whatsapp?.trim() ? `WhatsApp: ${lh.whatsapp.trim()}` : '',
+                  lh.email?.trim(),
+                  lh.website?.trim(),
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                const resolvedPreviewPic = (pic || selectedClient?.taxPic || '').trim();
+                const previewFooterMeta = [
+                  `Ref: ${referenceNo || '—'}`,
+                  resolvedPreviewPic ? `PIC: ${resolvedPreviewPic}` : '',
+                  'Private & Confidential',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
 
-                <div className="flex flex-col sm:flex-row sm:justify-between gap-4 text-xs">
-                  <div className="space-y-0.5 max-w-sm">
-                    <div className="font-bold whitespace-pre-line">
-                      {recipientName || selectedClient?.clientName || '[Recipient]'}
+                return (
+                  <div className="bg-white border border-slate-300 shadow-sm w-full max-w-[720px] p-8 sm:p-10 text-slate-900 space-y-5">
+                    {includeLetterhead ? (
+                      <div
+                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3"
+                        style={{ borderBottom: `2px solid ${accent}` }}
+                      >
+                        <div className="shrink-0">
+                          {logoSrc && !previewLogoError ? (
+                            <img
+                              src={logoSrc}
+                              alt={`${lh.firmName} Logo`}
+                              onError={() => setPreviewLogoError(true)}
+                              className="max-h-14 max-w-[190px] object-contain"
+                            />
+                          ) : (
+                            <div
+                              className="inline-flex items-center justify-center px-3.5 py-2 rounded font-display font-bold text-sm text-white tracking-wider"
+                              style={{ backgroundColor: accent }}
+                            >
+                              {getFirmMonogram(lh.firmName)}
+                            </div>
+                          )}
+                        </div>
+                        <div className="sm:text-right space-y-0.5">
+                          <div
+                            className="font-display font-bold text-base tracking-tight"
+                            style={{ color: accent }}
+                          >
+                            {lh.firmName || 'WANG & PARTNERS PLT'}
+                          </div>
+                          {lh.department && (
+                            <div className="text-xs font-semibold text-slate-800">
+                              {lh.department}
+                            </div>
+                          )}
+                          {lh.address && (
+                            <div className="text-[10.5px] text-slate-500">{lh.address}</div>
+                          )}
+                          {telLine && (
+                            <div className="text-[10.5px] text-slate-500">{telLine}</div>
+                          )}
+                          {webLine && (
+                            <div className="text-[10.5px] text-slate-500">{webLine}</div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="h-20 border border-dashed border-slate-300 rounded bg-slate-50/70 flex items-center justify-center text-[11px] text-slate-400">
+                        Pre-printed letterhead paper area (blank space reserved on Print / PDF)
+                      </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-4 text-xs">
+                      <div className="space-y-0.5 max-w-sm">
+                        <div className="font-bold whitespace-pre-line">
+                          {recipientName || selectedClient?.clientName || '[Recipient]'}
+                        </div>
+                        <div className="text-slate-600 whitespace-pre-line">
+                          {recipientAddress || '[Address]'}
+                        </div>
+                      </div>
+                      <div className="text-[11px] space-y-1 min-w-[245px]">
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 font-medium whitespace-nowrap">Our Ref:</span>
+                          <span className="font-mono font-semibold text-right break-all">{referenceNo || '—'}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 font-medium">Date:</span>
+                          <span className="font-mono">{formatDateDDMMYYYY(letterDate)}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 font-medium">Client ID:</span>
+                          <span className="font-mono">{selectedClient?.clientId || clientId || '—'}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 font-medium">TIN:</span>
+                          <span className="font-mono">{selectedClient?.tin || '—'}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 font-medium">FYE / YA:</span>
+                          <span className="font-mono">
+                            {fyeDisplay} / YA {ya || '—'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-slate-600 whitespace-pre-line">
-                      {recipientAddress || '[Address]'}
+
+                    <div className="font-bold text-xs uppercase border-b border-slate-800 pb-1.5">
+                      RE: {letterSubject || '[Letter Subject]'}
                     </div>
+
+                    <div className="text-xs leading-relaxed whitespace-pre-wrap text-slate-800 min-h-[220px]">
+                      {letterBody}
+                    </div>
+
+                    {includeLetterhead ? (
+                      <div
+                        className="pt-2.5 space-y-0.5"
+                        style={{ borderTop: `1.5px solid ${accent}` }}
+                      >
+                        <div
+                          className="text-[10px] font-semibold"
+                          style={{ color: accent }}
+                        >
+                          {compactFooterLine}
+                        </div>
+                        <div className="flex justify-between text-[10px] text-slate-400">
+                          <span>{previewFooterMeta}</span>
+                          <span>Page 1 of 1</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="pt-3 flex justify-between text-[10px] text-slate-400">
+                        <span>Ref: {referenceNo || '—'}</span>
+                        <span>Page 1 of 1</span>
+                      </div>
+                    )}
                   </div>
-                  <div className="text-[11px] space-y-1 min-w-[205px]">
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 font-medium">Our Ref:</span>
-                      <span className="font-mono font-semibold">{referenceNo || '—'}</span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 font-medium">Date:</span>
-                      <span className="font-mono">{formatDateDDMMYYYY(letterDate)}</span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 font-medium">Client ID:</span>
-                      <span className="font-mono">{selectedClient?.clientId || clientId || '—'}</span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 font-medium">TIN:</span>
-                      <span className="font-mono">{selectedClient?.tin || '—'}</span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 font-medium">FYE / YA:</span>
-                      <span className="font-mono">
-                        {fyeDisplay} / YA {ya || '—'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="font-bold text-xs uppercase border-b border-slate-800 pb-1.5">
-                  RE: {letterSubject || '[Letter Subject]'}
-                </div>
-
-                <div className="text-xs leading-relaxed whitespace-pre-wrap text-slate-800 min-h-[220px]">
-                  {letterBody}
-                </div>
-
-                <div className="pt-4 border-t border-slate-200 flex justify-between text-[10px] text-slate-400">
-                  <span>
-                    Ref: {referenceNo || '—'} · PIC: {pic || '—'}
-                  </span>
-                  <span>Private &amp; Confidential</span>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -800,7 +917,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => exportFormalTaxLetterPdf(buildLetterPayload())}
+              onClick={() => void exportFormalTaxLetterPdf(buildLetterPayload())}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-md hover:bg-rose-50"
             >
               <Download className="w-3.5 h-3.5" />

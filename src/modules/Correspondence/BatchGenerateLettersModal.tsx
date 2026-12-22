@@ -38,10 +38,15 @@ import { showToast } from '../../lib/toast';
 import { generateNextSequentialId } from '../CP204/cp204Utils';
 import {
   buildSuggestedLetterRefNo,
+  FirmLetterheadConfig,
   formatClientFyeDisplay,
+  getEffectiveLetterheadLogoSrc,
+  getFirmMonogram,
   getLetterTemplateByKey,
   LETTER_TEMPLATES,
+  loadFirmLetterheadConfig,
 } from './letterTemplates';
+import { LetterheadControlBar } from './LetterheadControlBar';
 
 interface BatchGenerateLettersModalProps {
   open: boolean;
@@ -121,6 +126,11 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   );
   const [commonRemarks, setCommonRemarks] = useState<string>('');
   const [includeRemarksInBody, setIncludeRemarksInBody] = useState<boolean>(false);
+  const [includeLetterhead, setIncludeLetterhead] = useState<boolean>(true);
+  const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(() =>
+    loadFirmLetterheadConfig()
+  );
+  const [previewLogoError, setPreviewLogoError] = useState<boolean>(false);
 
   // Step 2: Checklist filters & selection
   const [clientSearch, setClientSearch] = useState<string>('');
@@ -158,6 +168,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setPeriodLabel('');
     setCommonRemarks('');
     setIncludeRemarksInBody(false);
+    setIncludeLetterhead(true);
+    setLetterheadConfig(loadFirmLetterheadConfig());
+    setPreviewLogoError(false);
     setLogToRegister(!isReadOnly);
     setActionStatus('Completed');
   }, [open, isReadOnly]);
@@ -344,12 +357,14 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         companyNo: client.companyNo || '',
         fye: formatClientFyeDisplay(client.fye || matchedCp204?.fye || matchedJob?.fye),
         ya: ya.trim() || '-',
-        pic: resolvedPic || '-',
+        pic: resolvedPic,
         templateName: activeTemplate.shortLabel || activeTemplate.name,
         recipientName: rendered.recipientName,
         recipientAddress: rendered.recipientAddress,
         subject: rendered.subject,
         body: rendered.body,
+        includeLetterhead,
+        letterhead: letterheadConfig,
       };
 
       list.push({
@@ -374,6 +389,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     periodLabel,
     commonRemarks,
     includeRemarksInBody,
+    includeLetterhead,
+    letterheadConfig,
   ]);
 
   // Signature to guard against accidental duplicate register logging for the exact same batch
@@ -530,7 +547,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       const ok = await persistBatchToRegister();
       if (!ok) return;
     }
-    exportBatchFormalTaxLettersPdf(preparedLetters.map((p) => p.payload));
+    await exportBatchFormalTaxLettersPdf(preparedLetters.map((p) => p.payload));
   };
 
   const handlePrintCombined = async () => {
@@ -695,6 +712,17 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                 </label>
               </div>
             </div>
+
+            <LetterheadControlBar
+              includeLetterhead={includeLetterhead}
+              onToggleInclude={setIncludeLetterhead}
+              config={letterheadConfig}
+              onChangeConfig={(next) => {
+                setPreviewLogoError(false);
+                setLetterheadConfig(next);
+              }}
+              disabled={isBusy}
+            />
           </section>
 
           {/* STEP 2: Searchable Client Checklist with Quick Filters */}
@@ -1067,7 +1095,66 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   </select>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2 max-h-[240px] overflow-y-auto">
+                <div className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5 max-h-[280px] overflow-y-auto">
+                  {includeLetterhead ? (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 pb-2"
+                      style={{ borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}` }}
+                    >
+                      <div className="shrink-0">
+                        {getEffectiveLetterheadLogoSrc(letterheadConfig) && !previewLogoError ? (
+                          <img
+                            src={getEffectiveLetterheadLogoSrc(letterheadConfig)}
+                            alt={`${letterheadConfig.firmName} Logo`}
+                            onError={() => setPreviewLogoError(true)}
+                            className="max-h-9 max-w-[130px] object-contain"
+                          />
+                        ) : (
+                          <span
+                            className="inline-block px-2 py-0.5 rounded text-white font-bold text-[10px]"
+                            style={{ backgroundColor: letterheadConfig.accentColor || '#790D16' }}
+                          >
+                            {getFirmMonogram(letterheadConfig.firmName)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-right leading-tight">
+                        <div
+                          className="font-display font-bold text-xs"
+                          style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                        >
+                          {letterheadConfig.firmName}
+                        </div>
+                        {letterheadConfig.department && (
+                          <div className="text-[10px] font-semibold text-slate-700">
+                            {letterheadConfig.department}
+                          </div>
+                        )}
+                        {letterheadConfig.address && (
+                          <div className="text-[9.5px] text-slate-500">
+                            {letterheadConfig.address}
+                          </div>
+                        )}
+                        <div className="text-[9.5px] text-slate-500">
+                          {[
+                            letterheadConfig.phone?.trim() ? `Tel: ${letterheadConfig.phone.trim()}` : '',
+                            letterheadConfig.whatsapp?.trim()
+                              ? `WhatsApp: ${letterheadConfig.whatsapp.trim()}`
+                              : '',
+                            letterheadConfig.email,
+                            letterheadConfig.website,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="py-2 px-3 rounded border border-dashed border-slate-300 bg-slate-50 text-center text-[10px] text-slate-400">
+                      Pre-printed letterhead paper mode — digital header &amp; firm footer omitted
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-slate-200">
                     <div className="whitespace-pre-line">
                       <div className="font-bold text-slate-900">
@@ -1095,6 +1182,22 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   <div className="whitespace-pre-wrap leading-relaxed text-slate-700">
                     {activeSampleLetter.rendered.body}
                   </div>
+                  {includeLetterhead && (
+                    <div
+                      className="pt-1.5 text-[9.5px] flex justify-between text-slate-500"
+                      style={{ borderTop: `1px solid ${letterheadConfig.accentColor || '#790D16'}` }}
+                    >
+                      <span
+                        className="font-semibold"
+                        style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                      >
+                        {[letterheadConfig.firmName, letterheadConfig.department]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      <span>Ref: {activeSampleLetter.refNo} · Page 1 of 1</span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
