@@ -1,14 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   FileText,
-  Upload,
   Printer,
   Download,
   ExternalLink,
   Check,
   X,
   Pencil,
-  Paperclip,
   AlertTriangle,
   ArrowUpRight,
   ArrowDownLeft,
@@ -53,18 +51,14 @@ import {
   getClientNameHighlightClassByLookup,
   isExcludedComplianceClientStatus,
 } from '../../lib/jobUtils';
-import {
-  dataUrlToBlob,
-  deleteLetterFileFromVault,
-  downloadBlobFile,
-  formatFileSize,
-  getLetterFileFromVault,
-} from '../../lib/letterFileStore';
 import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
-import { formatClientFyeDisplay, loadFirmLetterheadConfig } from './letterTemplates';
+import {
+  formatClientFyeDisplay,
+  loadFirmLetterheadConfig,
+  stripLegacyAddressPlaceholder,
+} from './letterTemplates';
 import { GenerateLetterModal } from './GenerateLetterModal';
-import { UploadLetterModal } from './UploadLetterModal';
 import { BatchGenerateLettersModal } from './BatchGenerateLettersModal';
 
 const LETTERS_COLUMNS: ColumnDef[] = [
@@ -113,16 +107,15 @@ const CLOSED_STATUSES = new Set<CorrespondenceActionStatus>([
 ]);
 
 /**
- * Resolves effective direction for any correspondence record so legacy records
- * without `letterDirection` classify cleanly as Uploaded/Incoming unless they
- * contain generated template/body data.
+ * Resolves effective direction for any correspondence record so records with
+ * generated template/body data classify as Generated and all other logged
+ * correspondence records classify as Logged.
  */
 function resolveLetterDirection(r: CorrespondenceRecord): LetterDirection {
-  if (r.letterDirection === 'Generated' || r.letterDirection === 'Uploaded') {
-    return r.letterDirection;
+  if (r.letterDirection === 'Generated' || r.letterTemplateKey || r.letterBody) {
+    return 'Generated';
   }
-  if (r.letterTemplateKey || r.letterBody) return 'Generated';
-  return 'Uploaded';
+  return 'Logged';
 }
 
 function getActionStatusColor(st: CorrespondenceActionStatus): string {
@@ -140,7 +133,11 @@ function getActionStatusColor(st: CorrespondenceActionStatus): string {
   }
 }
 
-export const LettersSubView: React.FC = () => {
+interface LettersSubViewProps {
+  onEditCorrespondence?: (record: CorrespondenceRecord) => void;
+}
+
+export const LettersSubView: React.FC<LettersSubViewProps> = ({ onEditCorrespondence }) => {
   const { isReadOnly, hasFullOperationalAccess } = useAuth();
   const {
     clients,
@@ -160,8 +157,6 @@ export const LettersSubView: React.FC = () => {
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
   const [editingGenerated, setEditingGenerated] = useState<CorrespondenceRecord | null>(null);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [editingUploaded, setEditingUploaded] = useState<CorrespondenceRecord | null>(null);
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -188,18 +183,18 @@ export const LettersSubView: React.FC = () => {
 
   const kpis = useMemo(() => {
     let generated = 0;
-    let uploaded = 0;
+    let logged = 0;
     let pending = 0;
     for (const r of correspondenceRecords) {
       const dir = resolveLetterDirection(r);
       if (dir === 'Generated') generated += 1;
-      else uploaded += 1;
+      else logged += 1;
       if (!CLOSED_STATUSES.has(r.actionStatus)) pending += 1;
     }
     return {
       total: correspondenceRecords.length,
       generated,
-      uploaded,
+      logged,
       pending,
     };
   }, [correspondenceRecords]);
@@ -233,7 +228,6 @@ export const LettersSubView: React.FC = () => {
           r.letterSubject,
           r.letterType,
           r.letterTemplateName,
-          r.uploadedFileName,
           r.category,
           r.ya,
           r.jobId,
@@ -392,9 +386,9 @@ export const LettersSubView: React.FC = () => {
       templateName: r.letterTemplateName || r.letterType,
       recipientName: r.recipientName || r.clientName,
       recipientAddress:
-        r.recipientAddress ||
-        matchedClient?.correspondenceAddress ||
-        matchedClient?.registeredAddress ||
+        stripLegacyAddressPlaceholder(r.recipientAddress) ||
+        stripLegacyAddressPlaceholder(matchedClient?.correspondenceAddress) ||
+        stripLegacyAddressPlaceholder(matchedClient?.registeredAddress) ||
         '',
       subject: r.letterSubject,
       body: r.letterBody || r.detailedInformation || '',
@@ -403,55 +397,21 @@ export const LettersSubView: React.FC = () => {
     };
   };
 
-  const handleDownloadUploadedFile = async (r: CorrespondenceRecord) => {
-    if (r.uploadedFileDataUrl) {
-      const blob = dataUrlToBlob(r.uploadedFileDataUrl);
-      if (blob) {
-        downloadBlobFile(blob, r.uploadedFileName || `${r.correspondenceId}.pdf`);
-        return;
-      }
-    }
-    if (r.uploadedFileStorageKey) {
-      const stored = await getLetterFileFromVault(r.uploadedFileStorageKey);
-      if (stored?.blob) {
-        downloadBlobFile(stored.blob, stored.name || r.uploadedFileName || `${r.correspondenceId}.pdf`);
-        return;
-      }
-    }
-    if (r.attachmentUrl) {
-      const a = document.createElement('a');
-      a.href = r.attachmentUrl;
-      a.target = '_blank';
-      a.rel = 'noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      return;
-    }
-    showToast(
-      'File binary is stored on the original upload browser. Re-upload or add a Drive URL in Edit.',
-      'warning',
-      3800
-    );
-  };
-
   const handleEditRecord = (r: CorrespondenceRecord) => {
     const dir = resolveLetterDirection(r);
     if (dir === 'Generated') {
       setEditingGenerated(r);
       setGenerateModalOpen(true);
+    } else if (onEditCorrespondence) {
+      onEditCorrespondence(r);
     } else {
-      setEditingUploaded(r);
-      setUploadModalOpen(true);
+      showToast('Edit logged correspondence items in the Correspondence Register tab.', 'info', 3000);
     }
   };
 
   const handleConfirmDelete = async (r: CorrespondenceRecord) => {
     setDeletingId(r.id);
     try {
-      if (r.uploadedFileStorageKey) {
-        await deleteLetterFileFromVault(r.uploadedFileStorageKey);
-      }
       await deleteCorrespondence(r.id);
       setConfirmDeleteId(null);
     } finally {
@@ -468,9 +428,7 @@ export const LettersSubView: React.FC = () => {
       direction: resolveLetterDirection(r),
       clientName: `${r.clientName} (${r.clientId})`,
       letterType: r.letterTemplateName ? `${r.letterType} — ${r.letterTemplateName}` : r.letterType,
-      letterSubject: r.uploadedFileName
-        ? `${r.letterSubject} [File: ${r.uploadedFileName}]`
-        : r.letterSubject,
+      letterSubject: r.letterSubject,
       dateReceived: formatDateDDMMYYYY(r.dateReceived),
       yaJob: [r.ya ? `YA ${r.ya}` : '', r.jobId].filter(Boolean).join(' · ') || '—',
       pic: r.pic || '—',
@@ -522,19 +480,19 @@ export const LettersSubView: React.FC = () => {
         <button
           type="button"
           onClick={() =>
-            setDirectionFilter((prev) => (prev === 'Uploaded' ? '' : 'Uploaded'))
+            setDirectionFilter((prev) => (prev === 'Logged' ? '' : 'Logged'))
           }
           className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
-            directionFilter === 'Uploaded'
+            directionFilter === 'Logged'
               ? 'border-indigo-500 ring-1 ring-indigo-500/20 bg-indigo-50/40'
               : 'border-slate-200 hover:border-indigo-300'
           }`}
         >
           <div className="text-[11px] font-medium text-slate-500">
-            Uploaded (Incoming / Signed)
+            Logged Correspondence
           </div>
           <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-indigo-700">
-            {kpis.uploaded.toLocaleString()}
+            {kpis.logged.toLocaleString()}
           </div>
         </button>
 
@@ -558,7 +516,7 @@ export const LettersSubView: React.FC = () => {
       <RegisterToolbar
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search client, Ref No., subject, template, filename, or PIC..."
+        searchPlaceholder="Search client, Ref No., subject, template, or PIC..."
         hasActiveFilters={hasActiveFilters}
         onResetFilters={handleResetFilters}
         columns={orderedColumns}
@@ -581,7 +539,7 @@ export const LettersSubView: React.FC = () => {
           const { cols, rows } = buildRegisterExport();
           printRegisterHtml(
             'Letters Register',
-            `${displayedLetters.length} letter(s) | Generated: ${kpis.generated} | Uploaded: ${kpis.uploaded}`,
+            `${displayedLetters.length} letter(s) | Generated: ${kpis.generated} | Logged: ${kpis.logged}`,
             cols,
             rows,
             false
@@ -591,7 +549,7 @@ export const LettersSubView: React.FC = () => {
           const { cols, rows } = buildRegisterExport();
           printRegisterHtml(
             'Letters Register',
-            `${displayedLetters.length} letter(s) | Generated: ${kpis.generated} | Uploaded: ${kpis.uploaded}`,
+            `${displayedLetters.length} letter(s) | Generated: ${kpis.generated} | Logged: ${kpis.logged}`,
             cols,
             rows,
             true
@@ -640,17 +598,6 @@ export const LettersSubView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setEditingUploaded(null);
-                  setUploadModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Upload Letter
-              </button>
-              <button
-                type="button"
-                onClick={() => {
                   setEditingGenerated(null);
                   setGenerateModalOpen(true);
                 }}
@@ -677,9 +624,9 @@ export const LettersSubView: React.FC = () => {
               onChange={(e) => setDirectionFilter(e.target.value as '' | LetterDirection)}
               className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
             >
-              <option value="">All Directions</option>
+              <option value="">All Letters</option>
               <option value="Generated">Generated (Outgoing)</option>
-              <option value="Uploaded">Uploaded (Incoming / Signed)</option>
+              <option value="Logged">Logged Correspondence</option>
             </select>
 
             <select
@@ -779,7 +726,7 @@ export const LettersSubView: React.FC = () => {
                   className="px-4 py-12 text-center text-slate-500"
                 >
                   {correspondenceRecords.length === 0
-                    ? 'No letters logged yet. Click "Generate Letter" or "Upload Letter" above to begin.'
+                    ? 'No letters logged yet. Click "Generate Letter" or "Batch Generate" above to begin.'
                     : 'No letters match the current filters.'}
                 </td>
               </tr>
@@ -787,9 +734,6 @@ export const LettersSubView: React.FC = () => {
               displayedLetters.map((r) => {
                 const dir = resolveLetterDirection(r);
                 const isGenerated = dir === 'Generated';
-                const hasUploadedBinary = Boolean(
-                  r.uploadedFileDataUrl || r.uploadedFileStorageKey || r.uploadedFileName
-                );
                 const matchedClient = findClientRecordForRow(clients, {
                   clientId: r.clientId,
                   clientName: r.clientName,
@@ -853,7 +797,7 @@ export const LettersSubView: React.FC = () => {
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
                                 <ArrowDownLeft className="w-3 h-3" />
-                                Uploaded
+                                Logged
                               </span>
                             )
                           );
@@ -938,7 +882,7 @@ export const LettersSubView: React.FC = () => {
                                 text={r.letterSubject}
                                 recordTitle={r.clientName}
                                 recordId={r.correspondenceId || r.clientId}
-                                fieldLabel={isGenerated ? 'Generated Letter Details' : 'Uploaded Letter Details'}
+                                fieldLabel={isGenerated ? 'Generated Letter Details' : 'Correspondence Details'}
                                 textClassName="font-medium text-slate-900"
                                 extraSections={[
                                   { label: 'Reference No.', content: r.letterReferenceNo },
@@ -949,24 +893,8 @@ export const LettersSubView: React.FC = () => {
                                   },
                                 ]}
                               />
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {r.uploadedFileName && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDownloadUploadedFile(r)}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-medium text-indigo-700 hover:bg-indigo-100 max-w-[230px]"
-                                    title={`Download ${r.uploadedFileName}`}
-                                  >
-                                    <Paperclip className="w-3 h-3 shrink-0" />
-                                    <span className="truncate">{r.uploadedFileName}</span>
-                                    {r.uploadedFileSize ? (
-                                      <span className="font-mono text-indigo-500 shrink-0">
-                                        ({formatFileSize(r.uploadedFileSize)})
-                                      </span>
-                                    ) : null}
-                                  </button>
-                                )}
-                                {r.attachmentUrl && (
+                              {r.attachmentUrl && (
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <a
                                     href={r.attachmentUrl}
                                     target="_blank"
@@ -977,8 +905,8 @@ export const LettersSubView: React.FC = () => {
                                     <ExternalLink className="w-3 h-3" />
                                     Link
                                   </a>
-                                )}
-                              </div>
+                                </div>
+                              )}
                             </div>
                           );
 
@@ -1078,15 +1006,16 @@ export const LettersSubView: React.FC = () => {
                               </button>
                             </>
                           )}
-                          {!isGenerated && (hasUploadedBinary || r.attachmentUrl) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDownloadUploadedFile(r)}
-                              className="p-1 rounded text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50"
-                              title="Download / Open Uploaded Letter"
+                          {!isGenerated && r.attachmentUrl && (
+                            <a
+                              href={r.attachmentUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="p-1 rounded text-teal-700 hover:text-teal-900 hover:bg-teal-50"
+                              title="Open External Link"
                             >
-                              <Download className="w-3.5 h-3.5" />
-                            </button>
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
                           )}
                           <button
                             type="button"
@@ -1125,15 +1054,6 @@ export const LettersSubView: React.FC = () => {
         onClose={() => {
           setGenerateModalOpen(false);
           setEditingGenerated(null);
-        }}
-      />
-
-      <UploadLetterModal
-        open={uploadModalOpen}
-        editing={editingUploaded}
-        onClose={() => {
-          setUploadModalOpen(false);
-          setEditingUploaded(null);
         }}
       />
 

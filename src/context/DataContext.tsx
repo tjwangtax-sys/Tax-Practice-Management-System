@@ -1123,22 +1123,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               remarks: raw.remarks ?? '',
               attachmentUrl: raw.attachmentUrl ?? '',
               letterDirection:
-                raw.letterDirection === 'Generated' || raw.letterDirection === 'Uploaded'
-                  ? raw.letterDirection
-                  : undefined,
+                raw.letterDirection === 'Generated'
+                  ? 'Generated'
+                  : raw.letterDirection
+                    ? 'Logged'
+                    : undefined,
               letterTemplateKey: raw.letterTemplateKey ?? '',
               letterTemplateName: raw.letterTemplateName ?? '',
               recipientName: raw.recipientName ?? '',
               recipientAddress: raw.recipientAddress ?? '',
               letterBody: raw.letterBody ?? '',
-              uploadedFileName: raw.uploadedFileName ?? '',
-              uploadedFileMime: raw.uploadedFileMime ?? '',
-              uploadedFileSize:
-                typeof raw.uploadedFileSize === 'number' && Number.isFinite(raw.uploadedFileSize)
-                  ? raw.uploadedFileSize
-                  : undefined,
-              uploadedFileStorageKey: raw.uploadedFileStorageKey ?? '',
-              uploadedFileDataUrl: raw.uploadedFileDataUrl ?? '',
               createdBy: raw.createdBy ?? '',
               updatedBy: raw.updatedBy,
               createdAt: raw.createdAt,
@@ -4007,14 +4001,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docId = existingId || sanitizeDocId(correspondenceId);
       const ref = doc(db, 'correspondence', docId);
 
-      const safeFileDataUrl =
-        typeof record.uploadedFileDataUrl === 'string' &&
-        record.uploadedFileDataUrl.startsWith('data:') &&
-        record.uploadedFileDataUrl.length <= 490_000
-          ? record.uploadedFileDataUrl
-          : '';
       const resolvedDirection =
-        record.letterDirection === 'Generated' || record.letterDirection === 'Uploaded'
+        record.letterDirection === 'Generated' || record.letterDirection === 'Logged'
           ? record.letterDirection
           : existingRec?.letterDirection;
 
@@ -4075,43 +4063,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           12000
         );
       }
-      if (record.uploadedFileName !== undefined || existingRec?.uploadedFileName) {
-        basePayload.uploadedFileName = clampStr(
-          record.uploadedFileName ?? existingRec?.uploadedFileName,
-          240
-        );
-      }
-      if (record.uploadedFileMime !== undefined || existingRec?.uploadedFileMime) {
-        basePayload.uploadedFileMime = clampStr(
-          record.uploadedFileMime ?? existingRec?.uploadedFileMime,
-          120
-        );
-      }
-      if (
-        typeof record.uploadedFileSize === 'number' &&
-        Number.isFinite(record.uploadedFileSize) &&
-        record.uploadedFileSize >= 0
-      ) {
-        basePayload.uploadedFileSize = Math.round(record.uploadedFileSize);
-      } else if (existingRec?.uploadedFileSize !== undefined) {
-        basePayload.uploadedFileSize = existingRec.uploadedFileSize;
-      }
-      if (record.uploadedFileStorageKey !== undefined || existingRec?.uploadedFileStorageKey) {
-        basePayload.uploadedFileStorageKey = clampStr(
-          record.uploadedFileStorageKey ?? existingRec?.uploadedFileStorageKey,
-          120
-        );
-      }
-      if (record.uploadedFileDataUrl !== undefined) {
-        basePayload.uploadedFileDataUrl = safeFileDataUrl;
-      } else if (existingRec?.uploadedFileDataUrl) {
-        basePayload.uploadedFileDataUrl = existingRec.uploadedFileDataUrl;
-      }
 
       const directionTag = resolvedDirection ? ` · ${resolvedDirection}` : '';
-      const fileTag = basePayload.uploadedFileName
-        ? ` [File: ${String(basePayload.uploadedFileName)}]`
-        : '';
+      const fileTag = '';
 
       try {
         if (existingId) {

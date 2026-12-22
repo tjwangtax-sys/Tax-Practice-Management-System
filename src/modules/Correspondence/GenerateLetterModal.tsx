@@ -48,6 +48,7 @@ import {
   getLetterTemplateByKey,
   LETTER_TEMPLATES,
   loadFirmLetterheadConfig,
+  stripLegacyAddressPlaceholder,
 } from './letterTemplates';
 import { LetterheadControlBar } from './LetterheadControlBar';
 
@@ -207,7 +208,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       setLetterType(editing.letterType || 'Reminder');
       setActionStatus(editing.actionStatus || 'Completed');
       setRecipientName(editing.recipientName || editing.clientName || '');
-      setRecipientAddress(editing.recipientAddress || '');
+      setRecipientAddress(stripLegacyAddressPlaceholder(editing.recipientAddress));
       setLetterSubject(editing.letterSubject || '');
       setLetterBody(editing.letterBody || editing.detailedInformation || '');
       setRemarks(editing.remarks || '');
@@ -285,8 +286,8 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     ya: ya || '-',
     pic: (pic || selectedClient?.taxPic || '').trim(),
     templateName: activeTemplate.name,
-    recipientName: recipientName.trim() || selectedClient?.clientName || clientName || 'Recipient',
-    recipientAddress: recipientAddress.trim(),
+    recipientName: recipientName.trim() || selectedClient?.clientName || clientName || '',
+    recipientAddress: stripLegacyAddressPlaceholder(recipientAddress),
     subject: letterSubject.trim() || activeTemplate.name,
     body: letterBody,
     includeLetterhead,
@@ -336,7 +337,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           letterTemplateKey: activeTemplate.key,
           letterTemplateName: activeTemplate.name,
           recipientName: recipientName.trim(),
-          recipientAddress: recipientAddress.trim(),
+          recipientAddress: stripLegacyAddressPlaceholder(recipientAddress),
           letterBody,
         },
         editing?.id
@@ -656,27 +657,41 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                 </div>
               </div>
 
-              {/* Recipient & Subject */}
+              {/* Recipient & Address — always directly editable */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className={labelCls}>Recipient / Addressee Name</label>
                   <textarea
                     rows={2}
                     maxLength={200}
-                    disabled={isReadOnly}
+                    disabled={saving}
                     value={recipientName}
                     onChange={(e) => setRecipientName(e.target.value)}
+                    placeholder="e.g. The Board of Directors&#10;Company Name Sdn. Bhd."
                     className={inputCls}
                   />
                 </div>
                 <div>
-                  <label className={labelCls}>Recipient Address</label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-600">
+                      Recipient Address
+                    </label>
+                    {selectedClient &&
+                      !selectedClient.correspondenceAddress?.trim() &&
+                      !selectedClient.registeredAddress?.trim() &&
+                      !recipientAddress.trim() && (
+                        <span className="text-[10px] text-slate-400">
+                          No address in Client Master (optional)
+                        </span>
+                      )}
+                  </div>
                   <textarea
                     rows={2}
                     maxLength={600}
-                    disabled={isReadOnly}
+                    disabled={saving}
                     value={recipientAddress}
                     onChange={(e) => setRecipientAddress(e.target.value)}
+                    placeholder="Optional — enter mailing address if not saved in Client Master"
                     className={inputCls}
                   />
                 </div>
@@ -835,11 +850,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                     <div className="flex flex-col sm:flex-row sm:justify-between gap-4 text-xs">
                       <div className="space-y-0.5 max-w-sm">
                         <div className="font-bold whitespace-pre-line">
-                          {recipientName || selectedClient?.clientName || '[Recipient]'}
+                          {recipientName || selectedClient?.clientName || ''}
                         </div>
-                        <div className="text-slate-600 whitespace-pre-line">
-                          {recipientAddress || '[Address]'}
-                        </div>
+                        {stripLegacyAddressPlaceholder(recipientAddress) && (
+                          <div className="text-slate-600 whitespace-pre-line">
+                            {stripLegacyAddressPlaceholder(recipientAddress)}
+                          </div>
+                        )}
                       </div>
                       <div className="text-[11px] space-y-1 min-w-[245px]">
                         <div className="flex justify-between gap-3">

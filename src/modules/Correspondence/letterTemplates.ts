@@ -375,12 +375,25 @@ export function buildSuggestedLetterRefNo(
   return `TPMS/${tag}/${yr}/${cleanClient}/${mmdd}`;
 }
 
+const LEGACY_ADDRESS_PLACEHOLDERS = new Set([
+  '[client address]',
+  '[client correspondence / registered address]',
+  '[address]',
+]);
+
+export function stripLegacyAddressPlaceholder(addr?: string | null): string {
+  const trimmed = (addr || '').trim();
+  if (!trimmed) return '';
+  if (LEGACY_ADDRESS_PLACEHOLDERS.has(trimmed.toLowerCase())) return '';
+  return trimmed;
+}
+
 function getClientAddress(client: ClientRecord | null): string {
-  if (!client) return '[Client Correspondence / Registered Address]';
+  if (!client) return '';
   return (
-    (client.correspondenceAddress || '').trim() ||
-    (client.registeredAddress || '').trim() ||
-    '[Client Address]'
+    stripLegacyAddressPlaceholder(client.correspondenceAddress) ||
+    stripLegacyAddressPlaceholder(client.registeredAddress) ||
+    ''
   );
 }
 

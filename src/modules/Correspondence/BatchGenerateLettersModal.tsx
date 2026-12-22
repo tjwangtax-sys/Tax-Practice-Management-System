@@ -1160,9 +1160,11 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       <div className="font-bold text-slate-900">
                         {activeSampleLetter.rendered.recipientName}
                       </div>
-                      <div className="text-slate-500">
-                        {activeSampleLetter.rendered.recipientAddress}
-                      </div>
+                      {activeSampleLetter.rendered.recipientAddress.trim() && (
+                        <div className="text-slate-500">
+                          {activeSampleLetter.rendered.recipientAddress}
+                        </div>
+                      )}
                     </div>
                     <div className="font-mono text-[10px] text-slate-600 text-right">
                       <div>Ref: {activeSampleLetter.refNo}</div>

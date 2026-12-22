@@ -819,7 +819,7 @@ export const CORRESPONDENCE_ACTION_STATUSES = [
 
 export type CorrespondenceActionStatus = (typeof CORRESPONDENCE_ACTION_STATUSES)[number];
 
-export const LETTER_DIRECTIONS = ['Generated', 'Uploaded'] as const;
+export const LETTER_DIRECTIONS = ['Generated', 'Logged'] as const;
 export type LetterDirection = (typeof LETTER_DIRECTIONS)[number];
 
 export interface CorrespondenceRecord {
@@ -850,11 +850,6 @@ export interface CorrespondenceRecord {
   recipientName?: string;
   recipientAddress?: string;
   letterBody?: string;
-  uploadedFileName?: string;
-  uploadedFileMime?: string;
-  uploadedFileSize?: number;
-  uploadedFileStorageKey?: string;
-  uploadedFileDataUrl?: string;
   createdBy: string;
   updatedBy?: string;
   createdAt?: Timestamp;

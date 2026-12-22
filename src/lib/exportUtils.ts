@@ -2286,7 +2286,9 @@ function tryExtractFromLoadedDomImage(url: string): ResolvedPdfLogoAsset | null 
  * Returns null gracefully if a remote URL is blocked by CORS so PDF export
  * cleanly falls back to the firm monogram badge without throwing.
  */
-async function resolveLogoAssetForPdf(logoSrc: string): Promise<ResolvedPdfLogoAsset | null> {
+export async function resolveLogoAssetForPdf(
+  logoSrc: string
+): Promise<ResolvedPdfLogoAsset | null> {
   const src = (logoSrc || '').trim();
   if (!src) return null;
   const cached = pdfLogoAssetCache.get(src);
@@ -2702,8 +2704,9 @@ function renderFormalTaxLetterToJsPdf(
 export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): Promise<void> {
   try {
     const { include, config } = resolveEffectiveLetterhead(payload);
-    const logoAsset = include
-      ? await resolveLogoAssetForPdf(getEffectiveLetterheadLogoSrc(config))
+    const effectiveLogoSrc = include ? getEffectiveLetterheadLogoSrc(config) : '';
+    const logoAsset = effectiveLogoSrc
+      ? await resolveLogoAssetForPdf(effectiveLogoSrc)
       : null;
 
     const doc = new jsPDF({
@@ -2723,7 +2726,22 @@ export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload):
 
     const blob = doc.output('blob');
     triggerBlobDownload(blob, safeFile);
-    showToast(`Downloaded ${safeFile}`, 'success', 3200);
+
+    const remoteLogoBlocked =
+      include &&
+      Boolean(effectiveLogoSrc) &&
+      !effectiveLogoSrc.startsWith('data:image/') &&
+      !logoAsset;
+
+    if (remoteLogoBlocked) {
+      showToast(
+        `Downloaded ${safeFile} (Remote logo URL blocked by browser CORS — upload a local PNG/JPG in Letterhead Settings to embed the logo in PDFs.)`,
+        'warning',
+        5500
+      );
+    } else {
+      showToast(`Downloaded ${safeFile}`, 'success', 3200);
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     showToast(`Letter PDF export failed: ${msg}`, 'error');
@@ -2746,12 +2764,17 @@ export async function exportBatchFormalTaxLettersPdf(
   try {
     // Resolve each unique active logo source once so every client page draws the real logo cleanly
     const resolvedLogoMap = new Map<string, ResolvedPdfLogoAsset | null>();
+    let anyRemoteLogoBlocked = false;
     for (const payload of payloads) {
       const { include, config } = resolveEffectiveLetterhead(payload);
       if (!include) continue;
       const src = getEffectiveLetterheadLogoSrc(config);
       if (src && !resolvedLogoMap.has(src)) {
-        resolvedLogoMap.set(src, await resolveLogoAssetForPdf(src));
+        const asset = await resolveLogoAssetForPdf(src);
+        resolvedLogoMap.set(src, asset);
+        if (!src.startsWith('data:image/') && !asset) {
+          anyRemoteLogoBlocked = true;
+        }
       }
     }
 
@@ -2777,11 +2800,20 @@ export async function exportBatchFormalTaxLettersPdf(
 
     const blob = doc.output('blob');
     triggerBlobDownload(blob, safeFile);
-    showToast(
-      `Downloaded ${safeFile} (${payloads.length} ${payloads.length === 1 ? 'letter' : 'letters'})`,
-      'success',
-      3500
-    );
+
+    if (anyRemoteLogoBlocked) {
+      showToast(
+        `Downloaded ${safeFile} (${payloads.length} ${payloads.length === 1 ? 'letter' : 'letters'}) — Remote logo URL blocked by CORS. Upload a local PNG/JPG in Letterhead Settings to embed the logo.`,
+        'warning',
+        5500
+      );
+    } else {
+      showToast(
+        `Downloaded ${safeFile} (${payloads.length} ${payloads.length === 1 ? 'letter' : 'letters'})`,
+        'success',
+        3500
+      );
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     showToast(`Batch PDF export failed: ${msg}`, 'error');
@@ -2856,7 +2888,7 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
     <div class="meta-grid">
       <div class="recipient">
         <div class="recipient-name">${recipientHtml}</div>
-        <div>${addressHtml}</div>
+        ${addressHtml ? `<div>${addressHtml}</div>` : ''}
       </div>
       <div class="meta-box">
         <div class="meta-row"><span class="meta-k">Our Ref:</span><span class="meta-v">${escapeHtml(payload.referenceNo || '-')}</span></div>

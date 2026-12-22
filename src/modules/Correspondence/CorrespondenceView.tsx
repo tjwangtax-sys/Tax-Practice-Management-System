@@ -997,15 +997,15 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
 
   const letterCounts = useMemo(() => {
     let generated = 0;
-    let uploaded = 0;
+    let logged = 0;
     for (const r of correspondenceRecords) {
       if (r.letterDirection === 'Generated' || r.letterTemplateKey || r.letterBody) {
         generated += 1;
       } else {
-        uploaded += 1;
+        logged += 1;
       }
     }
-    return { generated, uploaded };
+    return { generated, logged };
   }, [correspondenceRecords]);
 
   return (
@@ -1014,11 +1014,11 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display font-bold text-lg text-slate-900 tracking-tight">
-            {subView === 'letters' ? 'Letters — Generate & Upload' : 'Correspondence'}
+            {subView === 'letters' ? 'Letters — Template Generator' : 'Correspondence'}
           </h1>
           <p className="text-xs text-slate-500">
             {subView === 'letters'
-              ? 'Generate standardized Malaysian tax letters from templates and upload or log incoming and signed letters'
+              ? 'Generate standardized Malaysian tax letters (single or batch) from templates with Print & PDF export'
               : 'Central register for LHDN notices, queries, assessments, audits, appeals, SSM letters, and response deadlines'}
           </p>
         </div>
@@ -1033,7 +1033,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
         </button>
       </div>
 
-      {/* Sub-View Switcher: Correspondence Register | Letters (Generate & Upload) */}
+      {/* Sub-View Switcher: Correspondence Register | Letters */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2 no-print">
         <button
           type="button"
@@ -1065,19 +1065,24 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
           }`}
         >
           <FileText className="w-3.5 h-3.5" />
-          <span>Letters (Generate &amp; Upload)</span>
+          <span>Letters (Generate)</span>
           <span
             className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
               subView === 'letters' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
             }`}
           >
-            {letterCounts.generated} Gen · {letterCounts.uploaded} Upl
+            {letterCounts.generated}
           </span>
         </button>
       </div>
 
       {subView === 'letters' ? (
-        <LettersSubView />
+        <LettersSubView
+          onEditCorrespondence={(rec) => {
+            setEditingRecord(rec);
+            setModalOpen(true);
+          }}
+        />
       ) : (
         <>
 
@@ -1591,6 +1596,8 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       <CorrespondenceModal
         open={modalOpen}
@@ -1603,8 +1610,6 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
         client={profileClient}
         onClose={() => setProfileClient(null)}
       />
-        </>
-      )}
     </div>
   );
 };

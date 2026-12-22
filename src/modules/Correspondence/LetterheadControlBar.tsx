@@ -1,6 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   RotateCcw,
@@ -13,9 +15,11 @@ import {
   getEffectiveLetterheadLogoSrc,
   getFirmMonogram,
   isBase64DataImageUrl,
+  loadFirmLetterheadConfig,
   resetFirmLetterheadConfig,
   saveFirmLetterheadConfig,
 } from './letterTemplates';
+import { resolveLogoAssetForPdf } from '../../lib/exportUtils';
 import { showToast } from '../../lib/toast';
 
 interface LetterheadControlBarProps {
@@ -27,6 +31,7 @@ interface LetterheadControlBarProps {
 }
 
 const MAX_LOGO_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB raw upload; auto-resized to compact PNG/JPEG base64
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|svg|gif)$/i;
 
 const inputCls =
   'w-full px-2 py-1 text-[11px] bg-white border border-slate-200 rounded focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50';
@@ -42,10 +47,28 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [logoLoadError, setLogoLoadError] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [remoteCorsStatus, setRemoteCorsStatus] = useState<'idle' | 'ok' | 'blocked'>('idle');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const logoSrc = getEffectiveLetterheadLogoSrc(config);
   const hasEmbeddedDataLogo = isBase64DataImageUrl(logoSrc);
+
+  // Silently check whether a remote logo URL can be converted to base64 for PDF embedding.
+  // If CORS blocks canvas/fetch, display a clear 1-click prompt to upload a local PNG/JPG.
+  useEffect(() => {
+    if (!includeLetterhead || !logoSrc || hasEmbeddedDataLogo) {
+      setRemoteCorsStatus('idle');
+      return;
+    }
+    let cancelled = false;
+    void resolveLogoAssetForPdf(logoSrc).then((asset) => {
+      if (cancelled) return;
+      setRemoteCorsStatus(asset ? 'ok' : 'blocked');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [includeLetterhead, logoSrc, hasEmbeddedDataLogo]);
 
   const updateField = <K extends keyof FirmLetterheadConfig>(
     key: K,
@@ -63,7 +86,9 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    const isImageFile =
+      (file.type && file.type.startsWith('image/')) || IMAGE_EXT_REGEX.test(file.name || '');
+    if (!isImageFile) {
       showToast('Please select a PNG, JPG, WEBP, or SVG image file.', 'warning', 3000);
       return;
     }
@@ -74,8 +99,17 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
     setUploadingLogo(true);
     try {
       const base64DataUrl = await convertLogoFileToBase64DataUrl(file);
-      updateField('uploadedLogoDataUrl', base64DataUrl);
-      showToast('Firm logo converted to PDF-ready image for preview and export.', 'success', 2800);
+      const latestBase = { ...loadFirmLetterheadConfig(), ...config };
+      const next: FirmLetterheadConfig = {
+        ...latestBase,
+        uploadedLogoDataUrl: base64DataUrl,
+      };
+      setLogoLoadError(false);
+      saveFirmLetterheadConfig(next);
+      onChangeConfig(next);
+      // Warm PDF logo asset cache immediately so export draws the real logo with zero delay
+      void resolveLogoAssetForPdf(base64DataUrl);
+      showToast('Firm logo saved and ready to embed directly in exported PDFs.', 'success', 2800);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Could not load the selected logo image.',
@@ -96,9 +130,18 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
 
   return (
     <div className="border border-slate-200 rounded-lg bg-white overflow-hidden">
+      {/* Keep file input mounted at all times so 1-click Upload Logo works even when collapsed */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+        className="hidden"
+        onChange={(e) => void handleUploadLogo(e)}
+      />
+
       {/* Compact Top Row */}
       <div className="px-3 py-2 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -111,17 +154,34 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
           </label>
 
           {includeLetterhead ? (
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-white border border-slate-200 text-slate-600">
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: config.accentColor || '#790D16' }}
-              />
-              <span className="font-semibold text-slate-800">{config.firmName}</span>
-              {config.department && <span>· {config.department}</span>}
-              {hasEmbeddedDataLogo && (
-                <span className="text-emerald-700 font-semibold">(Embedded Logo)</span>
-              )}
-            </span>
+            <>
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-white border border-slate-200 text-slate-600">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: config.accentColor || '#790D16' }}
+                />
+                <span className="font-semibold text-slate-800">{config.firmName}</span>
+                {config.department && <span>· {config.department}</span>}
+              </span>
+
+              {hasEmbeddedDataLogo || remoteCorsStatus === 'ok' ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <CheckCircle2 className="w-3 h-3" />
+                  PDF Logo Ready
+                </span>
+              ) : remoteCorsStatus === 'blocked' ? (
+                <button
+                  type="button"
+                  disabled={disabled || uploadingLogo}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Remote logo URL is blocked by browser CORS during PDF export. Click to upload a local PNG/JPG logo once so it embeds directly into PDFs."
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  {uploadingLogo ? 'Processing...' : 'Remote Logo Blocked for PDF — Upload PNG/JPG'}
+                </button>
+              ) : null}
+            </>
           ) : (
             <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
               Pre-printed paper mode — header &amp; firm footer omitted
@@ -165,13 +225,6 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
 
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
-                    className="hidden"
-                    onChange={(e) => void handleUploadLogo(e)}
-                  />
                   <button
                     type="button"
                     disabled={disabled || uploadingLogo}
@@ -194,7 +247,7 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                   )}
                 </div>
                 <p className="text-[10px] text-slate-500 leading-snug max-w-md">
-                  Uploaded PNG/JPG/WEBP/SVG logos (or pasted data URLs) are embedded directly into exported PDFs. If a remote logo URL blocks browser CORS during PDF export, the PDF gracefully falls back to the firm monogram badge.
+                  Uploaded PNG/JPG/WEBP/SVG logos (or pasted data URLs) are converted to base64 and embedded directly into exported PDFs. Remote logo URLs blocked by browser CORS fall back to the firm monogram badge unless a local PNG/JPG is uploaded here.
                 </p>
               </div>
             </div>
