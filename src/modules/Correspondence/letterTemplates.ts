@@ -15,6 +15,8 @@ export interface LetterTemplateContext {
   pic: string;
   letterDateIso: string;
   referenceNo: string;
+  periodLabel?: string;
+  commonRemarks?: string;
 }
 
 export interface LetterTemplateSpec {
@@ -72,6 +74,10 @@ export function buildSuggestedLetterRefNo(
 ): string {
   const yr = /^\d{4}/.test(letterDateIso) ? letterDateIso.slice(0, 4) : String(new Date().getFullYear());
   const prefixMap: Record<string, string> = {
+    cp204_initial_reminder: 'CP204I',
+    cp204a_revision_reminder: 'CP204A',
+    document_request: 'DOCREQ',
+    outstanding_tax_followup: 'TAXBAL',
     cp204_reminder: 'CP204',
     tax_audit_cover: 'AUD',
     appeal_cover: 'APP',
@@ -106,15 +112,239 @@ function getClientSalutation(client: ClientRecord | null): string {
 
 export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
   {
-    key: 'cp204_reminder',
-    name: 'CP204 / CP204A Tax Estimate Reminder',
-    shortLabel: 'CP204 / CP204A Reminder',
+    key: 'cp204_initial_reminder',
+    name: 'CP204 Initial Tax Estimate Reminder',
+    shortLabel: 'CP204 Initial Reminder',
     group: 'CP204 & Compliance',
-    description: 'Formal reminder to client for Initial CP204 submission or 6th/9th/11th month CP204A revision.',
+    description:
+      'Reminder to client for initial Form CP204 submission (due 30 days before the start of the basis period under Section 107C).',
     defaultCategory: 'Client',
     defaultLetterType: 'Reminder',
     badgeColor: '#0F766E',
-    build: ({ client, cp204Record, ya, pic, letterDateIso }) => {
+    build: ({ client, cp204Record, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+      const origEst =
+        cp204Record && cp204Record.originalEstimatedTax > 0
+          ? formatRmAmount(cp204Record.originalEstimatedTax)
+          : 'Pending client confirmation';
+      const periodLine = periodLabel?.trim() ? ` (${periodLabel.trim()})` : '';
+      const noteLines = commonRemarks?.trim()
+        ? ['', `Additional Note: ${commonRemarks.trim()}`]
+        : [];
+
+      return {
+        recipientName: `The Board of Directors\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `REMINDER: INITIAL FORM CP204 TAX ESTIMATE SUBMISSION — YA ${yaDisplay}${periodLine.toUpperCase()}`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the statutory initial tax estimate filing for ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}).`,
+          '',
+          `Under Section 107C(2) of the Income Tax Act 1967, every company is required to furnish its initial estimate of tax payable (Form CP204) to Lembaga Hasil Dalam Negeri Malaysia (LHDNM) not later than 30 days before the beginning of the basis period for Year of Assessment ${yaDisplay}${periodLine}.`,
+          '',
+          'Company Tax Estimate Summary:',
+          `- Year of Assessment (YA): ${yaDisplay}${periodLine}`,
+          `- Financial Year End (FYE): ${fyeDisplay}`,
+          `- Recorded CP204 Estimate on File: ${origEst}`,
+          `- Letter Date: ${formatDateDDMMYYYY(letterDateIso)}`,
+          '',
+          'Please note that under Section 107C(3), the initial tax estimate furnished must not be less than 85% of the revised estimate (or original estimate if no revision was made) of the immediately preceding Year of Assessment, unless SME exemption or specific LHDNM approval applies.',
+          '',
+          'Kindly provide your projected chargeable income and written approval of the CP204 estimate at least five (5) working days prior to the statutory due date so we may complete the e-CP204 filing promptly.',
+          ...noteLines,
+          '',
+          `Should you require assistance in reviewing your estimate, please contact ${picDisplay}.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'cp204a_revision_reminder',
+    name: 'CP204A Tax Estimate Revision Reminder (6th / 9th / 11th Month)',
+    shortLabel: 'CP204A Revision Reminder',
+    group: 'CP204 & Compliance',
+    description:
+      'Reminder to review latest management accounts and decide on Form CP204A revision in the 6th, 9th, or 11th month of the basis period.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Reminder',
+    badgeColor: '#0D9488',
+    build: ({ client, cp204Record, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+      const origEst =
+        cp204Record && cp204Record.originalEstimatedTax > 0
+          ? formatRmAmount(cp204Record.originalEstimatedTax)
+          : '[Original CP204 Estimate on File]';
+      const revList = Array.isArray(cp204Record?.revisions) ? cp204Record.revisions : [];
+      const latestRev = revList.length > 0 ? revList[revList.length - 1] : null;
+      const latestRevLine = latestRev
+        ? `Latest Revision (${latestRev.revisionMonth}th Month): ${formatRmAmount(
+            latestRev.proposedEstimatedTax
+          )} (${latestRev.reviewStatus || 'Recorded'})`
+        : 'Prior Revisions: None recorded yet for this YA';
+      const periodLine = periodLabel?.trim() ? ` — ${periodLabel.trim()}` : '';
+      const noteLines = commonRemarks?.trim()
+        ? ['', `Additional Note: ${commonRemarks.trim()}`]
+        : [];
+
+      return {
+        recipientName: `The Board of Directors\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `REMINDER: FORM CP204A TAX ESTIMATE REVISION REVIEW — YA ${yaDisplay}${periodLine.toUpperCase()}`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the upcoming CP204A tax estimate revision window for ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}).`,
+          '',
+          `Under Section 107C(7) of the Income Tax Act 1967, a company may revise its tax estimate via Form CP204A in the 6th, 9th, and/or 11th month of the basis period for Year of Assessment ${yaDisplay}${periodLine}.`,
+          '',
+          'Current Tax Estimate Profile:',
+          `- Year of Assessment (YA): ${yaDisplay}${periodLine}`,
+          `- Financial Year End (FYE): ${fyeDisplay}`,
+          `- Original CP204 Estimate: ${origEst}`,
+          `- ${latestRevLine}`,
+          `- Letter Date: ${formatDateDDMMYYYY(letterDateIso)}`,
+          '',
+          'Kindly forward your latest management accounts and projected full-year profit before tax so we can assess whether an upward or downward CP204A revision is advisable. Please note that under Section 107C(10), if the actual tax payable exceeds the revised estimate by more than 30%, a 10% underestimation penalty will be imposed on the excess difference.',
+          '',
+          'Please revert with your signed instruction at least five (5) working days before the end of the revision month.',
+          ...noteLines,
+          '',
+          `Please reach out to ${picDisplay} if you would like us to prepare a revised tax projection.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'document_request',
+    name: 'Tax Compliance Document Request Reminder',
+    shortLabel: 'Document Request',
+    group: 'CP204 & Compliance',
+    description:
+      'Formal checklist requesting audited/management accounts, fixed asset schedules, and tax supporting records ahead of filing deadline.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Reminder',
+    badgeColor: '#0369A1',
+    build: ({ client, job, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
+      const periodLine = periodLabel?.trim() ? ` (${periodLabel.trim()})` : '';
+      const noteLines = commonRemarks?.trim()
+        ? ['', `Specific Request / Remarks: ${commonRemarks.trim()}`]
+        : [];
+
+      return {
+        recipientName: `The Board of Directors\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `REQUEST FOR ACCOUNTING & TAX SUPPORTING DOCUMENTS — YA ${yaDisplay}${periodLine.toUpperCase()}`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the preparation of the annual tax computation and income tax return for ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}) for Year of Assessment ${yaDisplay}${periodLine}.`,
+          '',
+          'To enable us to prepare the tax computation accurately and ensure timely e-Filing before the statutory deadline, kindly furnish us with the following documents:',
+          '1. Signed Audited Financial Statements / Final Management Accounts and Detailed Trial Balance',
+          '2. Fixed Asset Additions, Disposals, and Hire Purchase Agreements (for Capital Allowance claims)',
+          '3. Breakdown of Professional Fees, Entertainment, Donations, Repairs & Maintenance, and Foreign Exchange differences',
+          '4. Director Remuneration / Form EA Summary, CP204 Instalment Payment Receipts, and Withholding Tax (if applicable)',
+          '5. Any LHDNM notices, tax audit letters, or special incentive approvals received during the year',
+          ...noteLines,
+          '',
+          `Kindly provide the above records within fourteen (14) days from the date of this letter (${formatDateDDMMYYYY(
+            letterDateIso
+          )}) to avoid last-minute delays or late filing penalties under Section 112 of the Income Tax Act 1967.`,
+          '',
+          `Please forward the documents directly to ${picDisplay} or contact us if any clarification is needed.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'outstanding_tax_followup',
+    name: 'Outstanding Tax Balance / Instalment Follow-Up',
+    shortLabel: 'Outstanding Tax Follow-Up',
+    group: 'CP204 & Compliance',
+    description:
+      'Reminder to verify and settle overdue CP204 instalments or balance of tax payable to avoid 10% late payment penalties.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Reminder',
+    badgeColor: '#B45309',
+    build: ({ client, cp204Record, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
+      const clientName = client?.clientName || '[Client Name]';
+      const clientId = client?.clientId || '[Client ID]';
+      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
+      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
+      const picDisplay = pic || client?.taxPic || 'Tax Department';
+      const periodLine = periodLabel?.trim() ? ` (${periodLabel.trim()})` : '';
+      const noteLines = commonRemarks?.trim()
+        ? ['', `Payment / Ledger Note: ${commonRemarks.trim()}`]
+        : [];
+
+      return {
+        recipientName: `The Board of Directors\n${clientName}`,
+        recipientAddress: getClientAddress(client),
+        subject: `FOLLOW-UP ON OUTSTANDING TAX PAYMENT / INSTALMENTS — YA ${yaDisplay}${periodLine.toUpperCase()}`,
+        body: [
+          getClientSalutation(client),
+          '',
+          `We refer to the tax payment status of ${clientName} (Client ID: ${clientId} | TIN: ${tin} | FYE: ${fyeDisplay}) for Year of Assessment ${yaDisplay}${periodLine}.`,
+          '',
+          'Based on our compliance monitoring records, there appears to be pending tax instalment(s) (CP204/CP204A) or balance of tax payable due to Lembaga Hasil Dalam Negeri Malaysia (LHDNM) via ByrHASiL / FPX.',
+          '',
+          'Important Reminders:',
+          '- Monthly CP204 instalments are due by the 15th day of each calendar month.',
+          '- Any unpaid tax balance or late instalment attracts an automatic 10% late payment penalty under Section 103 / Section 107C(9) of the Income Tax Act 1967.',
+          `- Letter Date: ${formatDateDDMMYYYY(letterDateIso)}`,
+          ...noteLines,
+          '',
+          'If payment has already been remitted to LHDNM, kindly send us a copy of the official payment receipt / Bill Number confirmation so we can update our tax ledger accordingly. Otherwise, we strongly advise arranging settlement immediately.',
+          '',
+          `Please contact ${picDisplay} should you require assistance generating a ByrHASiL Bill Number or reconciling your LHDNM e-Ledger.`,
+          '',
+          'Yours faithfully,',
+          'Tax Compliance Practice',
+          `Person-in-Charge: ${picDisplay}`,
+        ].join('\n'),
+      };
+    },
+  },
+  {
+    key: 'cp204_reminder',
+    name: 'CP204 / CP204A General Tax Estimate Reminder',
+    shortLabel: 'CP204 / CP204A Reminder',
+    group: 'CP204 & Compliance',
+    description: 'Combined formal reminder covering both Initial CP204 submission and 6th/9th/11th month CP204A revisions.',
+    defaultCategory: 'Client',
+    defaultLetterType: 'Reminder',
+    badgeColor: '#0F766E',
+    build: ({ client, cp204Record, ya, pic, letterDateIso, commonRemarks }) => {
       const clientName = client?.clientName || '[Client Name]';
       const clientId = client?.clientId || '[Client ID]';
       const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
@@ -132,6 +362,9 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
             latestRev.proposedEstimatedTax
           )} (${latestRev.reviewStatus || 'Recorded'})`
         : 'Current CP204A Revision Status: Pending client confirmation for 6th / 9th / 11th month review';
+      const noteLines = commonRemarks?.trim()
+        ? ['', `Additional Note: ${commonRemarks.trim()}`]
+        : [];
 
       return {
         recipientName: `The Board of Directors\n${clientName}`,
@@ -154,6 +387,7 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
           'Kindly review your latest management accounts and projected chargeable income for the current financial year, and revert to us with your signed confirmation on whether any initial estimate or CP204A revision is required at least five (5) working days prior to the statutory due date.',
           '',
           'Please note that under Section 107C(10), where the actual tax payable exceeds the revised tax estimate by more than 30%, a 10% penalty may be imposed on the excess difference.',
+          ...noteLines,
           '',
           `Should you require any clarification or assistance in projecting your revised estimate, please do not hesitate to contact ${picDisplay}.`,
           '',

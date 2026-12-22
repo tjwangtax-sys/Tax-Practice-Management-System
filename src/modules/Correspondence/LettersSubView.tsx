@@ -13,6 +13,7 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   FileSpreadsheet,
+  Layers,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -64,6 +65,7 @@ import { ClientModal } from '../ClientMaster/ClientModal';
 import { formatClientFyeDisplay } from './letterTemplates';
 import { GenerateLetterModal } from './GenerateLetterModal';
 import { UploadLetterModal } from './UploadLetterModal';
+import { BatchGenerateLettersModal } from './BatchGenerateLettersModal';
 
 const LETTERS_COLUMNS: ColumnDef[] = [
   { key: 'correspondenceId', label: 'Ref / ID', defaultVisible: true },
@@ -157,6 +159,7 @@ export const LettersSubView: React.FC = () => {
 
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
   const [editingGenerated, setEditingGenerated] = useState<CorrespondenceRecord | null>(null);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [editingUploaded, setEditingUploaded] = useState<CorrespondenceRecord | null>(null);
   const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
@@ -654,6 +657,14 @@ export const LettersSubView: React.FC = () => {
                 <FileText className="w-3.5 h-3.5" />
                 Generate Letter
               </button>
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md whitespace-nowrap"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Batch Generate
+              </button>
             </div>
           ) : undefined
         }
@@ -1122,6 +1133,11 @@ export const LettersSubView: React.FC = () => {
           setUploadModalOpen(false);
           setEditingUploaded(null);
         }}
+      />
+
+      <BatchGenerateLettersModal
+        open={batchModalOpen}
+        onClose={() => setBatchModalOpen(false)}
       />
 
       <ClientModal
