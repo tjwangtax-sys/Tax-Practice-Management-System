@@ -12,6 +12,8 @@ import {
   FileSpreadsheet,
   FileText,
   ExternalLink,
+  Briefcase,
+  Building2,
 } from 'lucide-react';
 import {
   ClientCategory,
@@ -27,12 +29,17 @@ import { useData } from '../../context/DataContext';
 import { useColumnVisibility } from '../../hooks/useColumnVisibility';
 import { RegisterToolbar } from '../../components/RegisterToolbar';
 import {
+  buildAllClientsSummaryRows,
+  buildIndividualBusinessRows,
   Cp204WorkdoneColumnKey,
   Cp204WorkdoneRow,
   Cp204WorkdoneSection,
+  exportAllClientsSummaryCsv,
+  exportAllClientsSummaryExcel,
   exportCp204WorkdonePdf,
   exportToCsv,
   exportToExcel,
+  INDIVIDUAL_BUSINESS_EXPORT_COLUMNS,
   printRegisterHtml,
 } from '../../lib/exportUtils';
 import { extractFyeMonth, formatDateDDMMYYYY, isIsoDateString } from '../../lib/deadlineUtils';
@@ -57,7 +64,9 @@ type ReportTab =
   | 'deadline'
   | 'submission-status'
   | 'cp204-monthly'
+  | 'all-clients-summary'
   | 'client-master'
+  | 'individual-business'
   | 'pic-workload'
   | 'correspondence'
   | 'pic-handover';
@@ -255,11 +264,53 @@ const REPORT_TABS: Array<{ id: ReportTab; label: string; icon: React.ComponentTy
   { id: 'deadline', label: 'Deadline', icon: Clock },
   { id: 'submission-status', label: 'Submission Status', icon: FileCheck2 },
   { id: 'cp204-monthly', label: 'CP204 / CP204A Submitted by Month', icon: CalendarCheck },
+  { id: 'all-clients-summary', label: 'All Clients Summary', icon: Building2 },
   { id: 'client-master', label: 'Client Master', icon: Users },
+  { id: 'individual-business', label: 'Individual Business List', icon: Briefcase },
   { id: 'pic-workload', label: 'PIC Workload', icon: CheckCircle2 },
   { id: 'correspondence', label: 'Correspondence', icon: Mail },
   { id: 'pic-handover', label: 'PIC Handover Log', icon: ArrowLeftRight },
 ];
+
+type ReportGroupId =
+  | 'jobs-deadlines'
+  | 'cp204-submissions'
+  | 'clients-business'
+  | 'pic-correspondence';
+
+const REPORT_GROUPS: Array<{
+  id: ReportGroupId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  tabs: ReportTab[];
+}> = [
+  {
+    id: 'jobs-deadlines',
+    label: 'Jobs & Deadlines',
+    icon: FileBarChart2,
+    tabs: ['job-status', 'deadline', 'submission-status'],
+  },
+  {
+    id: 'cp204-submissions',
+    label: 'CP204 Submissions',
+    icon: CalendarCheck,
+    tabs: ['cp204-monthly'],
+  },
+  {
+    id: 'clients-business',
+    label: 'Clients & Business',
+    icon: Users,
+    tabs: ['all-clients-summary', 'client-master', 'individual-business'],
+  },
+  {
+    id: 'pic-correspondence',
+    label: 'PIC & Correspondence',
+    icon: Mail,
+    tabs: ['pic-workload', 'correspondence', 'pic-handover'],
+  },
+];
+
+const REPORT_TAB_BY_ID = new Map(REPORT_TABS.map((t) => [t.id, t]));
 
 const COLUMNS_BY_REPORT: Record<ReportTab, ColumnDef[]> = {
   'job-status': [
@@ -318,6 +369,17 @@ const COLUMNS_BY_REPORT: Record<ReportTab, ColumnDef[]> = {
     { key: 'cp204Status', label: 'Status', defaultVisible: true },
     { key: 'ackRef', label: 'Ack / Ref No.', defaultVisible: true },
   ],
+  'all-clients-summary': [
+    { key: 'clientId', label: 'Client ID', defaultVisible: true },
+    { key: 'clientName', label: 'Client Name', defaultVisible: true },
+    { key: 'entityType', label: 'Entity Type', defaultVisible: true },
+    { key: 'businessName', label: 'Business / Trade Name', defaultVisible: true },
+    { key: 'tin', label: 'TIN No.', defaultVisible: true },
+    { key: 'eNumber', label: 'E Number', defaultVisible: true },
+    { key: 'tuPic', label: 'TU PIC', defaultVisible: true },
+    { key: 'taxPic', label: 'Tax PIC', defaultVisible: true },
+    { key: 'clientStatus', label: 'Status', defaultVisible: true },
+  ],
   'client-master': [
     { key: 'clientId', label: 'Client ID', defaultVisible: true },
     { key: 'clientName', label: 'Client Name', defaultVisible: true },
@@ -330,6 +392,23 @@ const COLUMNS_BY_REPORT: Record<ReportTab, ColumnDef[]> = {
     { key: 'taxAgent', label: 'Tax Agent', defaultVisible: false, optional: true },
     { key: 'eInvoiceStatus', label: 'E-Invoice', defaultVisible: false, optional: true },
     { key: 'sstRegistered', label: 'SST', defaultVisible: false, optional: true },
+  ],
+  'individual-business': [
+    { key: 'clientId', label: 'Client ID', defaultVisible: true },
+    { key: 'clientName', label: 'Client Name', defaultVisible: true },
+    { key: 'category', label: 'Category', defaultVisible: false, optional: true },
+    { key: 'tin', label: 'TIN', defaultVisible: true },
+    { key: 'icOrRegNo', label: 'IC / Reg. No.', defaultVisible: true },
+    { key: 'businessName', label: 'Business / Trade Name', defaultVisible: true },
+    { key: 'businessNatureSource', label: 'Business Nature / Source', defaultVisible: true },
+    { key: 'businessSsmNo', label: 'Business SSM No.', defaultVisible: true, optional: true },
+    { key: 'businessENumber', label: 'Business E No.', defaultVisible: false, optional: true },
+    { key: 'businessStatus', label: 'Business Status', defaultVisible: false, optional: true },
+    { key: 'fyeYa', label: 'FYE / YA', defaultVisible: true },
+    { key: 'taxPic', label: 'PIC', defaultVisible: true },
+    { key: 'clientStatus', label: 'Status', defaultVisible: true },
+    { key: 'contactNo', label: 'Contact No.', defaultVisible: false, optional: true },
+    { key: 'email', label: 'Email', defaultVisible: false, optional: true },
   ],
   'pic-workload': [
     { key: 'pic', label: 'PIC Name', defaultVisible: true },
@@ -379,6 +458,28 @@ export const BasicReportsView: React.FC = () => {
     getSettingsByGroup,
   } = useData();
   const [activeTab, setActiveTab] = useState<ReportTab>('job-status');
+  const [lastTabByGroup, setLastTabByGroup] = useState<Record<ReportGroupId, ReportTab>>({
+    'jobs-deadlines': 'job-status',
+    'cp204-submissions': 'cp204-monthly',
+    'clients-business': 'all-clients-summary',
+    'pic-correspondence': 'pic-workload',
+  });
+
+  const activeGroup = useMemo(
+    () => REPORT_GROUPS.find((g) => g.tabs.includes(activeTab)) ?? REPORT_GROUPS[0],
+    [activeTab]
+  );
+
+  useEffect(() => {
+    setLastTabByGroup((prev) =>
+      prev[activeGroup.id] === activeTab ? prev : { ...prev, [activeGroup.id]: activeTab }
+    );
+  }, [activeGroup.id, activeTab]);
+
+  const handleSelectGroup = (group: (typeof REPORT_GROUPS)[number]) => {
+    if (group.tabs.includes(activeTab)) return;
+    setActiveTab(lastTabByGroup[group.id] || group.tabs[0]);
+  };
 
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const currentYearMonth = useMemo(() => todayStr.slice(0, 7), [todayStr]);
@@ -408,6 +509,20 @@ export const BasicReportsView: React.FC = () => {
   const [departingPicFilter, setDepartingPicFilter] = useState('');
   const [incomingPicFilter, setIncomingPicFilter] = useState('');
   const [handoverScopeFilter, setHandoverScopeFilter] = useState<'' | 'Client' | 'Job'>('');
+
+  // Individual Client Business List Filters
+  const [indivScopeFilter, setIndivScopeFilter] = useState<'individual' | 'non-corporate'>(
+    'individual'
+  );
+  const [indivBusinessFilter, setIndivBusinessFilter] = useState<
+    '' | 'with-business' | 'non-business'
+  >('');
+  const [indivStatusFilter, setIndivStatusFilter] = useState<'' | 'active' | 'inactive'>('');
+  const [indivPicFilter, setIndivPicFilter] = useState('');
+
+  // All Clients Summary Filters
+  const [summaryEntityFilter, setSummaryEntityFilter] = useState<'' | ClientCategory>('');
+  const [summaryStatusFilter, setSummaryStatusFilter] = useState<'' | 'active' | 'inactive'>('');
 
   const columns = COLUMNS_BY_REPORT[activeTab];
   const { visibleColumns, toggleColumn, resetColumns } = useColumnVisibility(
@@ -924,6 +1039,62 @@ export const BasicReportsView: React.FC = () => {
     });
   }, [jobs, clientMap, search, categoryFilter, fyeFilter, jobTypeFilter, yaFilter, submissionFilter]);
 
+  // Pre-compute All Clients Summary rows from already-loaded in-memory DataContext state
+  const allClientsSummaryRows = useMemo(
+    () => buildAllClientsSummaryRows(clients, '—'),
+    [clients]
+  );
+
+  const allClientsSummaryKpis = useMemo(() => {
+    let total = 0;
+    let corporate = 0;
+    let individual = 0;
+    let individualWithBiz = 0;
+    let active = 0;
+    let inactive = 0;
+    for (const r of allClientsSummaryRows) {
+      total += 1;
+      if (r.entityType === 'Corporate') corporate += 1;
+      if (r.entityType === 'Individual') {
+        individual += 1;
+        if (r._hasBusiness === 'Yes') individualWithBiz += 1;
+      }
+      if (isExcludedComplianceClientStatus(String(r.clientStatus))) inactive += 1;
+      else active += 1;
+    }
+    return { total, corporate, individual, individualWithBiz, active, inactive };
+  }, [allClientsSummaryRows]);
+
+  // Pre-compute Individual & Non-Corporate Business Info rows from already-loaded in-memory DataContext state
+  const allIndividualBusinessRows = useMemo(() => {
+    const nonCorpClients = clients.filter((c) => c.category !== 'Corporate');
+    return buildIndividualBusinessRows(nonCorpClients, jobs, '—');
+  }, [clients, jobs]);
+
+  const distinctIndivPics = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of allIndividualBusinessRows) {
+      const p = String(r.taxPic || '').trim();
+      if (p && p !== '—') set.add(p);
+    }
+    return Array.from(set).sort();
+  }, [allIndividualBusinessRows]);
+
+  const individualBusinessKpis = useMemo(() => {
+    let total = 0;
+    let withBusiness = 0;
+    let nonBusiness = 0;
+    let active = 0;
+    for (const r of allIndividualBusinessRows) {
+      if (indivScopeFilter === 'individual' && r.category !== 'Individual') continue;
+      total += 1;
+      if (r._hasBusiness === 'Yes') withBusiness += 1;
+      else nonBusiness += 1;
+      if (!isExcludedComplianceClientStatus(String(r.clientStatus))) active += 1;
+    }
+    return { total, withBusiness, nonBusiness, active };
+  }, [allIndividualBusinessRows, indivScopeFilter]);
+
   // Build rows for the currently active report
   const reportRows = useMemo<Array<Record<string, string | number>>>(() => {
     const q = search.trim().toLowerCase();
@@ -1072,6 +1243,41 @@ export const BasicReportsView: React.FC = () => {
         }));
     }
 
+    if (activeTab === 'all-clients-summary') {
+      return allClientsSummaryRows.filter((row) => {
+        if (summaryEntityFilter && row.entityType !== summaryEntityFilter) return false;
+        if (
+          summaryStatusFilter === 'active' &&
+          isExcludedComplianceClientStatus(String(row.clientStatus))
+        ) {
+          return false;
+        }
+        if (
+          summaryStatusFilter === 'inactive' &&
+          !isExcludedComplianceClientStatus(String(row.clientStatus))
+        ) {
+          return false;
+        }
+        if (q) {
+          const hay = [
+            row.clientName,
+            row.clientId,
+            row.entityType,
+            row.businessName,
+            row.tin,
+            row.eNumber,
+            row.tuPic,
+            row.taxPic,
+            row.clientStatus,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
     if (activeTab === 'client-master') {
       return clients
         .filter((c) => {
@@ -1125,6 +1331,48 @@ export const BasicReportsView: React.FC = () => {
             sstRegistered: c.sstRegistered || '—',
           };
         });
+    }
+
+    if (activeTab === 'individual-business') {
+      return allIndividualBusinessRows.filter((row) => {
+        if (indivScopeFilter === 'individual' && row.category !== 'Individual') return false;
+        if (indivBusinessFilter === 'with-business' && row._hasBusiness !== 'Yes') return false;
+        if (indivBusinessFilter === 'non-business' && row._hasBusiness !== 'No') return false;
+        if (indivStatusFilter === 'active' && isExcludedComplianceClientStatus(String(row.clientStatus))) {
+          return false;
+        }
+        if (
+          indivStatusFilter === 'inactive' &&
+          !isExcludedComplianceClientStatus(String(row.clientStatus))
+        ) {
+          return false;
+        }
+        if (indivPicFilter && String(row.taxPic) !== indivPicFilter) return false;
+        if (q) {
+          const hay = [
+            row.clientId,
+            row.clientName,
+            row.category,
+            row.tin,
+            row.icOrRegNo,
+            row.businessName,
+            row.businessNatureSource,
+            row.businessType,
+            row.businessSsmNo,
+            row.businessENumber,
+            row.businessStatus,
+            row.fyeYa,
+            row.taxPic,
+            row.clientStatus,
+            row.contactNo,
+            row.email,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
     }
 
     if (activeTab === 'pic-workload') {
@@ -1273,6 +1521,14 @@ export const BasicReportsView: React.FC = () => {
     cp204CategoryFilter,
     cp204StatusFilter,
     clients,
+    allClientsSummaryRows,
+    summaryEntityFilter,
+    summaryStatusFilter,
+    allIndividualBusinessRows,
+    indivScopeFilter,
+    indivBusinessFilter,
+    indivStatusFilter,
+    indivPicFilter,
     correspondenceRecords,
     allHandoverEvents,
     clientMap,
@@ -1385,6 +1641,13 @@ export const BasicReportsView: React.FC = () => {
       jobTypeFilter ||
       yaFilter ||
       submissionFilter ||
+      (activeTab === 'all-clients-summary' &&
+        (Boolean(summaryEntityFilter) || Boolean(summaryStatusFilter))) ||
+      (activeTab === 'individual-business' &&
+        (indivScopeFilter !== 'individual' ||
+          Boolean(indivBusinessFilter) ||
+          Boolean(indivStatusFilter) ||
+          Boolean(indivPicFilter))) ||
       (activeTab === 'cp204-monthly' &&
         (cp204Month !== currentYearMonth ||
           cp204DateMode !== 'submission' ||
@@ -1406,6 +1669,16 @@ export const BasicReportsView: React.FC = () => {
     setJobTypeFilter('');
     setYaFilter('');
     setSubmissionFilter('');
+    if (activeTab === 'all-clients-summary') {
+      setSummaryEntityFilter('');
+      setSummaryStatusFilter('');
+    }
+    if (activeTab === 'individual-business') {
+      setIndivScopeFilter('individual');
+      setIndivBusinessFilter('');
+      setIndivStatusFilter('');
+      setIndivPicFilter('');
+    }
     if (activeTab === 'cp204-monthly') {
       setCp204Month(currentYearMonth);
       setCp204DateMode('submission');
@@ -1428,7 +1701,20 @@ export const BasicReportsView: React.FC = () => {
   const exportFileBase =
     activeTab === 'cp204-monthly'
       ? `TPMS_CP204_Submitted_${cp204Month || 'All_Months'}_${cp204DateMode}`
+      : activeTab === 'all-clients-summary'
+      ? `TPMS_All_Clients_Summary_${todayStr}`
+      : activeTab === 'individual-business'
+      ? `TPMS_Individual_Clients_Business_Info_${todayStr}`
       : `TPMS_Report_${activeTab}_${todayStr}`;
+
+  const getCleanIndividualExportRows = () =>
+    excel.rows.map((row) => {
+      const cleaned: Record<string, string | number> = {};
+      for (const [k, v] of Object.entries(row)) {
+        cleaned[k] = v === '—' ? '' : v;
+      }
+      return cleaned;
+    });
   const visibleCols = useMemo(
     () => columns.filter((c) => visibleColumns[c.key]),
     [columns, visibleColumns]
@@ -1668,24 +1954,24 @@ export const BasicReportsView: React.FC = () => {
         </p>
       </div>
 
-      {/* 6 Report Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2">
-        {REPORT_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
+      {/* 4 Single-Row Top-Level Report Group Tabs */}
+      <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-slate-200 pb-2">
+        {REPORT_GROUPS.map((group) => {
+          const Icon = group.icon;
+          const active = activeGroup.id === group.id;
           return (
             <button
-              key={tab.id}
+              key={group.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+              onClick={() => handleSelectGroup(group)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                 active
-                  ? 'bg-teal-700 text-white border-teal-700'
+                  ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              {group.label}
             </button>
           );
         })}
@@ -1765,15 +2051,113 @@ export const BasicReportsView: React.FC = () => {
             </div>
           </button>
 
-          <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setIndivScopeFilter('non-corporate');
+              setActiveTab('individual-business');
+            }}
+            className="text-left bg-white border border-slate-200 hover:border-indigo-300 rounded-lg px-3.5 py-2.5 transition-colors"
+            title="Open Individual & Non-Corporate Business Info List"
+          >
             <div className="text-[11px] font-medium text-slate-500">Individual / Other</div>
             <div className="text-lg font-bold font-mono tabular-nums text-indigo-700 mt-0.5">
               {clientMasterKpis.individualOther.toLocaleString()}
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">
-              {clientMasterKpis.activeIndividualOther} active compliance
+            <div className="text-[10px] text-indigo-600 mt-0.5">
+              {clientMasterKpis.activeIndividualOther} active · View Business Info →
             </div>
-          </div>
+          </button>
+        </div>
+      )}
+
+      {/* Individual Client Business List Summary Strip */}
+      {activeTab === 'individual-business' && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setIndivBusinessFilter('');
+              setIndivStatusFilter('');
+            }}
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              !indivBusinessFilter && !indivStatusFilter
+                ? 'border-teal-600 ring-1 ring-teal-600/20 bg-teal-50/30'
+                : 'border-slate-200 hover:border-teal-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">
+              {indivScopeFilter === 'individual'
+                ? 'Total Individual Clients'
+                : 'Total Non-Corporate Clients'}
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {individualBusinessKpis.total.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Click to show all in scope</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setIndivBusinessFilter((prev) => (prev === 'with-business' ? '' : 'with-business'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              indivBusinessFilter === 'with-business'
+                ? 'border-amber-500 ring-1 ring-amber-500/20 bg-amber-50/30'
+                : 'border-slate-200 hover:border-amber-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">
+              With Business (Form B / Trade)
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-amber-700 mt-0.5">
+              {individualBusinessKpis.withBusiness.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              Has business name, SSM, or Form B source
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setIndivBusinessFilter((prev) => (prev === 'non-business' ? '' : 'non-business'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              indivBusinessFilter === 'non-business'
+                ? 'border-sky-500 ring-1 ring-sky-500/20 bg-sky-50/30'
+                : 'border-slate-200 hover:border-sky-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">Non-Business (Form BE)</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-sky-700 mt-0.5">
+              {individualBusinessKpis.nonBusiness.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              Employment / non-business taxpayers
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setIndivStatusFilter((prev) => (prev === 'active' ? '' : 'active'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              indivStatusFilter === 'active'
+                ? 'border-emerald-600 ring-1 ring-emerald-600/20 bg-emerald-50/30'
+                : 'border-slate-200 hover:border-emerald-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">Active Compliance</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+              {individualBusinessKpis.active.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              Excluding Inactive / Resigned / Closed
+            </div>
+          </button>
         </div>
       )}
 
@@ -1898,13 +2282,99 @@ export const BasicReportsView: React.FC = () => {
         </div>
       )}
 
+      {/* All Clients Summary KPI Strip */}
+      {activeTab === 'all-clients-summary' && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setSummaryEntityFilter('');
+              setSummaryStatusFilter('');
+            }}
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              !summaryEntityFilter && !summaryStatusFilter
+                ? 'border-teal-600 ring-1 ring-teal-600/20 bg-teal-50/30'
+                : 'border-slate-200 hover:border-teal-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">All Clients</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {allClientsSummaryKpis.total.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Click to show all clients</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSummaryEntityFilter((prev) => (prev === 'Corporate' ? '' : 'Corporate'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              summaryEntityFilter === 'Corporate'
+                ? 'border-teal-600 ring-1 ring-teal-600/20 bg-teal-50/30'
+                : 'border-slate-200 hover:border-teal-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">Corporate</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-teal-700 mt-0.5">
+              {allClientsSummaryKpis.corporate.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Sdn. Bhd. / Corporate entities</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSummaryEntityFilter((prev) => (prev === 'Individual' ? '' : 'Individual'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              summaryEntityFilter === 'Individual'
+                ? 'border-indigo-600 ring-1 ring-indigo-600/20 bg-indigo-50/30'
+                : 'border-slate-200 hover:border-indigo-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">Individual</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-indigo-700 mt-0.5">
+              {allClientsSummaryKpis.individual.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {allClientsSummaryKpis.individualWithBiz.toLocaleString()} with business / trade name
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSummaryStatusFilter((prev) => (prev === 'active' ? '' : 'active'))
+            }
+            className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
+              summaryStatusFilter === 'active'
+                ? 'border-emerald-600 ring-1 ring-emerald-600/20 bg-emerald-50/30'
+                : 'border-slate-200 hover:border-emerald-300'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">Active Clients</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+              {allClientsSummaryKpis.active.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {allClientsSummaryKpis.inactive.toLocaleString()} inactive / resigned
+            </div>
+          </button>
+        </div>
+      )}
+
       {/* Register Toolbar with Required Filters */}
       <RegisterToolbar
         searchValue={search}
         onSearchChange={setSearch}
         searchPlaceholder={
-          activeTab === 'cp204-monthly'
+          activeTab === 'all-clients-summary'
+            ? 'Search Client Name, Client ID, Business Name, TIN, E Number, TU PIC, or Tax PIC...'
+            : activeTab === 'cp204-monthly'
             ? 'Search Client Name, Client ID, TIN, or PIC...'
+            : activeTab === 'individual-business'
+            ? 'Search Client ID, Name, IC/SSM No., TIN, Business Name, or PIC...'
             : `Search ${activeTabLabel} report...`
         }
         hasActiveFilters={hasActiveFilters}
@@ -1914,9 +2384,28 @@ export const BasicReportsView: React.FC = () => {
         onToggleColumn={toggleColumn}
         onResetColumns={resetColumns}
         onExportExcel={() =>
-          exportToExcel(`${exportFileBase}.xlsx`, activeTabLabel, visibleCols, excel.rows)
+          activeTab === 'all-clients-summary'
+            ? exportAllClientsSummaryExcel(excel.rows, `${exportFileBase}.xlsx`)
+            : activeTab === 'individual-business'
+            ? exportToExcel(
+                `${exportFileBase}.xlsx`,
+                'Individual_Business_List',
+                INDIVIDUAL_BUSINESS_EXPORT_COLUMNS,
+                getCleanIndividualExportRows()
+              )
+            : exportToExcel(`${exportFileBase}.xlsx`, activeTabLabel, visibleCols, excel.rows)
         }
-        onExportCsv={() => exportToCsv(`${exportFileBase}.csv`, visibleCols, excel.rows)}
+        onExportCsv={() =>
+          activeTab === 'all-clients-summary'
+            ? exportAllClientsSummaryCsv(excel.rows, `${exportFileBase}.csv`)
+            : activeTab === 'individual-business'
+            ? exportToCsv(
+                `${exportFileBase}.csv`,
+                INDIVIDUAL_BUSINESS_EXPORT_COLUMNS,
+                getCleanIndividualExportRows()
+              )
+            : exportToCsv(`${exportFileBase}.csv`, visibleCols, excel.rows)
+        }
         onPrint={() =>
           printRegisterHtml(
             `Basic Report — ${activeTabLabel}`,
@@ -1940,6 +2429,28 @@ export const BasicReportsView: React.FC = () => {
                 excel.rows,
                 true
               )
+        }
+        primaryAction={
+          activeTab === 'all-clients-summary' ? (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => exportAllClientsSummaryExcel(excel.rows, `${exportFileBase}.xlsx`)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                Export Excel (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => exportAllClientsSummaryCsv(excel.rows, `${exportFileBase}.csv`)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                Export CSV (.csv)
+              </button>
+            </div>
+          ) : undefined
         }
         exportMenuItems={
           activeTab === 'cp204-monthly'
@@ -1969,7 +2480,120 @@ export const BasicReportsView: React.FC = () => {
         recordCount={excel.rows.length}
         totalCount={reportRows.length}
         filters={
-          activeTab === 'cp204-monthly' ? (
+          <>
+            {activeGroup.tabs.length > 1 && (
+              <>
+                <div
+                  role="tablist"
+                  aria-label={`${activeGroup.label} views`}
+                  className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100/80 p-0.5 shrink-0"
+                >
+                  {activeGroup.tabs.map((tabId) => {
+                    const tabDef = REPORT_TAB_BY_ID.get(tabId);
+                    if (!tabDef) return null;
+                    const TabIcon = tabDef.icon;
+                    const isSubActive = activeTab === tabId;
+                    return (
+                      <button
+                        key={tabId}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSubActive}
+                        onClick={() => setActiveTab(tabId)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                          isSubActive
+                            ? 'bg-white text-teal-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <TabIcon className="w-3 h-3 shrink-0" />
+                        {tabDef.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="hidden sm:inline-block h-4 w-px bg-slate-200 mx-0.5" />
+              </>
+            )}
+
+            {activeTab === 'all-clients-summary' ? (
+            <>
+              <select
+                value={summaryEntityFilter}
+                onChange={(e) => setSummaryEntityFilter(e.target.value as '' | ClientCategory)}
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Entity Types</option>
+                <option value="Corporate">Corporate</option>
+                <option value="Individual">Individual</option>
+                <option value="Partnership">Partnership</option>
+                <option value="Society">Society</option>
+                <option value="Other">Other</option>
+              </select>
+
+              <select
+                value={summaryStatusFilter}
+                onChange={(e) =>
+                  setSummaryStatusFilter(e.target.value as '' | 'active' | 'inactive')
+                }
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </>
+          ) : activeTab === 'individual-business' ? (
+            <>
+              <select
+                value={indivScopeFilter}
+                onChange={(e) =>
+                  setIndivScopeFilter(e.target.value as 'individual' | 'non-corporate')
+                }
+                className="px-2 py-1 text-xs bg-teal-50 border border-teal-200 rounded-md text-teal-900 font-medium"
+              >
+                <option value="individual">Individual Clients Only</option>
+                <option value="non-corporate">All Non-Corporate (Indiv / Partnership / Society)</option>
+              </select>
+
+              <select
+                value={indivBusinessFilter}
+                onChange={(e) =>
+                  setIndivBusinessFilter(e.target.value as '' | 'with-business' | 'non-business')
+                }
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Business Sources</option>
+                <option value="with-business">With Business (Form B / Trade)</option>
+                <option value="non-business">Non-Business (Form BE Only)</option>
+              </select>
+
+              <select
+                value={indivPicFilter}
+                onChange={(e) => setIndivPicFilter(e.target.value)}
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All PICs</option>
+                {distinctIndivPics.map((p) => (
+                  <option key={p} value={p}>
+                    PIC: {p}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={indivStatusFilter}
+                onChange={(e) =>
+                  setIndivStatusFilter(e.target.value as '' | 'active' | 'inactive')
+                }
+                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="">All Statuses</option>
+                <option value="active">Active Compliance</option>
+                <option value="inactive">Inactive / Excluded</option>
+              </select>
+            </>
+          ) : activeTab === 'cp204-monthly' ? (
             <>
               {/* Month Selector (YYYY-MM picker + All Months toggle) */}
               <div className="inline-flex items-center gap-1">
@@ -2197,7 +2821,8 @@ export const BasicReportsView: React.FC = () => {
                 </>
               )}
             </>
-          )
+          )}
+          </>
         }
       />
 
@@ -2494,6 +3119,47 @@ export const BasicReportsView: React.FC = () => {
                       );
                     }
 
+                    if (col.key === 'entityType') {
+                      const badgeCls =
+                        strVal === 'Corporate'
+                          ? 'bg-teal-50 text-teal-800 border-teal-200'
+                          : strVal === 'Individual'
+                          ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                          : strVal === 'Partnership'
+                          ? 'bg-violet-50 text-violet-800 border-violet-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200';
+                      return (
+                        <td key={col.key} className="py-2 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-medium ${badgeCls}`}
+                          >
+                            {strVal}
+                          </span>
+                        </td>
+                      );
+                    }
+
+                    if (col.key === 'businessNatureSource') {
+                      const hasBiz = row._hasBusiness === 'Yes';
+                      return (
+                        <td key={col.key} className="py-2 px-3 whitespace-nowrap">
+                          {strVal && strVal !== '—' ? (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-medium ${
+                                hasBiz
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-sky-50 text-sky-800 border-sky-200'
+                              }`}
+                            >
+                              {strVal}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      );
+                    }
+
                     const reportClientLookup =
                       col.key === 'clientName'
                         ? {
@@ -2524,9 +3190,21 @@ export const BasicReportsView: React.FC = () => {
                             ? 'text-right font-mono tabular-nums text-slate-800'
                             : col.key === 'clientName'
                             ? `font-medium ${clientNameHighlightClass}`
+                            : col.key === 'businessName'
+                            ? strVal === '—'
+                              ? 'text-slate-400'
+                              : 'font-medium text-slate-900'
                             : col.key === 'pic'
                             ? 'font-medium text-slate-900'
-                            : isFirstId || col.key === 'recordId' || col.key === 'date'
+                            : isFirstId ||
+                              col.key === 'recordId' ||
+                              col.key === 'date' ||
+                              col.key === 'tin' ||
+                              col.key === 'eNumber' ||
+                              col.key === 'icOrRegNo' ||
+                              col.key === 'businessSsmNo' ||
+                              col.key === 'businessENumber' ||
+                              col.key === 'fyeYa'
                             ? 'font-mono text-slate-700'
                             : 'text-slate-700'
                         } ${stickyTdCls}`}

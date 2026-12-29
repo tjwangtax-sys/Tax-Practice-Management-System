@@ -1,7 +1,7 @@
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { showToast } from './toast';
-import type { ClientRecord } from '../types/tpms';
+import type { ClientRecord, TaxJob } from '../types/tpms';
 import {
   DEFAULT_FIRM_LETTERHEAD,
   FirmLetterheadConfig,
@@ -245,12 +245,15 @@ export function sanitizeClientExportCell(
     category.toLowerCase() === 'individual' &&
     (normKey === 'businessstatus' || normKey === 'business status')
   ) {
-    const bizName = String(row.businessName ?? row['Business Name'] ?? '').trim();
+    const bizName = String(
+      row.businessName ?? row['Business Name'] ?? row['Business / Trade Name'] ?? ''
+    ).trim();
+    const bizSsm = String(row.businessSsmNo ?? row['Business SSM No.'] ?? '').trim();
     const bizHistoryArr = row.businessHistory;
     const hasBizHistory =
       (Array.isArray(bizHistoryArr) && bizHistoryArr.length > 0) ||
       (typeof row._businessHistoryCount === 'number' && row._businessHistoryCount > 0);
-    if (!bizName && !hasBizHistory) {
+    if (!bizName && !bizSsm && !hasBizHistory) {
       return '';
     }
   }
@@ -302,6 +305,510 @@ export function withClientMasterSection6Columns(columns: ExportColumn[]): Export
   }
 
   return [...nonSection6, ...CLIENT_MASTER_SECTION6_EXPORT_COLUMNS];
+}
+
+export interface IndividualBusinessSummary {
+  hasBusiness: boolean;
+  hasActiveBusiness: boolean;
+  businessName: string;
+  businessCount: number;
+  businessType: string;
+  businessSsmNo: string;
+  businessENumber: string;
+  businessStatus: string;
+  businessNatureSource: string;
+  fyeYa: string;
+  icOrRegNo: string;
+  latestYa: string;
+}
+
+export interface IndividualClientBusinessRow extends Record<string, string | number> {
+  _id: string;
+  _hasBusiness: 'Yes' | 'No';
+  _hasActiveBusiness: 'Yes' | 'No';
+  _businessHistoryCount: number;
+  clientId: string;
+  clientName: string;
+  category: string;
+  tin: string;
+  icOrRegNo: string;
+  businessName: string;
+  businessNatureSource: string;
+  businessType: string;
+  businessSsmNo: string;
+  businessENumber: string;
+  businessStatus: string;
+  fyeYa: string;
+  taxPic: string;
+  clientStatus: string;
+  contactNo: string;
+  email: string;
+}
+
+export const INDIVIDUAL_BUSINESS_EXPORT_COLUMNS: ExportColumn[] = [
+  { key: 'clientId', label: 'Client ID' },
+  { key: 'clientName', label: 'Client Name' },
+  { key: 'category', label: 'Category' },
+  { key: 'tin', label: 'TIN' },
+  { key: 'icOrRegNo', label: 'IC / Reg. No.' },
+  { key: 'businessName', label: 'Business / Trade Name' },
+  { key: 'businessNatureSource', label: 'Business Nature / Source' },
+  { key: 'businessSsmNo', label: 'Business SSM No.' },
+  { key: 'businessENumber', label: 'Business E No.' },
+  { key: 'businessStatus', label: 'Business Status' },
+  { key: 'fyeYa', label: 'FYE / YA' },
+  { key: 'taxPic', label: 'PIC' },
+  { key: 'clientStatus', label: 'Status' },
+  { key: 'contactNo', label: 'Contact No.' },
+  { key: 'email', label: 'Email' },
+];
+
+const INDIV_SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+function isClosedBizStatus(status?: string | null): boolean {
+  const norm = (status ?? '').trim().toLowerCase();
+  return (
+    norm === 'ceased' ||
+    norm === 'closed' ||
+    norm === 'closed / ceased' ||
+    norm === 'closed/ceased' ||
+    norm === 'inactive' ||
+    norm === 'terminated'
+  );
+}
+
+function pushUniqueCi(list: string[], value?: string | null): void {
+  const clean = (value ?? '').trim();
+  if (!clean) return;
+  const lower = clean.toLowerCase();
+  if (!list.some((item) => item.toLowerCase() === lower)) {
+    list.push(clean);
+  }
+}
+
+function normalizeClientKeyForLookup(id?: string | null): string {
+  return (id ?? '').replace(/\s+/g, '').toUpperCase();
+}
+
+function parseSimpleFyeMonth(raw?: string | number | null): number | null {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const numMatch = /^0?([1-9]|1[0-2])(?:\.0+)?$/.exec(s);
+  if (numMatch) return Number(numMatch[1]);
+  const isoMatch = /^\d{4}-(\d{1,2})-\d{1,2}$/.exec(s);
+  if (isoMatch) {
+    const m = Number(isoMatch[1]);
+    return m >= 1 && m <= 12 ? m : null;
+  }
+  const dmyMatch = /^\d{1,2}[/-](\d{1,2})(?:[/-]\d{2,4})?$/.exec(s);
+  if (dmyMatch) {
+    const m = Number(dmyMatch[2]);
+    return m >= 1 && m <= 12 ? m : null;
+  }
+  const prefixMatch = /^(?:fye\s*|m)?0?([1-9]|1[0-2])(?:\s*[-–—/]|$)/i.exec(s);
+  if (prefixMatch) {
+    const m = Number(prefixMatch[1]);
+    return m >= 1 && m <= 12 ? m : null;
+  }
+  const lower = s.toLowerCase();
+  for (let i = 0; i < INDIV_SHORT_MONTHS.length; i += 1) {
+    if (lower.includes(INDIV_SHORT_MONTHS[i].toLowerCase())) {
+      return i + 1;
+    }
+  }
+  return null;
+}
+
+function extractYearDigits(raw?: string | null): number | null {
+  const m = /\b(19\d{2}|20\d{2})\b/.exec((raw ?? '').trim());
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Extracts normalized Individual & Business Info fields from an in-memory ClientRecord
+ * (plus optional linked TaxJobs for latest YA / Form B inference).
+ */
+export function extractClientBusinessSummary(
+  client: ClientRecord,
+  linkedJobs: TaxJob[] = []
+): IndividualBusinessSummary {
+  const historyRows = Array.isArray(client.businessHistory) ? client.businessHistory : [];
+
+  // Sort history so primary & operating rows appear first
+  const sortedHistory = [...historyRows].sort((a, b) => {
+    const aPrimary = a.isPrimary ? 1 : 0;
+    const bPrimary = b.isPrimary ? 1 : 0;
+    if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+    const aActive = !(a.endDate ?? '').trim() && !isClosedBizStatus(a.status) ? 1 : 0;
+    const bActive = !(b.endDate ?? '').trim() && !isClosedBizStatus(b.status) ? 1 : 0;
+    return bActive - aActive;
+  });
+
+  const names: string[] = [];
+  const types: string[] = [];
+  const ssms: string[] = [];
+  const eNums: string[] = [];
+  const statuses: string[] = [];
+  let hasActiveBizRecord = false;
+
+  for (const row of sortedHistory) {
+    pushUniqueCi(names, row.businessName);
+    pushUniqueCi(types, row.businessType);
+    pushUniqueCi(ssms, row.ssmNo);
+    pushUniqueCi(eNums, row.eNumber);
+    pushUniqueCi(statuses, row.status);
+    const hasEnd = Boolean((row.endDate ?? '').trim());
+    const stLower = (row.status ?? '').trim().toLowerCase();
+    if (!hasEnd && !isClosedBizStatus(stLower) && stLower !== 'dormant') {
+      if ((row.businessName ?? '').trim() || (row.ssmNo ?? '').trim() || (row.businessType ?? '').trim()) {
+        hasActiveBizRecord = true;
+      }
+    }
+  }
+
+  pushUniqueCi(names, client.businessName);
+  pushUniqueCi(types, client.businessType);
+  pushUniqueCi(ssms, client.businessSsmNo);
+  pushUniqueCi(eNums, client.businessENumber);
+  pushUniqueCi(eNums, client.eNumber);
+
+  if ((client.businessName ?? '').trim() || (client.businessSsmNo ?? '').trim()) {
+    pushUniqueCi(statuses, client.businessStatus);
+    if (sortedHistory.length === 0 && !isClosedBizStatus(client.businessStatus)) {
+      const stLower = (client.businessStatus ?? '').trim().toLowerCase();
+      if (stLower !== 'dormant') {
+        hasActiveBizRecord = true;
+      }
+    }
+  }
+
+  const incomeTypes = Array.isArray(client.incomeTypes)
+    ? client.incomeTypes.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const incomeLower = incomeTypes.map((s) => s.toLowerCase());
+
+  const hasBusinessIncomeTag = incomeLower.some(
+    (s) =>
+      s.includes('form b)') ||
+      s.includes('business') ||
+      s.includes('sole prop') ||
+      s.includes('partnership')
+  );
+  const hasFormBJob = linkedJobs.some((j) => {
+    const jt = `${j.jobType || ''} ${j.formType || ''}`.toLowerCase();
+    return /\bform\s*b\b/.test(jt);
+  });
+
+  const hasRecordedBiz =
+    names.length > 0 || ssms.length > 0 || sortedHistory.length > 0 || types.length > 0;
+  const hasActiveBusiness = hasActiveBizRecord || hasBusinessIncomeTag || hasFormBJob;
+  const hasBusiness = hasRecordedBiz || hasBusinessIncomeTag || hasFormBJob;
+
+  // Build crisp Business Nature / Source indicator
+  const sourceParts: string[] = [];
+  if (client.category === 'Individual') {
+    if (incomeTypes.length > 0) {
+      for (const raw of incomeTypes) {
+        const norm = raw.toLowerCase();
+        if (norm.includes('form tp') || norm.includes('deceased')) {
+          pushUniqueCi(sourceParts, 'Deceased (Form TP)');
+        } else if (norm.includes('form m') || norm.includes('non-resident')) {
+          pushUniqueCi(sourceParts, 'Non-Resident (Form M)');
+        } else if (norm.includes('business') || norm.includes('sole prop') || norm.includes('form b)')) {
+          pushUniqueCi(sourceParts, 'Business (Form B)');
+        } else if (norm.includes('partnership')) {
+          pushUniqueCi(sourceParts, 'Partnership');
+        } else if (norm.includes('rental') || norm.includes('investment')) {
+          pushUniqueCi(sourceParts, 'Rental / Investment');
+        } else if (norm.includes('employment') || norm.includes('form be')) {
+          pushUniqueCi(sourceParts, 'Employment (Form BE)');
+        } else {
+          pushUniqueCi(sourceParts, raw);
+        }
+      }
+      if (hasActiveBizRecord && !sourceParts.some((p) => p.toLowerCase().includes('business') || p.toLowerCase().includes('form b'))) {
+        sourceParts.unshift('Business (Form B)');
+      }
+    } else if (hasActiveBusiness) {
+      sourceParts.push('Business (Form B)');
+    } else if (hasRecordedBiz) {
+      sourceParts.push('Non-Business (Form BE) · Past Business');
+    } else {
+      sourceParts.push('Non-Business (Form BE)');
+    }
+  } else if (client.category === 'Partnership') {
+    sourceParts.push('Partnership (Form P)');
+  } else if ((client.category || '').toLowerCase().includes('society') || (client.category || '').toLowerCase().includes('association')) {
+    sourceParts.push('Society / Association (Form TF)');
+  } else if (client.category === 'Other') {
+    sourceParts.push(hasBusiness ? 'Other — Business Source' : 'Other — Non-Corporate');
+  } else {
+    sourceParts.push('Corporate (Form C)');
+  }
+
+  const businessTypeText = types.join('; ');
+  const sourceBase = sourceParts.join(', ');
+  let businessNatureSource = sourceBase;
+  if (businessTypeText) {
+    const baseLower = sourceBase.toLowerCase();
+    const nonRedundantTypes = types.filter((t) => !baseLower.includes(t.toLowerCase()));
+    if (nonRedundantTypes.length > 0) {
+      businessNatureSource = `${sourceBase} — ${nonRedundantTypes.join('; ')}`;
+    }
+  }
+
+  // Compute FYE / YA
+  const fyeMonthNum = parseSimpleFyeMonth(client.fye);
+  const fyeLabel = fyeMonthNum
+    ? `FYE ${String(fyeMonthNum).padStart(2, '0')} (${INDIV_SHORT_MONTHS[fyeMonthNum - 1]})`
+    : client.category === 'Individual'
+    ? '31 Dec'
+    : '';
+
+  let maxYaYear: number | null = null;
+  for (const j of linkedJobs) {
+    const y = extractYearDigits(j.ya);
+    if (y && (maxYaYear === null || y > maxYaYear)) maxYaYear = y;
+  }
+  if (Array.isArray(client.yaMonitoring)) {
+    for (const ym of client.yaMonitoring) {
+      const y = extractYearDigits(ym.ya);
+      if (y && (maxYaYear === null || y > maxYaYear)) maxYaYear = y;
+    }
+  }
+  const firstYaYear = extractYearDigits(client.firstYA || client.firstYa);
+  if (maxYaYear === null && firstYaYear !== null) {
+    maxYaYear = firstYaYear;
+  }
+
+  const latestYa = maxYaYear ? `YA ${maxYaYear}` : (client.firstYA || client.firstYa || '').trim();
+  const fyeYa = [fyeLabel, latestYa].filter(Boolean).join(' / ');
+
+  const icRaw = (client.companyNo || '').trim();
+  const icOrRegNo = icRaw || ssms[0] || '';
+
+  return {
+    hasBusiness,
+    hasActiveBusiness,
+    businessName: names.join('; '),
+    businessCount: Math.max(names.length, sortedHistory.length),
+    businessType: businessTypeText,
+    businessSsmNo: ssms.join('; '),
+    businessENumber: eNums.join('; '),
+    businessStatus: hasRecordedBiz ? statuses.join('; ') || (hasActiveBizRecord ? 'Active' : '') : '',
+    businessNatureSource,
+    fyeYa,
+    icOrRegNo,
+    latestYa,
+  };
+}
+
+/**
+ * Maps a filtered list of clients (plus optional in-memory jobs for YA/Form B context)
+ * into flat rows ready for table display and Excel/CSV export with all business info columns.
+ */
+export function buildIndividualBusinessRows(
+  clients: ClientRecord[],
+  jobs: TaxJob[] = [],
+  emptyPlaceholder = ''
+): IndividualClientBusinessRow[] {
+  const jobsByDocId = new Map<string, TaxJob[]>();
+  const jobsByClientId = new Map<string, TaxJob[]>();
+
+  for (const j of jobs) {
+    if (j.clientDocId) {
+      const list = jobsByDocId.get(j.clientDocId) || [];
+      list.push(j);
+      jobsByDocId.set(j.clientDocId, list);
+    }
+    const normCid = normalizeClientKeyForLookup(j.clientId);
+    if (normCid) {
+      const list = jobsByClientId.get(normCid) || [];
+      list.push(j);
+      jobsByClientId.set(normCid, list);
+    }
+  }
+
+  const fill = (val: string) => val.trim() || emptyPlaceholder;
+
+  return clients.map((c) => {
+    const byDoc = c.id ? jobsByDocId.get(c.id) || [] : [];
+    const byCid = jobsByClientId.get(normalizeClientKeyForLookup(c.clientId)) || [];
+    const linkedJobs = byDoc.length > 0 ? byDoc : byCid;
+    const summary = extractClientBusinessSummary(c, linkedJobs);
+    const contactNo = [c.phone, c.secondaryPhone]
+      .map((s) => (s || '').trim())
+      .filter(Boolean)
+      .join(' / ');
+
+    return {
+      _id: c.id || c.clientId,
+      _hasBusiness: summary.hasBusiness ? 'Yes' : 'No',
+      _hasActiveBusiness: summary.hasActiveBusiness ? 'Yes' : 'No',
+      _businessHistoryCount: Array.isArray(c.businessHistory) ? c.businessHistory.length : 0,
+      clientId: fill(c.clientId || ''),
+      clientName: fill(c.clientName || ''),
+      category: fill(c.category || 'Individual'),
+      tin: fill(c.tin || ''),
+      icOrRegNo: fill(summary.icOrRegNo),
+      businessName: fill(summary.businessName),
+      businessNatureSource: fill(summary.businessNatureSource),
+      businessType: fill(summary.businessType),
+      businessSsmNo: fill(summary.businessSsmNo),
+      businessENumber: fill(summary.businessENumber),
+      businessStatus: fill(summary.businessStatus),
+      fyeYa: fill(summary.fyeYa),
+      taxPic: fill(c.taxPic || ''),
+      clientStatus: fill(c.clientStatus || 'Active'),
+      contactNo: fill(contactNo),
+      email: fill(c.email || ''),
+    };
+  });
+}
+
+export function exportIndividualClientsWithBusinessExcel(
+  clients: ClientRecord[],
+  jobs: TaxJob[] = [],
+  filename?: string
+): void {
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = buildIndividualBusinessRows(clients, jobs, '');
+  exportToExcel(
+    filename || `TPMS_Individual_Clients_Business_Info_${today}.xlsx`,
+    'Individual_Business_List',
+    INDIVIDUAL_BUSINESS_EXPORT_COLUMNS,
+    rows
+  );
+}
+
+export function exportIndividualClientsWithBusinessCsv(
+  clients: ClientRecord[],
+  jobs: TaxJob[] = [],
+  filename?: string
+): void {
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = buildIndividualBusinessRows(clients, jobs, '');
+  exportToCsv(
+    filename || `TPMS_Individual_Clients_Business_Info_${today}.csv`,
+    INDIVIDUAL_BUSINESS_EXPORT_COLUMNS,
+    rows
+  );
+}
+
+export interface AllClientsSummaryRow extends Record<string, string | number> {
+  _id: string;
+  _hasBusiness: 'Yes' | 'No';
+  clientId: string;
+  clientName: string;
+  entityType: string;
+  businessName: string;
+  tin: string;
+  eNumber: string;
+  tuPic: string;
+  taxPic: string;
+  clientStatus: string;
+}
+
+export const ALL_CLIENTS_SUMMARY_EXPORT_COLUMNS: ExportColumn[] = [
+  { key: 'clientId', label: 'Client ID' },
+  { key: 'clientName', label: 'Client Name' },
+  { key: 'entityType', label: 'Entity Type' },
+  { key: 'businessName', label: 'Business / Trade Name' },
+  { key: 'tin', label: 'TIN No.' },
+  { key: 'eNumber', label: 'E Number' },
+  { key: 'tuPic', label: 'TU PIC' },
+  { key: 'taxPic', label: 'Tax PIC' },
+  { key: 'clientStatus', label: 'Status' },
+];
+
+/**
+ * Builds summary rows for ALL clients (Corporate, Individual, Partnership, Society, Other)
+ * from already-loaded in-memory ClientRecord data (zero extra Firestore queries).
+ */
+export function buildAllClientsSummaryRows(
+  clients: ClientRecord[],
+  emptyPlaceholder = '—'
+): AllClientsSummaryRow[] {
+  const fill = (val?: string | null) => (val ?? '').trim() || emptyPlaceholder;
+
+  return clients.map((c) => {
+    const isIndividual = c.category === 'Individual';
+    const bizSummary = extractClientBusinessSummary(c);
+
+    // Collect effective E Number starting with client.eNumber, then businessENumber & businessHistory
+    const eNums: string[] = [];
+    pushUniqueCi(eNums, c.eNumber);
+    pushUniqueCi(eNums, c.businessENumber);
+    if (Array.isArray(c.businessHistory)) {
+      const sortedHist = [...c.businessHistory].sort((a, b) => {
+        const aPrimary = a.isPrimary ? 1 : 0;
+        const bPrimary = b.isPrimary ? 1 : 0;
+        if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+        const aActive = !(a.endDate ?? '').trim() && !isClosedBizStatus(a.status) ? 1 : 0;
+        const bActive = !(b.endDate ?? '').trim() && !isClosedBizStatus(b.status) ? 1 : 0;
+        return bActive - aActive;
+      });
+      for (const h of sortedHist) {
+        pushUniqueCi(eNums, h.eNumber);
+      }
+    }
+
+    const resolvedBizName = isIndividual ? bizSummary.businessName : '';
+    const tuPicVal = (c.accountPic || c.account || '').trim();
+
+    return {
+      _id: c.id || c.clientId,
+      _hasBusiness: isIndividual && Boolean(resolvedBizName) ? 'Yes' : 'No',
+      clientId: fill(c.clientId),
+      clientName: fill(c.clientName),
+      entityType: fill(c.category || 'Corporate'),
+      businessName: resolvedBizName || '—',
+      tin: fill(c.tin),
+      eNumber: fill(eNums.join('; ')),
+      tuPic: fill(tuPicVal),
+      taxPic: fill(c.taxPic),
+      clientStatus: fill(c.clientStatus || 'Active'),
+    };
+  });
+}
+
+export function exportAllClientsSummaryExcel(
+  rows: Array<Record<string, unknown>>,
+  filename?: string
+): void {
+  const today = new Date().toISOString().slice(0, 10);
+  exportToExcel(
+    filename || `TPMS_All_Clients_Summary_${today}.xlsx`,
+    'All_Clients_Summary',
+    ALL_CLIENTS_SUMMARY_EXPORT_COLUMNS,
+    rows
+  );
+}
+
+export function exportAllClientsSummaryCsv(
+  rows: Array<Record<string, unknown>>,
+  filename?: string
+): void {
+  const today = new Date().toISOString().slice(0, 10);
+  exportToCsv(
+    filename || `TPMS_All_Clients_Summary_${today}.csv`,
+    ALL_CLIENTS_SUMMARY_EXPORT_COLUMNS,
+    rows
+  );
 }
 
 /**
