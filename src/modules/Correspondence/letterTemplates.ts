@@ -394,6 +394,8 @@ export interface SavedCustomLetterTemplate {
   defaultLetterType: CorrespondenceLetterType;
   createdAt: string;
   updatedAt: string;
+  createdBy?: string;
+  updatedBy?: string;
 }
 
 const MONTH_FULL_NAMES = [
@@ -1318,11 +1320,45 @@ export function isBuiltInLetterTemplateKey(key?: string | null): boolean {
 }
 
 // =============================================================================
-// Reusable Custom / Imported Letter Templates (Local Browser & In-Memory Store)
-// Zero extra Firestore queries; built-in LETTER_TEMPLATES remain protected.
+// Shared Firm Custom Letter Templates (Persisted in existing Firestore `settings`
+// collection under group = 'CUSTOM_LETTER_TEMPLATE' — zero extra queries;
+// built-in LETTER_TEMPLATES remain strictly read-only for everyone).
 // =============================================================================
+export const CUSTOM_LETTER_TEMPLATE_SETTING_GROUP = 'CUSTOM_LETTER_TEMPLATE';
+
 const CUSTOM_LETTER_TEMPLATES_STORAGE_KEY = 'tpms_custom_letter_templates_v1';
 let inMemoryCustomTemplatesCache: SavedCustomLetterTemplate[] | null = null;
+
+function sanitizeSharedTemplateDocId(rawId?: string | null): string {
+  const cleaned = (rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  return cleaned;
+}
+
+function coerceTimestampToIso(val: unknown, fallbackIso: string): string {
+  if (typeof val === 'string' && val.trim()) return val.trim();
+  if (val && typeof val === 'object') {
+    const maybeTs = val as { toDate?: () => Date; toMillis?: () => number };
+    if (typeof maybeTs.toDate === 'function') {
+      try {
+        return maybeTs.toDate().toISOString();
+      } catch {
+        return fallbackIso;
+      }
+    }
+    if (typeof maybeTs.toMillis === 'function') {
+      try {
+        return new Date(maybeTs.toMillis()).toISOString();
+      } catch {
+        return fallbackIso;
+      }
+    }
+  }
+  return fallbackIso;
+}
 
 function normalizeSavedCustomTemplate(
   raw: Partial<SavedCustomLetterTemplate>
@@ -1350,7 +1386,162 @@ function normalizeSavedCustomTemplate(
     defaultLetterType: raw.defaultLetterType || 'Reminder',
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : nowIso,
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : nowIso,
+    createdBy: typeof raw.createdBy === 'string' ? raw.createdBy.trim().slice(0, 160) : undefined,
+    updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy.trim().slice(0, 160) : undefined,
   };
+}
+
+/**
+ * Extracts shared custom letter templates from the existing Firestore `settings`
+ * snapshot documents without issuing any additional Firestore queries.
+ */
+export function extractCustomLetterTemplatesFromSettings(
+  rawDocs: Array<Record<string, unknown> & { id: string }>
+): SavedCustomLetterTemplate[] {
+  const nowIso = new Date().toISOString();
+  const parsed: SavedCustomLetterTemplate[] = [];
+  for (const docItem of rawDocs) {
+    if (docItem.group !== CUSTOM_LETTER_TEMPLATE_SETTING_GROUP) continue;
+    const name =
+      typeof docItem.displayName === 'string' && docItem.displayName.trim()
+        ? docItem.displayName
+        : typeof docItem.name === 'string'
+          ? docItem.name
+          : '';
+    const description =
+      typeof docItem.templateDescription === 'string'
+        ? docItem.templateDescription
+        : typeof docItem.description === 'string'
+          ? docItem.description
+          : '';
+    const subject =
+      typeof docItem.templateSubject === 'string'
+        ? docItem.templateSubject
+        : typeof docItem.subject === 'string'
+          ? docItem.subject
+          : '';
+    const body =
+      typeof docItem.templateBody === 'string'
+        ? docItem.templateBody
+        : typeof docItem.body === 'string'
+          ? docItem.body
+          : '';
+    const normalized = normalizeSavedCustomTemplate({
+      id: docItem.id,
+      name,
+      description,
+      subject,
+      body,
+      defaultCategory:
+        typeof docItem.defaultCategory === 'string'
+          ? (docItem.defaultCategory as CorrespondenceCategory)
+          : 'Client',
+      defaultLetterType:
+        typeof docItem.defaultLetterType === 'string'
+          ? (docItem.defaultLetterType as CorrespondenceLetterType)
+          : 'Reminder',
+      createdAt: coerceTimestampToIso(docItem.templateCreatedAt ?? docItem.createdAt, nowIso),
+      updatedAt: coerceTimestampToIso(docItem.templateUpdatedAt ?? docItem.updatedAt, nowIso),
+      createdBy: typeof docItem.createdBy === 'string' ? docItem.createdBy : undefined,
+      updatedBy: typeof docItem.updatedBy === 'string' ? docItem.updatedBy : undefined,
+    });
+    if (normalized) {
+      parsed.push(normalized);
+    }
+  }
+  return parsed.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * Validates and builds a Firestore `settings/{docId}` payload for a shared custom
+ * letter template that satisfies `isValidSetting()` and protects built-in keys.
+ */
+export function buildCustomLetterTemplateSettingDoc(
+  input: SaveCustomLetterTemplateInput,
+  existing?: SavedCustomLetterTemplate | null,
+  actor?: string
+): {
+  docId: string;
+  saved: SavedCustomLetterTemplate;
+  firestoreFields: Record<string, unknown>;
+} {
+  const cleanName = input.name.trim();
+  const cleanSubject = input.subject.trim();
+  const cleanBody = input.body.trim();
+  if (!cleanName) {
+    throw new Error('Template Name is required.');
+  }
+  if (!cleanSubject) {
+    throw new Error('Template Subject is required.');
+  }
+  if (!cleanBody) {
+    throw new Error('Template Body cannot be empty.');
+  }
+
+  const requestedId = (input.id || '').trim();
+  if (requestedId && isBuiltInLetterTemplateKey(requestedId)) {
+    throw new Error('Built-in standard templates are read-only and cannot be modified.');
+  }
+
+  const existingValidId =
+    existing && !isBuiltInLetterTemplateKey(existing.id)
+      ? sanitizeSharedTemplateDocId(existing.id)
+      : '';
+  const requestedValidId = requestedId ? sanitizeSharedTemplateDocId(requestedId) : '';
+  const docId =
+    existingValidId ||
+    (requestedValidId && !isBuiltInLetterTemplateKey(requestedValidId)
+      ? requestedValidId
+      : `LTR_TPL_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+  const nowIso = new Date().toISOString();
+  const cleanActor = (actor || '').trim().slice(0, 160);
+  const saved: SavedCustomLetterTemplate = {
+    id: docId,
+    name: cleanName.slice(0, 100),
+    description:
+      (input.description || '').trim().slice(0, 220) || 'Reusable custom letter template.',
+    subject: cleanSubject.slice(0, 200),
+    body: input.body.slice(0, 12000),
+    defaultCategory: input.defaultCategory || existing?.defaultCategory || 'Client',
+    defaultLetterType: input.defaultLetterType || existing?.defaultLetterType || 'Reminder',
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+    createdBy: existing?.createdBy || cleanActor || undefined,
+    updatedBy: cleanActor || existing?.updatedBy || undefined,
+  };
+
+  const firestoreFields: Record<string, unknown> = {
+    group: CUSTOM_LETTER_TEMPLATE_SETTING_GROUP,
+    code: docId.slice(0, 64),
+    displayName: saved.name.slice(0, 160),
+    module: 'Correspondence',
+    badgeColor: '#0F766E',
+    active: true,
+    sortOrder: 0,
+    templateDescription: saved.description,
+    templateSubject: saved.subject,
+    templateBody: saved.body,
+    defaultCategory: saved.defaultCategory,
+    defaultLetterType: saved.defaultLetterType,
+    templateCreatedAt: saved.createdAt,
+    templateUpdatedAt: saved.updatedAt,
+    createdBy: saved.createdBy || cleanActor,
+    updatedBy: cleanActor || saved.updatedBy || '',
+  };
+
+  return { docId, saved, firestoreFields };
+}
+
+export function clearLocalCustomLetterTemplates(): void {
+  inMemoryCustomTemplatesCache = [];
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(CUSTOM_LETTER_TEMPLATES_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function persistCustomTemplatesCache(list: SavedCustomLetterTemplate[]): void {

@@ -10,10 +10,13 @@ import {
   Pencil,
   Check,
   ArrowRight,
+  Users,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useData } from '../../context/DataContext';
 import { showToast } from '../../lib/toast';
 import {
-  deleteCustomLetterTemplate,
+  clearLocalCustomLetterTemplates,
   LETTER_TEMPLATES,
   loadCustomLetterTemplates,
   SavedCustomLetterTemplate,
@@ -40,12 +43,22 @@ interface LettersSubViewProps {
 export const LettersSubView: React.FC<LettersSubViewProps> = ({
   onTemplatesCountChange,
 }) => {
-  const [customTemplates, setCustomTemplates] = useState<SavedCustomLetterTemplate[]>(() =>
-    loadCustomLetterTemplates()
-  );
+  const { isManagerOrAdmin } = useAuth();
+  const {
+    customLetterTemplates,
+    saveSharedCustomLetterTemplate,
+    deleteSharedCustomLetterTemplate,
+  } = useData();
+  const canManageTemplates = isManagerOrAdmin;
+
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<TemplateTypeFilter>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [legacyLocalTemplates, setLegacyLocalTemplates] = useState<SavedCustomLetterTemplate[]>(
+    () => loadCustomLetterTemplates()
+  );
+  const [importingLocal, setImportingLocal] = useState(false);
 
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<string | undefined>(undefined);
@@ -55,15 +68,54 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
   const [openInTemplateEditor, setOpenInTemplateEditor] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
 
-  const refreshCustomTemplates = () => {
-    const fresh = loadCustomLetterTemplates();
-    setCustomTemplates(fresh);
-    onTemplatesCountChange?.(LETTER_TEMPLATES.length + fresh.length);
-  };
-
   useEffect(() => {
-    onTemplatesCountChange?.(LETTER_TEMPLATES.length + customTemplates.length);
-  }, [customTemplates.length, onTemplatesCountChange]);
+    onTemplatesCountChange?.(LETTER_TEMPLATES.length + customLetterTemplates.length);
+  }, [customLetterTemplates.length, onTemplatesCountChange]);
+
+  const unmigratedLocalTemplates = useMemo(() => {
+    if (!canManageTemplates || legacyLocalTemplates.length === 0) return [];
+    const existingNames = new Set(
+      customLetterTemplates.map((t) => t.name.trim().toLowerCase())
+    );
+    const existingIds = new Set(customLetterTemplates.map((t) => t.id));
+    return legacyLocalTemplates.filter(
+      (t) => !existingIds.has(t.id) && !existingNames.has(t.name.trim().toLowerCase())
+    );
+  }, [canManageTemplates, legacyLocalTemplates, customLetterTemplates]);
+
+  const handleImportLegacyLocalTemplates = async () => {
+    if (!canManageTemplates || unmigratedLocalTemplates.length === 0) return;
+    setImportingLocal(true);
+    let importedCount = 0;
+    try {
+      for (const tpl of unmigratedLocalTemplates) {
+        await saveSharedCustomLetterTemplate({
+          name: tpl.name,
+          description: tpl.description,
+          subject: tpl.subject,
+          body: tpl.body,
+          defaultCategory: tpl.defaultCategory,
+          defaultLetterType: tpl.defaultLetterType,
+        });
+        importedCount += 1;
+      }
+      clearLocalCustomLetterTemplates();
+      setLegacyLocalTemplates([]);
+      showToast(
+        `Imported ${importedCount} local ${importedCount === 1 ? 'template' : 'templates'} into the shared firm library.`,
+        'success',
+        3200
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not import local templates.',
+        'error',
+        3600
+      );
+    } finally {
+      setImportingLocal(false);
+    }
+  };
 
   // Precompute searchable index for built-in templates (name, description, subject, body) once
   const builtInItems = useMemo<TemplateCatalogItem[]>(() => {
@@ -100,11 +152,11 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
   }, []);
 
   const customItems = useMemo<TemplateCatalogItem[]>(() => {
-    return customTemplates.map((tpl) => ({
+    return customLetterTemplates.map((tpl) => ({
       key: tpl.id,
       name: tpl.name,
-      group: 'Saved Custom Templates',
-      description: tpl.description || 'Reusable custom letter template.',
+      group: 'Shared Custom Templates',
+      description: tpl.description || 'Shared reusable firm letter template.',
       subjectPreview: tpl.subject,
       isCustom: true,
       searchableText: [tpl.name, tpl.description, tpl.subject, tpl.body]
@@ -112,7 +164,7 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
         .join(' ')
         .toLowerCase(),
     }));
-  }, [customTemplates]);
+  }, [customLetterTemplates]);
 
   const allItems = useMemo<TemplateCatalogItem[]>(
     () => [...customItems, ...builtInItems],
@@ -132,7 +184,7 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
   const openGenerateFromTemplate = (tplKey: string, editTemplate = false) => {
     setSelectedSourceMode('template');
     setSelectedTemplateKey(tplKey);
-    setOpenInTemplateEditor(editTemplate);
+    setOpenInTemplateEditor(Boolean(editTemplate && canManageTemplates));
     setGeneratorOpen(true);
   };
 
@@ -143,12 +195,22 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
     setGeneratorOpen(true);
   };
 
-  const handleConfirmDeleteCustomTemplate = (id: string, name: string) => {
-    const next = deleteCustomLetterTemplate(id);
-    setCustomTemplates(next);
-    setConfirmDeleteId(null);
-    onTemplatesCountChange?.(LETTER_TEMPLATES.length + next.length);
-    showToast(`Deleted custom template "${name}".`, 'info', 2600);
+  const handleConfirmDeleteCustomTemplate = async (id: string, name: string) => {
+    if (!canManageTemplates) return;
+    setDeletingId(id);
+    try {
+      await deleteSharedCustomLetterTemplate(id);
+      setConfirmDeleteId(null);
+      showToast(`Deleted shared custom template "${name}".`, 'info', 2800);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not delete shared custom template.',
+        'error',
+        3400
+      );
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const totalCount = allItems.length;
@@ -247,14 +309,57 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
             })}
           </div>
 
-          <div className="text-[11px] text-slate-500">
-            Showing{' '}
-            <span className="font-mono font-semibold text-slate-700">
-              {filteredItems.length}
-            </span>{' '}
-            of <span className="font-mono">{totalCount}</span> templates
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1 text-slate-500">
+              <Users className="w-3 h-3 text-teal-700" />
+              <span>
+                {canManageTemplates
+                  ? 'Shared firm templates (Admin / Manager-HOD can edit or delete custom templates)'
+                  : 'Shared firm templates (all staff can search & generate)'}
+              </span>
+            </span>
+            <span>
+              Showing{' '}
+              <span className="font-mono font-semibold text-slate-700">
+                {filteredItems.length}
+              </span>{' '}
+              of <span className="font-mono">{totalCount}</span> templates
+            </span>
           </div>
         </div>
+
+        {unmigratedLocalTemplates.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-teal-50 border border-teal-200 text-xs text-teal-900">
+            <span>
+              Found{' '}
+              <strong className="font-semibold">{unmigratedLocalTemplates.length}</strong>{' '}
+              browser-local custom{' '}
+              {unmigratedLocalTemplates.length === 1 ? 'template' : 'templates'} on this device.
+              Import to share with all logged-in staff?
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={importingLocal}
+                onClick={() => {
+                  clearLocalCustomLetterTemplates();
+                  setLegacyLocalTemplates([]);
+                }}
+                className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded"
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                disabled={importingLocal}
+                onClick={() => void handleImportLegacyLocalTemplates()}
+                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50"
+              >
+                {importingLocal ? 'Importing...' : 'Import to Shared Library'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Compact Single-Row-Per-Template Listing Table with Sticky Header */}
@@ -270,7 +375,9 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
           </div>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {typeFilter === 'custom' && customCount === 0 && !search.trim()
-              ? 'Create a custom letter or upload a local file and save it as a reusable custom template for monthly generation.'
+              ? canManageTemplates
+                ? 'Create a custom letter or upload a local file and save it as a shared custom template for the entire firm.'
+                : 'No shared custom templates have been published by an Admin or Manager-HOD yet.'
               : 'Try a different keyword or clear the current filter to browse all available templates.'}
           </p>
           <div className="flex items-center justify-center gap-2 pt-1">
@@ -286,7 +393,7 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
                 Show All Templates
               </button>
             )}
-            {typeFilter === 'custom' && customCount === 0 && (
+            {typeFilter === 'custom' && customCount === 0 && canManageTemplates && (
               <button
                 type="button"
                 onClick={() => openGenerateCustomMode('custom')}
@@ -373,26 +480,28 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
 
                       {/* Actions */}
                       <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                        {isDeleting ? (
+                        {isDeleting && canManageTemplates ? (
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <span className="text-[11px] font-medium text-rose-700">
-                              Delete?
+                              Delete for all users?
                             </span>
                             <button
                               type="button"
+                              disabled={deletingId === item.key}
                               onClick={() =>
-                                handleConfirmDeleteCustomTemplate(item.key, item.name)
+                                void handleConfirmDeleteCustomTemplate(item.key, item.name)
                               }
-                              className="p-1 rounded bg-rose-600 text-white hover:bg-rose-700"
-                              title="Confirm delete template"
-                              aria-label="Confirm delete template"
+                              className="p-1 rounded bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+                              title="Confirm delete shared template"
+                              aria-label="Confirm delete shared template"
                             >
                               <Check className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
+                              disabled={deletingId === item.key}
                               onClick={() => setConfirmDeleteId(null)}
-                              className="p-1 rounded bg-slate-200 text-slate-700 hover:bg-slate-300"
+                              className="p-1 rounded bg-slate-200 text-slate-700 hover:bg-slate-300 disabled:opacity-50"
                               title="Cancel"
                               aria-label="Cancel delete"
                             >
@@ -401,13 +510,13 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
                           </div>
                         ) : (
                           <div className="inline-flex items-center justify-end gap-1.5">
-                            {item.isCustom && (
+                            {item.isCustom && canManageTemplates && (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => openGenerateFromTemplate(item.key, true)}
-                                  title={`Edit custom template "${item.name}"`}
-                                  aria-label={`Edit custom template ${item.name}`}
+                                  title={`Edit shared custom template "${item.name}"`}
+                                  aria-label={`Edit shared custom template ${item.name}`}
                                   className="p-1.5 rounded text-slate-500 hover:text-teal-700 hover:bg-teal-50 transition-colors"
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
@@ -415,8 +524,8 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(item.key)}
-                                  title={`Delete custom template "${item.name}"`}
-                                  aria-label={`Delete custom template ${item.name}`}
+                                  title={`Delete shared custom template "${item.name}"`}
+                                  aria-label={`Delete shared custom template ${item.name}`}
                                   className="p-1.5 rounded text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -450,11 +559,9 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
         initialTemplateKey={selectedTemplateKey}
         initialSourceMode={selectedSourceMode}
         initialEditTemplate={openInTemplateEditor}
-        onTemplatesChanged={refreshCustomTemplates}
         onClose={() => {
           setGeneratorOpen(false);
           setOpenInTemplateEditor(false);
-          refreshCustomTemplates();
         }}
       />
 
@@ -462,7 +569,6 @@ export const LettersSubView: React.FC<LettersSubViewProps> = ({
         open={batchOpen}
         onClose={() => {
           setBatchOpen(false);
-          refreshCustomTemplates();
         }}
       />
     </div>

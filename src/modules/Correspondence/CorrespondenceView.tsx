@@ -52,7 +52,7 @@ import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 import { JobModal } from '../Jobs/JobModal';
 import { LettersSubView } from './LettersSubView';
-import { LETTER_TEMPLATES, loadCustomLetterTemplates } from './letterTemplates';
+import { LETTER_TEMPLATES } from './letterTemplates';
 
 type DueDateFilter = '' | 'overdue' | 'due7' | 'due14';
 type QuickFilter = 'all' | 'open' | 'due7' | 'overdue' | 'closed';
@@ -672,6 +672,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
     clients,
     correspondenceRecords,
     settings,
+    customLetterTemplates,
     deleteCorrespondence,
     refreshAll,
     refreshing,
@@ -996,9 +997,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
     }
   };
 
-  const [templateCount, setTemplateCount] = useState<number>(
-    () => LETTER_TEMPLATES.length + loadCustomLetterTemplates().length
-  );
+  const templateCount = LETTER_TEMPLATES.length + customLetterTemplates.length;
 
   return (
     <div className="space-y-3.5">
@@ -1069,7 +1068,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
       </div>
 
       {subView === 'letters' ? (
-        <LettersSubView onTemplatesCountChange={setTemplateCount} />
+        <LettersSubView />
       ) : (
         <>
 

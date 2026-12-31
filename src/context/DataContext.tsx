@@ -71,6 +71,14 @@ import {
   WorkDoneFeeAllocation,
   WorkDoneRecord,
 } from '../types/tpms';
+import {
+  buildCustomLetterTemplateSettingDoc,
+  CUSTOM_LETTER_TEMPLATE_SETTING_GROUP,
+  extractCustomLetterTemplatesFromSettings,
+  isBuiltInLetterTemplateKey,
+  SaveCustomLetterTemplateInput,
+  SavedCustomLetterTemplate,
+} from '../modules/Correspondence/letterTemplates';
 import { useAuth } from './AuthContext';
 
 export type JobSavePayload = Omit<
@@ -152,6 +160,12 @@ interface DataContextValue {
   saveSetting: (setting: Omit<SettingValue, 'createdAt' | 'updatedAt'>, isEdit?: boolean) => Promise<void>;
   deleteSetting: (id: string) => Promise<void>;
   seedDefaultSettings: () => Promise<number>;
+  // Shared Custom Letter Templates (stored inside existing `settings` collection — zero extra queries)
+  customLetterTemplates: SavedCustomLetterTemplate[];
+  saveSharedCustomLetterTemplate: (
+    input: SaveCustomLetterTemplateInput
+  ) => Promise<SavedCustomLetterTemplate>;
+  deleteSharedCustomLetterTemplate: (id: string) => Promise<void>;
   // Clients CRUD
   saveClient: (
     client: Omit<ClientRecord, 'id' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'>,
@@ -525,10 +539,14 @@ function buildSanitizedJobDocument(
 }
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, staffProfile, role, accessStatus, canAccessAdmin, isReadOnly } = useAuth();
+  const { user, staffProfile, role, accessStatus, canAccessAdmin, isManagerOrAdmin, isReadOnly } =
+    useAuth();
 
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [settings, setSettings] = useState<SettingValue[]>([]);
+  const [customLetterTemplates, setCustomLetterTemplates] = useState<SavedCustomLetterTemplate[]>(
+    []
+  );
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [jobs, setJobs] = useState<TaxJob[]>([]);
   const [history, setHistory] = useState<JobHistoryEntry[]>([]);
@@ -808,6 +826,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       seenNotificationsUserRef.current = null;
       setStaff([]);
       setSettings([]);
+      setCustomLetterTemplates([]);
       setClients([]);
       setJobs([]);
       setHistory([]);
@@ -853,11 +872,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubSettings = onSnapshot(
       collection(db, 'settings'),
       (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<SettingValue, 'id'>) }))
-          .sort((a, b) => a.group.localeCompare(b.group) || a.sortOrder - b.sortOrder);
+        const rawDocs: Array<Record<string, unknown> & { id: string }> = snap.docs.map((d) => ({
+          ...(d.data() as Record<string, unknown>),
+          id: d.id,
+        }));
+        const sharedTemplates = extractCustomLetterTemplatesFromSettings(rawDocs);
+        const list = rawDocs
+          .filter((d) => d.group !== CUSTOM_LETTER_TEMPLATE_SETTING_GROUP)
+          .map((d) => d as unknown as SettingValue)
+          .sort(
+            (a, b) =>
+              (a.group || '').localeCompare(b.group || '') || (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+          );
         syncClientStatusSettings(list);
         setSettings(list);
+        setCustomLetterTemplates(sharedTemplates);
         markSettled();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'settings')
@@ -1715,6 +1744,89 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     },
     [settings, writeAuditLog]
+  );
+
+  // ---------------------- SHARED CUSTOM LETTER TEMPLATES CRUD ----------------------
+  const saveSharedCustomLetterTemplate = useCallback(
+    async (input: SaveCustomLetterTemplateInput): Promise<SavedCustomLetterTemplate> => {
+      if (!isManagerOrAdmin) {
+        throw new Error('Only Admin or Manager-HOD users can save or edit shared custom templates.');
+      }
+      const existing = input.id
+        ? customLetterTemplates.find((t) => t.id === input.id) || null
+        : null;
+      const actor = clampStr(
+        staffProfile?.staffName || user?.email || staffProfile?.email || 'Admin',
+        160
+      );
+      const { docId, saved, firestoreFields } = buildCustomLetterTemplateSettingDoc(
+        input,
+        existing,
+        actor
+      );
+      const ref = doc(db, 'settings', docId);
+      const isEdit = Boolean(existing);
+
+      try {
+        if (isEdit) {
+          await setDoc(
+            ref,
+            {
+              ...firestoreFields,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } else {
+          await setDoc(ref, {
+            ...firestoreFields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        void writeAuditLog({
+          module: 'Correspondence',
+          action: isEdit ? 'Updated' : 'Created',
+          recordId: docId,
+          details: `${isEdit ? 'Updated' : 'Created'} shared custom letter template "${saved.name}"`,
+        });
+        return saved;
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          isEdit ? OperationType.UPDATE : OperationType.CREATE,
+          `settings/${docId}`
+        );
+        throw err;
+      }
+    },
+    [isManagerOrAdmin, customLetterTemplates, staffProfile, user, writeAuditLog]
+  );
+
+  const deleteSharedCustomLetterTemplate = useCallback(
+    async (id: string): Promise<void> => {
+      if (!isManagerOrAdmin) {
+        throw new Error('Only Admin or Manager-HOD users can delete shared custom templates.');
+      }
+      const cleanId = (id || '').trim();
+      if (!cleanId || isBuiltInLetterTemplateKey(cleanId)) {
+        throw new Error('Built-in standard templates are read-only and cannot be deleted.');
+      }
+      const prev = customLetterTemplates.find((t) => t.id === cleanId);
+      try {
+        await deleteDoc(doc(db, 'settings', cleanId));
+        void writeAuditLog({
+          module: 'Correspondence',
+          action: 'Deleted',
+          recordId: cleanId,
+          details: `Deleted shared custom letter template "${prev?.name || cleanId}"`,
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `settings/${cleanId}`);
+        throw err;
+      }
+    },
+    [isManagerOrAdmin, customLetterTemplates, writeAuditLog]
   );
 
   const seedDefaultSettings = useCallback(async (): Promise<number> => {
@@ -4842,6 +4954,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveSetting,
         deleteSetting,
         seedDefaultSettings,
+        customLetterTemplates,
+        saveSharedCustomLetterTemplate,
+        deleteSharedCustomLetterTemplate,
         saveClient,
         inactivateClient,
         reactivateClient,

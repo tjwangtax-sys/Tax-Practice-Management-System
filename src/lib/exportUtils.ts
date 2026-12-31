@@ -1347,11 +1347,18 @@ export function exportTableToPdf(
   }
 }
 
+export interface PrintHtmlOptions {
+  waitForFonts?: boolean;
+  onBeforePrint?: () => void;
+  onSandboxBlocked?: () => void;
+}
+
 /**
  * Popup-free printing using a hidden iframe. Never calls window.open().
- * Detects sandbox-blocked print() calls and displays an actionable warning toast.
+ * Detects sandbox-blocked print() calls and either invokes `onSandboxBlocked`
+ * or displays an actionable warning toast.
  */
-export function printHtml(html: string): void {
+export function printHtml(html: string, options: PrintHtmlOptions = {}): void {
   let iframe: HTMLIFrameElement | null = null;
   let cleanedUp = false;
 
@@ -1379,18 +1386,36 @@ export function printHtml(html: string): void {
     const contentWin = iframe.contentWindow;
     if (!contentDoc || !contentWin) {
       cleanup();
-      showToast(SANDBOX_PRINT_BLOCKED_MSG, 'warning', 7000);
+      if (options.onSandboxBlocked) {
+        options.onSandboxBlocked();
+      } else {
+        showToast(SANDBOX_PRINT_BLOCKED_MSG, 'warning', 7000);
+      }
       return;
     }
 
     let triggered = false;
-    const runPrint = () => {
+    const runPrint = async () => {
       if (triggered || !contentWin) return;
       triggered = true;
+
+      if (options.waitForFonts && contentDoc.fonts?.ready) {
+        try {
+          await Promise.race([
+            contentDoc.fonts.ready.catch(() => undefined),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
+          ]);
+        } catch {
+          // Ignore font readiness check errors and proceed to print
+        }
+      }
+
+      if (cleanedUp || !contentWin) return;
 
       let beforePrintFired = false;
       const onBeforePrint = () => {
         beforePrintFired = true;
+        options.onBeforePrint?.();
       };
       const onAfterPrint = () => {
         window.setTimeout(cleanup, 300);
@@ -1408,7 +1433,11 @@ export function printHtml(html: string): void {
         contentWin.print();
       } catch {
         cleanup();
-        showToast(SANDBOX_PRINT_BLOCKED_MSG, 'warning', 7000);
+        if (options.onSandboxBlocked) {
+          options.onSandboxBlocked();
+        } else {
+          showToast(SANDBOX_PRINT_BLOCKED_MSG, 'warning', 7000);
+        }
         return;
       }
 
@@ -1416,8 +1445,12 @@ export function printHtml(html: string): void {
       // Chrome silently ignores print() and never fires beforeprint.
       window.setTimeout(() => {
         if (!beforePrintFired) {
-          showToast(SANDBOX_PRINT_BLOCKED_MSG, 'warning', 7000);
           cleanup();
+          if (options.onSandboxBlocked) {
+            options.onSandboxBlocked();
+          } else {
+            showToast(SANDBOX_PRINT_BLOCKED_MSG, 'warning', 7000);
+          }
         }
       }, 250);
 
@@ -1425,17 +1458,25 @@ export function printHtml(html: string): void {
       window.setTimeout(cleanup, 60000);
     };
 
-    iframe.onload = runPrint;
+    iframe.onload = () => {
+      void runPrint();
+    };
     contentDoc.open();
     contentDoc.write(html);
     contentDoc.close();
 
     // Fallback in case onload does not fire after document.write() in some browsers
-    window.setTimeout(runPrint, 250);
+    window.setTimeout(() => {
+      void runPrint();
+    }, options.waitForFonts ? 1300 : 250);
   } catch (err) {
     cleanup();
-    const msg = err instanceof Error ? err.message : String(err);
-    showToast(`${SANDBOX_PRINT_BLOCKED_MSG} (${msg})`, 'warning', 7000);
+    if (options.onSandboxBlocked) {
+      options.onSandboxBlocked();
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`${SANDBOX_PRINT_BLOCKED_MSG} (${msg})`, 'warning', 7000);
+    }
   }
 }
 
@@ -2591,6 +2632,415 @@ export function exportCp204WorkdonePdf(payload: Cp204WorkdonePdfPayload): void {
 }
 
 // =============================================================================
+// Formal Standardized Tax Letter Typography & Safe Inline Rich-Text Helpers
+// =============================================================================
+export type LetterFontFamily = 'default' | 'sans' | 'serif' | 'arial' | 'georgia';
+export type LetterFontSizePt = 10 | 11 | 12;
+
+export const DEFAULT_LETTER_FONT_FAMILY: LetterFontFamily = 'default';
+export const DEFAULT_LETTER_FONT_SIZE_PT: LetterFontSizePt = 10;
+
+export const LETTER_CJK_FONT_STACK =
+  '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", Arial, sans-serif';
+
+const CJK_FALLBACK_FAMILIES =
+  '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB"';
+
+export const LETTER_FONT_FAMILY_OPTIONS: Array<{
+  value: LetterFontFamily;
+  label: string;
+  cssStack: string;
+  jsPdfFont: 'helvetica' | 'times';
+}> = [
+  {
+    value: 'default',
+    label: 'Default',
+    cssStack: LETTER_CJK_FONT_STACK,
+    jsPdfFont: 'helvetica',
+  },
+  {
+    value: 'sans',
+    label: 'Sans-Serif',
+    cssStack: `ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, ${CJK_FALLBACK_FAMILIES}, Arial, sans-serif`,
+    jsPdfFont: 'helvetica',
+  },
+  {
+    value: 'serif',
+    label: 'Serif',
+    cssStack: `"Times New Roman", Times, Georgia, ${CJK_FALLBACK_FAMILIES}, serif`,
+    jsPdfFont: 'times',
+  },
+  {
+    value: 'arial',
+    label: 'Arial',
+    cssStack: `Arial, Helvetica, ${CJK_FALLBACK_FAMILIES}, sans-serif`,
+    jsPdfFont: 'helvetica',
+  },
+  {
+    value: 'georgia',
+    label: 'Georgia',
+    cssStack: `Georgia, "Times New Roman", Times, ${CJK_FALLBACK_FAMILIES}, serif`,
+    jsPdfFont: 'times',
+  },
+];
+
+// Matches CJK / Mandarin characters, CJK punctuation, fullwidth forms, Kana/Hangul,
+// or any non-ASCII glyph outside common English typographic punctuation normalized by jsPDF.
+const CJK_OR_NON_LATIN_REGEX =
+  /[\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u30FF\u3100-\u312F\u31A0-\u31BF\u3200-\u32FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]|[^\x00-\x7F\u00A0\u00A3\u00A9\u00AE\u00B0\u00B7\u2000-\u200B\u2013\u2014\u2018\u2019\u201A\u201C\u201D\u201E\u2022\u2026\u202F\u2032\u2033\u205F\u2122\u2212\u25AA\u25CF\u2611\u2705\u2713\u2714\uFEFF]/;
+
+/**
+ * Returns true when the text contains Mandarin / CJK or other non-Latin characters
+ * that standard WinAnsi jsPDF Type1 fonts cannot render natively.
+ */
+export function containsCjkOrNonLatinText(value?: string | null): boolean {
+  if (!value) return false;
+  return CJK_OR_NON_LATIN_REGEX.test(value);
+}
+
+/**
+ * Checks whether any rendered field of a formal tax letter contains CJK / non-Latin text.
+ */
+export function formalLetterContainsCjkOrNonLatin(payload: FormalTaxLetterPayload): boolean {
+  const lh = payload.letterhead;
+  const fields = [
+    payload.subject,
+    payload.body,
+    payload.recipientName,
+    payload.recipientAddress,
+    payload.clientName,
+    payload.referenceNo,
+    payload.pic,
+    lh?.firmName,
+    lh?.department,
+    lh?.tagline,
+    lh?.address,
+  ];
+  return fields.some((field) => containsCjkOrNonLatinText(field));
+}
+
+export const LETTER_FONT_SIZE_OPTIONS: Array<{
+  value: LetterFontSizePt;
+  label: string;
+}> = [
+  { value: 10, label: '10pt' },
+  { value: 11, label: '11pt' },
+  { value: 12, label: '12pt' },
+];
+
+const LETTER_TYPOGRAPHY_STORAGE_KEY = 'tpms_letter_typography_v1';
+
+export function resolveLetterFontMeta(family?: LetterFontFamily | string | null): {
+  value: LetterFontFamily;
+  label: string;
+  cssStack: string;
+  jsPdfFont: 'helvetica' | 'times';
+} {
+  const found = LETTER_FONT_FAMILY_OPTIONS.find((opt) => opt.value === family);
+  return found || LETTER_FONT_FAMILY_OPTIONS[0];
+}
+
+export function resolveLetterFontSizePt(sizePt?: number | null): LetterFontSizePt {
+  if (sizePt === 10 || sizePt === 11 || sizePt === 12) return sizePt;
+  return DEFAULT_LETTER_FONT_SIZE_PT;
+}
+
+export function loadLetterTypographyPreference(): {
+  fontFamily: LetterFontFamily;
+  fontSizePt: LetterFontSizePt;
+} {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(LETTER_TYPOGRAPHY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          fontFamily: LetterFontFamily;
+          fontSizePt: number;
+        }>;
+        return {
+          fontFamily: resolveLetterFontMeta(parsed.fontFamily).value,
+          fontSizePt: resolveLetterFontSizePt(parsed.fontSizePt),
+        };
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return {
+    fontFamily: DEFAULT_LETTER_FONT_FAMILY,
+    fontSizePt: DEFAULT_LETTER_FONT_SIZE_PT,
+  };
+}
+
+export function saveLetterTypographyPreference(
+  fontFamily: LetterFontFamily,
+  fontSizePt: LetterFontSizePt
+): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        LETTER_TYPOGRAPHY_STORAGE_KEY,
+        JSON.stringify({
+          fontFamily: resolveLetterFontMeta(fontFamily).value,
+          fontSizePt: resolveLetterFontSizePt(fontSizePt),
+        })
+      );
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export interface FormattedTextRun {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
+const SAFE_INLINE_TAG_REGEX = /<(\/?)(b|strong|i|em|u)>/gi;
+
+/**
+ * Parses letter body text containing canonical inline tags (<b>, <i>, <u>, <strong>, <em>)
+ * into per-line arrays of styled text runs. Unrecognized angle-bracket text (e.g. "< RM10,000")
+ * is preserved literally as plain text.
+ */
+export function parseFormattedLetterLines(rawText?: string | null): FormattedTextRun[][] {
+  const normalized = (rawText || '').replace(/\r\n?/g, '\n');
+  const lines: FormattedTextRun[][] = [[]];
+
+  let boldDepth = 0;
+  let italicDepth = 0;
+  let underlineDepth = 0;
+
+  const pushTextSegment = (segment: string) => {
+    if (!segment) return;
+    const parts = segment.split('\n');
+    const bold = boldDepth > 0;
+    const italic = italicDepth > 0;
+    const underline = underlineDepth > 0;
+
+    parts.forEach((part, idx) => {
+      if (idx > 0) {
+        lines.push([]);
+      }
+      if (!part) return;
+      const currentLine = lines[lines.length - 1];
+      const prev = currentLine[currentLine.length - 1];
+      if (
+        prev &&
+        prev.bold === bold &&
+        prev.italic === italic &&
+        prev.underline === underline
+      ) {
+        prev.text += part;
+      } else {
+        currentLine.push({ text: part, bold, italic, underline });
+      }
+    });
+  };
+
+  let lastIndex = 0;
+  SAFE_INLINE_TAG_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SAFE_INLINE_TAG_REGEX.exec(normalized)) !== null) {
+    if (match.index > lastIndex) {
+      pushTextSegment(normalized.slice(lastIndex, match.index));
+    }
+    const isClosing = match[1] === '/';
+    const tag = match[2].toLowerCase();
+    if (tag === 'b' || tag === 'strong') {
+      boldDepth = isClosing ? Math.max(0, boldDepth - 1) : boldDepth + 1;
+    } else if (tag === 'i' || tag === 'em') {
+      italicDepth = isClosing ? Math.max(0, italicDepth - 1) : italicDepth + 1;
+    } else if (tag === 'u') {
+      underlineDepth = isClosing ? Math.max(0, underlineDepth - 1) : underlineDepth + 1;
+    }
+    lastIndex = SAFE_INLINE_TAG_REGEX.lastIndex;
+  }
+
+  if (lastIndex < normalized.length) {
+    pushTextSegment(normalized.slice(lastIndex));
+  }
+
+  return lines;
+}
+
+/**
+ * Strips only the safe inline formatting tags (<b>, <i>, <u>, <strong>, <em>) for plain-text previews.
+ */
+export function stripLetterFormattingTags(rawText?: string | null): string {
+  return (rawText || '').replace(/<\/?(?:b|strong|i|em|u)>/gi, '');
+}
+
+/**
+ * Renders a parsed array of styled runs into strictly escaped, XSS-safe HTML.
+ */
+function renderFormattedRunsToSafeHtml(runs: FormattedTextRun[]): string {
+  return runs
+    .map((run) => {
+      let html = escapeHtml(run.text);
+      if (run.underline) html = `<u>${html}</u>`;
+      if (run.italic) html = `<em>${html}</em>`;
+      if (run.bold) html = `<strong>${html}</strong>`;
+      return html;
+    })
+    .join('');
+}
+
+/**
+ * Sanitizes an inline run for WinAnsi jsPDF rendering while preserving leading/trailing spaces
+ * between adjacent styled segments (e.g. "Dear " + <b>"Sir"</b>).
+ */
+function sanitizePdfInlineRun(value: string): string {
+  if (!value) return '';
+  return value
+    .replace(/[\u2014\u2013\u2212]/g, '-')
+    .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u2022\u00B7\u25CF\u25AA]/g, '|')
+    .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g, ' ')
+    .replace(/[\u2713\u2714\u2705\u2611]/g, '')
+    .replace(/\t/g, '    ')
+    .replace(/[^\x20-\x7E]/g, ' ');
+}
+
+function getJsPdfFontStyle(run: {
+  bold: boolean;
+  italic: boolean;
+}): 'normal' | 'bold' | 'italic' | 'bolditalic' {
+  if (run.bold && run.italic) return 'bolditalic';
+  if (run.bold) return 'bold';
+  if (run.italic) return 'italic';
+  return 'normal';
+}
+
+function appendRunMerged(target: FormattedTextRun[], run: FormattedTextRun): void {
+  if (!run.text) return;
+  const last = target[target.length - 1];
+  if (
+    last &&
+    last.bold === run.bold &&
+    last.italic === run.italic &&
+    last.underline === run.underline
+  ) {
+    last.text += run.text;
+  } else {
+    target.push({ ...run });
+  }
+}
+
+function trimTrailingSpaceRuns(line: FormattedTextRun[]): FormattedTextRun[] {
+  const out = line.map((r) => ({ ...r }));
+  while (out.length > 0) {
+    const last = out[out.length - 1];
+    const trimmed = last.text.replace(/ +$/, '');
+    if (!trimmed) {
+      out.pop();
+    } else {
+      last.text = trimmed;
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Word-wraps a single paragraph's formatted runs strictly within `maxWidthMm` using exact
+ * jsPDF font/style metrics for every bold/italic/normal segment.
+ */
+function wrapFormattedRunsForJsPdf(
+  doc: jsPDF,
+  runs: FormattedTextRun[],
+  pdfFont: 'helvetica' | 'times',
+  fontSizePt: number,
+  maxWidthMm: number
+): FormattedTextRun[][] {
+  const safeMax = Math.max(10, maxWidthMm);
+  const tokens: FormattedTextRun[] = [];
+
+  for (const run of runs) {
+    const clean = sanitizePdfInlineRun(run.text);
+    if (!clean) continue;
+    const parts = clean.match(/(\s+|\S+)/g) || [];
+    for (const part of parts) {
+      tokens.push({
+        text: part,
+        bold: run.bold,
+        italic: run.italic,
+        underline: run.underline,
+      });
+    }
+  }
+
+  if (tokens.length === 0) return [];
+
+  const wrappedLines: FormattedTextRun[][] = [];
+  let currentLine: FormattedTextRun[] = [];
+  let currentWidth = 0;
+
+  const measureToken = (text: string, bold: boolean, italic: boolean): number => {
+    doc.setFont(pdfFont, getJsPdfFontStyle({ bold, italic }));
+    doc.setFontSize(fontSizePt);
+    return doc.getTextWidth(text);
+  };
+
+  for (const token of tokens) {
+    const isSpace = /^\s+$/.test(token.text);
+    const tokenW = measureToken(token.text, token.bold, token.italic);
+
+    // Skip leading whitespace on wrapped continuation lines (preserve on first line if indented)
+    if (currentLine.length === 0 && isSpace && wrappedLines.length > 0) {
+      continue;
+    }
+
+    if (currentLine.length > 0 && currentWidth + tokenW > safeMax + 0.05) {
+      wrappedLines.push(trimTrailingSpaceRuns(currentLine));
+      currentLine = [];
+      currentWidth = 0;
+      if (isSpace) continue;
+    }
+
+    // Hard-break an unbroken token wider than safeMax character-by-character
+    if (!isSpace && tokenW > safeMax + 0.05) {
+      let chunk = '';
+      for (let i = 0; i < token.text.length; i += 1) {
+        const ch = token.text[i];
+        const candidate = chunk + ch;
+        const candW = measureToken(candidate, token.bold, token.italic);
+        if (chunk && currentWidth + candW > safeMax + 0.05) {
+          appendRunMerged(currentLine, { ...token, text: chunk });
+          wrappedLines.push(trimTrailingSpaceRuns(currentLine));
+          currentLine = [];
+          currentWidth = 0;
+          chunk = ch;
+        } else {
+          chunk = candidate;
+        }
+      }
+      if (chunk) {
+        appendRunMerged(currentLine, { ...token, text: chunk });
+        currentWidth += measureToken(chunk, token.bold, token.italic);
+      }
+      continue;
+    }
+
+    appendRunMerged(currentLine, token);
+    currentWidth += tokenW;
+  }
+
+  if (currentLine.length > 0) {
+    const finalized = trimTrailingSpaceRuns(currentLine);
+    if (finalized.length > 0) {
+      wrappedLines.push(finalized);
+    }
+  }
+
+  return wrappedLines;
+}
+
+// =============================================================================
 // Formal Standardized Tax Letter PDF & Print Export (A4 Portrait)
 // =============================================================================
 export interface FormalTaxLetterPayload {
@@ -2612,6 +3062,8 @@ export interface FormalTaxLetterPayload {
   filename?: string;
   includeLetterhead?: boolean;
   letterhead?: FirmLetterheadConfig;
+  fontFamily?: LetterFontFamily;
+  fontSizePt?: LetterFontSizePt;
 }
 
 interface ResolvedPdfLogoAsset {
@@ -2883,6 +3335,9 @@ function renderFormalTaxLetterToJsPdf(
   const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
   const [accentR, accentG, accentB] = hexToRgbTuple(lh.accentColor);
   const contactLines = buildLetterheadContactLines(lh);
+  const letterFontMeta = resolveLetterFontMeta(payload.fontFamily);
+  const bodyPdfFont = letterFontMeta.jsPdfFont;
+  const bodyFontSize = resolveLetterFontSizePt(payload.fontSizePt);
 
   const pageWidth = 210;
   const pageHeight = 297;
@@ -2903,11 +3358,11 @@ function renderFormalTaxLetterToJsPdf(
   const rawPic = sanitizePdfText(payload.pic).trim();
   const pic = rawPic && rawPic !== '-' ? rawPic : '';
   const subject = sanitizePdfText(payload.subject) || 'OFFICIAL TAX CORRESPONDENCE';
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFont(bodyPdfFont, 'bold');
+  doc.setFontSize(Math.max(9.5, bodyFontSize - 0.5));
   const recipientNameLines = wrapPdfTextStrict(doc, payload.recipientName || clientName, 78);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFont(bodyPdfFont, 'normal');
+  doc.setFontSize(Math.max(9, bodyFontSize - 1));
   const recipientAddrLines = wrapPdfTextStrict(doc, payload.recipientAddress || '', 78);
 
   let y = marginTop;
@@ -3071,15 +3526,15 @@ function renderFormalTaxLetterToJsPdf(
   // Reference / Date & Recipient block
   const topBlockY = y;
   let leftY = topBlockY;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFont(bodyPdfFont, 'bold');
+  doc.setFontSize(Math.max(9.5, bodyFontSize - 0.5));
   doc.setTextColor(15, 23, 42);
   for (const line of recipientNameLines) {
     doc.text(line, marginX, leftY);
     leftY += 4.3;
   }
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFont(bodyPdfFont, 'normal');
+  doc.setFontSize(Math.max(9, bodyFontSize - 1));
   doc.setTextColor(51, 65, 85);
   for (const line of recipientAddrLines) {
     doc.text(line, marginX, leftY);
@@ -3123,32 +3578,35 @@ function renderFormalTaxLetterToJsPdf(
   y = Math.max(leftY, rightY) + 5;
 
   // Bold Subject Line with bottom border
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.8);
+  doc.setFont(bodyPdfFont, 'bold');
+  doc.setFontSize(bodyFontSize + 0.3);
   doc.setTextColor(15, 23, 42);
   const subjectLines = wrapPdfTextStrict(doc, `RE: ${subject}`, contentWidth);
   for (const sLine of subjectLines) {
     doc.text(sLine, marginX, y);
-    y += 4.6;
+    y += Math.max(4.6, bodyFontSize * 0.47);
   }
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.35);
   doc.line(marginX, y - 1.4, pageWidth - marginX, y - 1.4);
   y += 5.5;
 
-  // Body paragraphs (supports explicit "---PAGE BREAK---" markers plus automatic overflow pagination)
-  const bodyFontSize = 9.5;
-  const bodyLineH = 4.6;
+  // Body paragraphs (supports explicit "---PAGE BREAK---" markers, inline bold/italic/underline, font family/size, plus automatic overflow pagination)
+  const bodyLineH = Number((bodyFontSize * 0.48).toFixed(2));
+  const blankLineH = Number((bodyFontSize * 0.33).toFixed(2));
+  const underlineWidthMm = Math.max(0.18, bodyFontSize * 0.022);
+  const underlineOffsetMm = Number((bodyFontSize * 0.095).toFixed(2));
+
   const startContinuationPage = () => {
     doc.addPage();
     y = marginTop;
     drawLetterhead(true);
-    doc.setFont('helvetica', 'normal');
+    doc.setFont(bodyPdfFont, 'normal');
     doc.setFontSize(bodyFontSize);
     doc.setTextColor(30, 41, 59);
   };
 
-  doc.setFont('helvetica', 'normal');
+  doc.setFont(bodyPdfFont, 'normal');
   doc.setFontSize(bodyFontSize);
   doc.setTextColor(30, 41, 59);
 
@@ -3158,24 +3616,44 @@ function renderFormalTaxLetterToJsPdf(
     if (pageIdx > 0) {
       startContinuationPage();
     }
-    const paragraphs = pageContent.split('\n');
+    const parsedParagraphLines = parseFormattedLetterLines(pageContent);
 
-    for (const para of paragraphs) {
-      const cleaned = sanitizePdfText(para);
-      if (!cleaned) {
-        y += 3.2;
+    for (const paraRuns of parsedParagraphLines) {
+      const hasVisibleText = paraRuns.some((r) => sanitizePdfInlineRun(r.text).trim().length > 0);
+      if (!hasVisibleText) {
+        y += blankLineH;
         if (y > maxY) {
           startContinuationPage();
         }
         continue;
       }
 
-      const wrapped = wrapPdfTextStrict(doc, cleaned, contentWidth);
-      for (const line of wrapped) {
+      const wrappedLines = wrapFormattedRunsForJsPdf(
+        doc,
+        paraRuns,
+        bodyPdfFont,
+        bodyFontSize,
+        contentWidth
+      );
+
+      for (const wrappedLine of wrappedLines) {
         if (y + bodyLineH > maxY) {
           startContinuationPage();
         }
-        doc.text(line, marginX, y);
+        let cursorX = marginX;
+        for (const seg of wrappedLine) {
+          doc.setFont(bodyPdfFont, getJsPdfFontStyle(seg));
+          doc.setFontSize(bodyFontSize);
+          doc.setTextColor(30, 41, 59);
+          doc.text(seg.text, cursorX, y);
+          const segW = doc.getTextWidth(seg.text);
+          if (seg.underline && seg.text.trim().length > 0) {
+            doc.setDrawColor(30, 41, 59);
+            doc.setLineWidth(underlineWidthMm);
+            doc.line(cursorX, y + underlineOffsetMm, cursorX + segW, y + underlineOffsetMm);
+          }
+          cursorX += segW;
+        }
         y += bodyLineH;
       }
     }
@@ -3230,13 +3708,664 @@ function renderFormalTaxLetterToJsPdf(
   return { startPage, endPage, refNo, pic, clientName };
 }
 
+const CANVAS_CJK_TOKEN_REGEX =
+  /(\s+|[\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u30FF\u3100-\u312F\u31A0-\u31BF\u3200-\u32FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]|[^\s\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u30FF\u3100-\u312F\u31A0-\u31BF\u3200-\u32FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]+)/g;
+
+function buildCanvasFontString(
+  sizePx: number,
+  cssStack: string,
+  bold = false,
+  italic = false
+): string {
+  const stylePart = italic ? 'italic ' : '';
+  const weightPart = bold ? '700 ' : '400 ';
+  return `${stylePart}${weightPart}${sizePx.toFixed(2)}px ${cssStack}`;
+}
+
+function wrapPlainTextForCanvas(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidthPx: number,
+  sizePx: number,
+  cssStack: string,
+  bold = false,
+  italic = false
+): string[] {
+  const normalized = (text || '').replace(/\r\n?/g, '\n');
+  if (!normalized.trim()) return [];
+  ctx.font = buildCanvasFontString(sizePx, cssStack, bold, italic);
+  const safeMax = Math.max(20, maxWidthPx);
+  const lines: string[] = [];
+
+  for (const rawLine of normalized.split('\n')) {
+    if (!rawLine.trim()) {
+      lines.push('');
+      continue;
+    }
+    const tokens = rawLine.match(CANVAS_CJK_TOKEN_REGEX) || [rawLine];
+    let current = '';
+    for (const token of tokens) {
+      const isSpace = /^\s+$/.test(token);
+      if (!current && isSpace) continue;
+      const candidate = current + token;
+      if (current && ctx.measureText(candidate).width > safeMax) {
+        lines.push(current.replace(/\s+$/, ''));
+        current = isSpace ? '' : token;
+      } else {
+        current = candidate;
+      }
+      if (current && ctx.measureText(current).width > safeMax) {
+        let chunk = '';
+        for (const ch of current) {
+          if (chunk && ctx.measureText(chunk + ch).width > safeMax) {
+            lines.push(chunk);
+            chunk = ch;
+          } else {
+            chunk += ch;
+          }
+        }
+        current = chunk;
+      }
+    }
+    if (current) {
+      lines.push(current.replace(/\s+$/, ''));
+    }
+  }
+  return lines;
+}
+
+function wrapFormattedRunsForCanvas(
+  ctx: CanvasRenderingContext2D,
+  runs: FormattedTextRun[],
+  sizePx: number,
+  cssStack: string,
+  maxWidthPx: number
+): FormattedTextRun[][] {
+  const safeMax = Math.max(20, maxWidthPx);
+  const tokens: FormattedTextRun[] = [];
+  for (const run of runs) {
+    if (!run.text) continue;
+    const parts = run.text.match(CANVAS_CJK_TOKEN_REGEX) || [];
+    for (const part of parts) {
+      tokens.push({
+        text: part,
+        bold: run.bold,
+        italic: run.italic,
+        underline: run.underline,
+      });
+    }
+  }
+  if (tokens.length === 0) return [];
+
+  const measure = (text: string, bold: boolean, italic: boolean) => {
+    ctx.font = buildCanvasFontString(sizePx, cssStack, bold, italic);
+    return ctx.measureText(text).width;
+  };
+
+  const wrapped: FormattedTextRun[][] = [];
+  let currentLine: FormattedTextRun[] = [];
+  let currentW = 0;
+
+  for (const token of tokens) {
+    const isSpace = /^\s+$/.test(token.text);
+    const tokenW = measure(token.text, token.bold, token.italic);
+
+    if (currentLine.length === 0 && isSpace && wrapped.length > 0) {
+      continue;
+    }
+
+    if (currentLine.length > 0 && currentW + tokenW > safeMax + 0.5) {
+      wrapped.push(trimTrailingSpaceRuns(currentLine));
+      currentLine = [];
+      currentW = 0;
+      if (isSpace) continue;
+    }
+
+    if (!isSpace && tokenW > safeMax + 0.5) {
+      let chunk = '';
+      for (const ch of token.text) {
+        const cand = chunk + ch;
+        const candW = measure(cand, token.bold, token.italic);
+        if (chunk && currentW + candW > safeMax + 0.5) {
+          appendRunMerged(currentLine, { ...token, text: chunk });
+          wrapped.push(trimTrailingSpaceRuns(currentLine));
+          currentLine = [];
+          currentW = 0;
+          chunk = ch;
+        } else {
+          chunk = cand;
+        }
+      }
+      if (chunk) {
+        appendRunMerged(currentLine, { ...token, text: chunk });
+        currentW += measure(chunk, token.bold, token.italic);
+      }
+      continue;
+    }
+
+    appendRunMerged(currentLine, token);
+    currentW += tokenW;
+  }
+
+  if (currentLine.length > 0) {
+    const finalized = trimTrailingSpaceRuns(currentLine);
+    if (finalized.length > 0) wrapped.push(finalized);
+  }
+  return wrapped;
+}
+
+async function loadDataUrlAsImageElement(dataUrl: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') return null;
+  return await new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(null), 3000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = dataUrl;
+  });
+}
+
+/**
+ * High-DPI native browser font canvas renderer -> jsPDF fallback for CJK/Mandarin letters
+ * when running inside a sandboxed preview iframe that blocks window.print().
+ * Preserves Page 1 letterhead & logo sizing, Page 2+ no-letterhead, "---PAGE BREAK---" splits,
+ * bold/italic/underline formatting, font family, and font size.
+ */
+async function exportFormalTaxLettersCjkCanvasPdfFallback(
+  payloads: FormalTaxLetterPayload[],
+  filename: string
+): Promise<void> {
+  if (typeof document === 'undefined') return;
+  try {
+    if (document.fonts?.ready) {
+      await Promise.race([
+        document.fonts.ready.catch(() => undefined),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1000)),
+      ]);
+    }
+
+    const resolvedLogoMap = new Map<string, { asset: ResolvedPdfLogoAsset; img: HTMLImageElement } | null>();
+    for (const payload of payloads) {
+      const { include, config } = resolveEffectiveLetterhead(payload);
+      if (!include) continue;
+      const src = getEffectiveLetterheadLogoSrc(config);
+      if (src && !resolvedLogoMap.has(src)) {
+        const asset = await resolveLogoAssetForPdf(src);
+        const img = asset ? await loadDataUrlAsImageElement(asset.dataUrl) : null;
+        resolvedLogoMap.set(src, asset && img ? { asset, img } : null);
+      }
+    }
+
+    const dpi = 192;
+    const canvasW = Math.round((210 / 25.4) * dpi); // 1587px
+    const canvasH = Math.round((297 / 25.4) * dpi); // 2245px
+    const mm = (val: number) => (val / 210) * canvasW;
+    const pt = (val: number) => val * (dpi / 72);
+    const cssPxToCanvasPx = dpi / 96;
+
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    let totalPdfPagesAdded = 0;
+
+    for (const payload of payloads) {
+      const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
+      const accent = /^#[0-9A-Fa-f]{6}$/.test(lh.accentColor || '') ? lh.accentColor : '#790D16';
+      const contactLines = buildLetterheadContactLines(lh);
+      const letterFontMeta = resolveLetterFontMeta(payload.fontFamily);
+      const bodyCssStack = letterFontMeta.cssStack;
+      const bodyFontSizePt = resolveLetterFontSizePt(payload.fontSizePt);
+      const logoSrc = includeLetterhead ? getEffectiveLetterheadLogoSrc(lh) : '';
+      const resolvedLogo = logoSrc ? (resolvedLogoMap.get(logoSrc) ?? null) : null;
+
+      const marginX = mm(20);
+      const marginTop = mm(16);
+      const contentWidth = canvasW - marginX * 2;
+      const footerReserve = mm(includeLetterhead ? 21 : 17);
+      const maxY = canvasH - footerReserve;
+
+      const refNo = (payload.referenceNo || '-').trim() || '-';
+      const dateLabel = (payload.letterDateLabel || '-').trim() || '-';
+      const clientName = (payload.clientName || '-').trim() || '-';
+      const clientId = (payload.clientId || '-').trim() || '-';
+      const tin = (payload.tin || '-').trim() || '-';
+      const companyNo = (payload.companyNo || '').trim();
+      const fye = (payload.fye || '-').trim() || '-';
+      const ya = (payload.ya || '-').trim() || '-';
+      const rawPic = (payload.pic || '').trim();
+      const pic = rawPic && rawPic !== '-' ? rawPic : '';
+      const subject = (payload.subject || 'OFFICIAL TAX CORRESPONDENCE').trim();
+
+      const letterCanvases: HTMLCanvasElement[] = [];
+
+      const createBlankPageCanvas = (): {
+        canvas: HTMLCanvasElement;
+        ctx: CanvasRenderingContext2D;
+      } => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvasW;
+        canvas.height = canvasH;
+        const ctx = canvas.getContext('2d')!;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvasW, canvasH);
+        ctx.textBaseline = 'alphabetic';
+        letterCanvases.push(canvas);
+        return { canvas, ctx };
+      };
+
+      let current = createBlankPageCanvas();
+      let y = marginTop;
+
+      // Page 1 Letterhead ONLY
+      if (includeLetterhead) {
+        const headerStartY = y;
+        const rightEdgeX = canvasW - marginX;
+        const logoHeightPx = clampLetterheadLogoHeightPx(lh.logoHeightPx);
+        const targetLogoH = logoHeightPx * cssPxToCanvasPx;
+        let plannedLogoH = targetLogoH;
+        let plannedLogoW = targetLogoH * 1.75;
+        if (resolvedLogo && resolvedLogo.asset.width > 0 && resolvedLogo.asset.height > 0) {
+          const ratio = resolvedLogo.asset.width / resolvedLogo.asset.height;
+          plannedLogoH = targetLogoH;
+          plannedLogoW = plannedLogoH * ratio;
+          if (plannedLogoW > contentWidth) {
+            plannedLogoW = contentWidth;
+            plannedLogoH = plannedLogoW / ratio;
+          }
+        }
+
+        const leftTextMaxW = Math.max(mm(44), contentWidth - plannedLogoW - mm(6));
+        let leftTextY = headerStartY + mm(3.8);
+
+        const firmTitleLines = wrapPlainTextForCanvas(
+          current.ctx,
+          lh.firmName || 'WANG & PARTNERS PLT',
+          leftTextMaxW,
+          pt(12.5),
+          LETTER_CJK_FONT_STACK,
+          true
+        );
+        current.ctx.fillStyle = accent;
+        current.ctx.font = buildCanvasFontString(pt(12.5), LETTER_CJK_FONT_STACK, true);
+        for (const tLine of firmTitleLines.slice(0, 2)) {
+          current.ctx.fillText(tLine, marginX, leftTextY);
+          leftTextY += mm(4.5);
+        }
+
+        if (lh.department?.trim()) {
+          const deptLines = wrapPlainTextForCanvas(
+            current.ctx,
+            lh.department,
+            leftTextMaxW,
+            pt(8.6),
+            LETTER_CJK_FONT_STACK,
+            true
+          );
+          current.ctx.fillStyle = '#1e293b';
+          current.ctx.font = buildCanvasFontString(pt(8.6), LETTER_CJK_FONT_STACK, true);
+          for (const dLine of deptLines.slice(0, 2)) {
+            current.ctx.fillText(dLine, marginX, leftTextY);
+            leftTextY += mm(3.7);
+          }
+        }
+
+        if (lh.tagline?.trim()) {
+          const tagLines = wrapPlainTextForCanvas(
+            current.ctx,
+            lh.tagline,
+            leftTextMaxW,
+            pt(7.6),
+            LETTER_CJK_FONT_STACK
+          );
+          current.ctx.fillStyle = '#334155';
+          current.ctx.font = buildCanvasFontString(pt(7.6), LETTER_CJK_FONT_STACK);
+          for (const tgLine of tagLines.slice(0, 2)) {
+            current.ctx.fillText(tgLine, marginX, leftTextY);
+            leftTextY += mm(3.4);
+          }
+        }
+
+        current.ctx.fillStyle = '#475569';
+        current.ctx.font = buildCanvasFontString(pt(7.6), LETTER_CJK_FONT_STACK);
+        if (lh.address?.trim()) {
+          const addrLines = wrapPlainTextForCanvas(
+            current.ctx,
+            lh.address,
+            leftTextMaxW,
+            pt(7.6),
+            LETTER_CJK_FONT_STACK
+          );
+          for (const aLine of addrLines.slice(0, 3)) {
+            current.ctx.fillText(aLine, marginX, leftTextY);
+            leftTextY += mm(3.3);
+          }
+        }
+        if (contactLines.phoneLine) {
+          const phoneLines = wrapPlainTextForCanvas(
+            current.ctx,
+            contactLines.phoneLine,
+            leftTextMaxW,
+            pt(7.6),
+            LETTER_CJK_FONT_STACK
+          );
+          for (const pLine of phoneLines.slice(0, 2)) {
+            current.ctx.fillText(pLine, marginX, leftTextY);
+            leftTextY += mm(3.3);
+          }
+        }
+        if (contactLines.webLine) {
+          const webLines = wrapPlainTextForCanvas(
+            current.ctx,
+            contactLines.webLine,
+            leftTextMaxW,
+            pt(7.6),
+            LETTER_CJK_FONT_STACK
+          );
+          for (const wLine of webLines.slice(0, 2)) {
+            current.ctx.fillText(wLine, marginX, leftTextY);
+            leftTextY += mm(3.3);
+          }
+        }
+
+        const leftBlockH = Math.max(0, leftTextY - headerStartY);
+        const headerRowH = Math.max(leftBlockH, plannedLogoH);
+        let rightLogoBottomY = headerStartY + plannedLogoH;
+
+        if (resolvedLogo) {
+          const logoX = rightEdgeX - plannedLogoW;
+          const logoY = headerStartY + Math.max(0, (headerRowH - plannedLogoH) / 2);
+          current.ctx.drawImage(resolvedLogo.img, logoX, logoY, plannedLogoW, plannedLogoH);
+          rightLogoBottomY = logoY + plannedLogoH;
+        } else {
+          const badgeH = targetLogoH;
+          const badgeW = Math.min(contentWidth * 0.6, badgeH * 1.75);
+          const badgeX = rightEdgeX - badgeW;
+          const badgeY = headerStartY + Math.max(0, (headerRowH - badgeH) / 2);
+          current.ctx.fillStyle = accent;
+          current.ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+          current.ctx.fillStyle = '#ffffff';
+          const badgeFontPx = Math.max(pt(8.5), badgeH * 0.36);
+          current.ctx.font = buildCanvasFontString(badgeFontPx, LETTER_CJK_FONT_STACK, true);
+          current.ctx.textAlign = 'center';
+          current.ctx.fillText(
+            getFirmMonogram(lh.firmName || 'WP'),
+            badgeX + badgeW / 2,
+            badgeY + badgeH / 2 + badgeFontPx * 0.34
+          );
+          current.ctx.textAlign = 'left';
+          rightLogoBottomY = badgeY + badgeH;
+        }
+
+        y = Math.max(leftTextY, rightLogoBottomY) + mm(2.4);
+        current.ctx.strokeStyle = accent;
+        current.ctx.lineWidth = mm(0.55);
+        current.ctx.beginPath();
+        current.ctx.moveTo(marginX, y);
+        current.ctx.lineTo(rightEdgeX, y);
+        current.ctx.stroke();
+        y += mm(6.2);
+      } else {
+        y = marginTop + mm(26);
+      }
+
+      // Page 1 Recipient & Meta block
+      const topBlockY = y;
+      let leftY = topBlockY;
+      const recipientNameSizePx = pt(Math.max(9.5, bodyFontSizePt - 0.5));
+      const recipientAddrSizePx = pt(Math.max(9, bodyFontSizePt - 1));
+      const recipientNameLines = wrapPlainTextForCanvas(
+        current.ctx,
+        payload.recipientName || clientName,
+        mm(78),
+        recipientNameSizePx,
+        bodyCssStack,
+        true
+      );
+      current.ctx.fillStyle = '#0f172a';
+      current.ctx.font = buildCanvasFontString(recipientNameSizePx, bodyCssStack, true);
+      for (const line of recipientNameLines) {
+        current.ctx.fillText(line, marginX, leftY);
+        leftY += mm(4.3);
+      }
+
+      const recipientAddrLines = wrapPlainTextForCanvas(
+        current.ctx,
+        payload.recipientAddress || '',
+        mm(78),
+        recipientAddrSizePx,
+        bodyCssStack
+      );
+      current.ctx.fillStyle = '#334155';
+      current.ctx.font = buildCanvasFontString(recipientAddrSizePx, bodyCssStack);
+      for (const line of recipientAddrLines) {
+        current.ctx.fillText(line, marginX, leftY);
+        leftY += mm(4.1);
+      }
+
+      let rightY = topBlockY;
+      const metaLabelX = mm(106);
+      const metaValX = mm(124);
+      const metaValMaxW = canvasW - marginX - metaValX;
+      const metaRows: Array<{ label: string; value: string; boldValue?: boolean }> = [
+        { label: 'Our Ref:', value: refNo, boldValue: true },
+        { label: 'Date:', value: dateLabel },
+        { label: 'Client ID:', value: clientId },
+        { label: 'TIN:', value: tin },
+      ];
+      if (companyNo) metaRows.push({ label: 'Reg. No.:', value: companyNo });
+      metaRows.push({ label: 'FYE / YA:', value: `${fye} / YA ${ya}` });
+
+      for (const row of metaRows) {
+        current.ctx.fillStyle = '#475569';
+        current.ctx.font = buildCanvasFontString(pt(8.0), LETTER_CJK_FONT_STACK, true);
+        current.ctx.fillText(row.label, metaLabelX, rightY);
+
+        const monoStack = `ui-monospace, monospace, ${LETTER_CJK_FONT_STACK}`;
+        const valLines = wrapPlainTextForCanvas(
+          current.ctx,
+          row.value,
+          metaValMaxW,
+          pt(7.8),
+          monoStack,
+          Boolean(row.boldValue)
+        );
+        const safeLines = valLines.length > 0 ? valLines : ['-'];
+        current.ctx.fillStyle = '#0f172a';
+        current.ctx.font = buildCanvasFontString(pt(7.8), monoStack, Boolean(row.boldValue));
+        safeLines.forEach((vLine, idx) => {
+          current.ctx.fillText(vLine, metaValX, rightY + idx * mm(3.6));
+        });
+        rightY += Math.max(1, safeLines.length) * mm(3.6) + mm(0.6);
+      }
+
+      y = Math.max(leftY, rightY) + mm(5);
+
+      // Page 1 Subject line
+      const subjectSizePx = pt(bodyFontSizePt + 0.3);
+      const subjectLines = wrapPlainTextForCanvas(
+        current.ctx,
+        `RE: ${subject}`,
+        contentWidth,
+        subjectSizePx,
+        bodyCssStack,
+        true
+      );
+      current.ctx.fillStyle = '#0f172a';
+      current.ctx.font = buildCanvasFontString(subjectSizePx, bodyCssStack, true);
+      for (const sLine of subjectLines) {
+        current.ctx.fillText(sLine, marginX, y);
+        y += mm(Math.max(4.6, bodyFontSizePt * 0.47));
+      }
+      current.ctx.strokeStyle = '#0f172a';
+      current.ctx.lineWidth = mm(0.35);
+      current.ctx.beginPath();
+      current.ctx.moveTo(marginX, y - mm(1.4));
+      current.ctx.lineTo(canvasW - marginX, y - mm(1.4));
+      current.ctx.stroke();
+      y += mm(5.5);
+
+      // Body paragraphs with explicit "---PAGE BREAK---" splits and automatic overflow
+      const bodySizePx = pt(bodyFontSizePt);
+      const bodyLineH = mm(Number((bodyFontSizePt * 0.48).toFixed(2)));
+      const blankLineH = mm(Number((bodyFontSizePt * 0.33).toFixed(2)));
+      const underlineH = Math.max(1.2, mm(Math.max(0.18, bodyFontSizePt * 0.022)));
+      const underlineOffset = mm(Number((bodyFontSizePt * 0.095).toFixed(2)));
+
+      const startContinuationPage = () => {
+        current = createBlankPageCanvas();
+        y = marginTop + mm(3);
+      };
+
+      const explicitPages = splitLetterBodyIntoPages(payload.body);
+      explicitPages.forEach((pageContent, pageIdx) => {
+        if (pageIdx > 0) {
+          startContinuationPage();
+        }
+        const parsedParagraphLines = parseFormattedLetterLines(pageContent);
+        for (const paraRuns of parsedParagraphLines) {
+          const hasVisible = paraRuns.some((r) => r.text.trim().length > 0);
+          if (!hasVisible) {
+            y += blankLineH;
+            if (y > maxY) startContinuationPage();
+            continue;
+          }
+          const wrappedLines = wrapFormattedRunsForCanvas(
+            current.ctx,
+            paraRuns,
+            bodySizePx,
+            bodyCssStack,
+            contentWidth
+          );
+          for (const wrappedLine of wrappedLines) {
+            if (y + bodyLineH > maxY) {
+              startContinuationPage();
+            }
+            let cursorX = marginX;
+            for (const seg of wrappedLine) {
+              current.ctx.fillStyle = '#1e293b';
+              current.ctx.font = buildCanvasFontString(
+                bodySizePx,
+                bodyCssStack,
+                seg.bold,
+                seg.italic
+              );
+              current.ctx.fillText(seg.text, cursorX, y);
+              const segW = current.ctx.measureText(seg.text).width;
+              if (seg.underline && seg.text.trim().length > 0) {
+                current.ctx.fillRect(cursorX, y + underlineOffset, segW, underlineH);
+              }
+              cursorX += segW;
+            }
+            y += bodyLineH;
+          }
+        }
+      });
+
+      // Draw per-letter footer on every page of this letter and append to jsPDF
+      const letterPageCount = letterCanvases.length;
+      letterCanvases.forEach((canvas, idx) => {
+        const ctx = canvas.getContext('2d')!;
+        const pageNumLabel = `Page ${idx + 1} of ${letterPageCount}`;
+        if (includeLetterhead) {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = mm(0.32);
+          ctx.beginPath();
+          ctx.moveTo(marginX, canvasH - mm(15.5));
+          ctx.lineTo(canvasW - marginX, canvasH - mm(15.5));
+          ctx.stroke();
+
+          if (contactLines.compactFooterLine) {
+            ctx.fillStyle = accent;
+            ctx.font = buildCanvasFontString(pt(7.2), LETTER_CJK_FONT_STACK, true);
+            ctx.fillText(contactLines.compactFooterLine, marginX, canvasH - mm(11.6));
+          }
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = buildCanvasFontString(pt(7.1), LETTER_CJK_FONT_STACK);
+          const footerLeftParts = [`Ref: ${refNo}`];
+          if (pic) footerLeftParts.push(`PIC: ${pic}`);
+          footerLeftParts.push('Private & Confidential');
+          ctx.fillText(footerLeftParts.join('  |  '), marginX, canvasH - mm(7.8));
+          ctx.textAlign = 'right';
+          ctx.fillText(pageNumLabel, canvasW - marginX, canvasH - mm(7.8));
+          ctx.textAlign = 'left';
+        } else {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = buildCanvasFontString(pt(7.2), LETTER_CJK_FONT_STACK);
+          ctx.fillText(`Ref: ${refNo}`, marginX, canvasH - mm(9));
+          ctx.textAlign = 'right';
+          ctx.fillText(pageNumLabel, canvasW - marginX, canvasH - mm(9));
+          ctx.textAlign = 'left';
+        }
+
+        if (totalPdfPagesAdded > 0) {
+          doc.addPage();
+        }
+        doc.addImage(canvas.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, 210, 297);
+        totalPdfPagesAdded += 1;
+      });
+    }
+
+    const blob = doc.output('blob');
+    triggerBlobDownload(blob, filename);
+    showToast(
+      `Downloaded ${filename} (CJK font rendering enabled for Mandarin / non-Latin text).`,
+      'success',
+      3800
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showToast(`CJK Letter PDF export failed: ${msg}`, 'error');
+  }
+}
+
 /**
  * Generates and downloads a formal A4 Portrait PDF tax letter using jsPDF with
- * TJW Group firm letterhead (optional), clean WinAnsi/ASCII sanitization, automatic
- * multi-page continuation, and repeating header/footer page numbers.
+ * TJW Group firm letterhead (optional), automatic multi-page continuation, and
+ * repeating footer page numbers. When CJK / Mandarin / non-Latin text is detected,
+ * routes to the styled Print-to-PDF view (with high-DPI CJK Canvas PDF fallback
+ * if printing is blocked inside a sandboxed preview iframe) so Chinese characters
+ * render crisply without blank boxes or garbled symbols.
  */
 export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): Promise<void> {
   try {
+    const safeFile =
+      payload.filename && payload.filename.endsWith('.pdf')
+        ? payload.filename
+        : `Letter_${sanitizeFilenameBase(payload.clientName)}_${sanitizeFilenameBase(
+            payload.referenceNo
+          )}.pdf`;
+
+    if (formalLetterContainsCjkOrNonLatin(payload)) {
+      const printDoc = buildFormalTaxLettersPrintDocument(
+        [payload],
+        payload.subject || 'Tax Letter'
+      );
+      printHtml(printDoc, {
+        waitForFonts: true,
+        onBeforePrint: () => {
+          showToast(
+            'Chinese / non-Latin characters detected — choose "Save as PDF" in the print dialog for crisp Mandarin rendering.',
+            'info',
+            4500
+          );
+        },
+        onSandboxBlocked: () => {
+          void exportFormalTaxLettersCjkCanvasPdfFallback([payload], safeFile);
+        },
+      });
+      return;
+    }
+
     const { include, config } = resolveEffectiveLetterhead(payload);
     const effectiveLogoSrc = include ? getEffectiveLetterheadLogoSrc(config) : '';
     const logoAsset = effectiveLogoSrc
@@ -3251,7 +4380,7 @@ export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload):
 
     const rendered = renderFormalTaxLetterToJsPdf(doc, payload, false, logoAsset);
 
-    const safeFile =
+    const finalSafeFile =
       payload.filename && payload.filename.endsWith('.pdf')
         ? payload.filename
         : `Letter_${sanitizeFilenameBase(rendered.clientName)}_${sanitizeFilenameBase(
@@ -3259,7 +4388,7 @@ export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload):
           )}.pdf`;
 
     const blob = doc.output('blob');
-    triggerBlobDownload(blob, safeFile);
+    triggerBlobDownload(blob, finalSafeFile);
 
     const remoteLogoBlocked =
       include &&
@@ -3269,12 +4398,12 @@ export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload):
 
     if (remoteLogoBlocked) {
       showToast(
-        `Downloaded ${safeFile} (Remote logo URL blocked by browser CORS — upload a local PNG/JPG in Letterhead Settings to embed the logo in PDFs.)`,
+        `Downloaded ${finalSafeFile} (Remote logo URL blocked by browser CORS — upload a local PNG/JPG in Letterhead Settings to embed the logo in PDFs.)`,
         'warning',
         5500
       );
     } else {
-      showToast(`Downloaded ${safeFile}`, 'success', 3200);
+      showToast(`Downloaded ${finalSafeFile}`, 'success', 3200);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -3284,8 +4413,10 @@ export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload):
 
 /**
  * Generates and downloads ONE combined multi-page A4 Portrait PDF containing all
- * selected client letters with repeating firm letterhead, clean page breaks, and
- * independent per-letter page numbers.
+ * selected client letters with Page 1 firm letterhead, Page 2+ no-letterhead,
+ * clean page breaks, and independent per-letter page numbers. Routes to CJK-safe
+ * Print-to-PDF (with high-DPI CJK Canvas PDF fallback) whenever any letter contains
+ * Mandarin / Chinese / non-Latin characters.
  */
 export async function exportBatchFormalTaxLettersPdf(
   payloads: FormalTaxLetterPayload[],
@@ -3296,6 +4427,36 @@ export async function exportBatchFormalTaxLettersPdf(
     return;
   }
   try {
+    const today = new Date().toISOString().slice(0, 10);
+    const tplSlug = sanitizeFilenameBase(payloads[0]?.templateName || 'Batch_Letters').slice(0, 32);
+    const safeFile =
+      filename && filename.endsWith('.pdf')
+        ? filename
+        : `Batch_${tplSlug}_${payloads.length}clients_${today}.pdf`;
+
+    if (payloads.some((p) => formalLetterContainsCjkOrNonLatin(p))) {
+      const printDoc = buildFormalTaxLettersPrintDocument(
+        payloads,
+        `${payloads[0]?.templateName || 'Batch Tax Letters'} — ${payloads.length} Clients`
+      );
+      printHtml(printDoc, {
+        waitForFonts: true,
+        onBeforePrint: () => {
+          showToast(
+            `Chinese / non-Latin characters detected — choose "Save as PDF" in the print dialog for crisp Mandarin output (${payloads.length} ${
+              payloads.length === 1 ? 'letter' : 'letters'
+            }).`,
+            'info',
+            4800
+          );
+        },
+        onSandboxBlocked: () => {
+          void exportFormalTaxLettersCjkCanvasPdfFallback(payloads, safeFile);
+        },
+      });
+      return;
+    }
+
     // Resolve each unique active logo source once so every client page draws the real logo cleanly
     const resolvedLogoMap = new Map<string, ResolvedPdfLogoAsset | null>();
     let anyRemoteLogoBlocked = false;
@@ -3324,13 +4485,6 @@ export async function exportBatchFormalTaxLettersPdf(
       const logoAsset = src ? (resolvedLogoMap.get(src) ?? null) : null;
       renderFormalTaxLetterToJsPdf(doc, payload, idx > 0, logoAsset);
     });
-
-    const today = new Date().toISOString().slice(0, 10);
-    const tplSlug = sanitizeFilenameBase(payloads[0]?.templateName || 'Batch_Letters').slice(0, 32);
-    const safeFile =
-      filename && filename.endsWith('.pdf')
-        ? filename
-        : `Batch_${tplSlug}_${payloads.length}clients_${today}.pdf`;
 
     const blob = doc.output('blob');
     triggerBlobDownload(blob, safeFile);
@@ -3362,6 +4516,8 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
   const badgeMinWidthPx = Math.round(logoHeightPx * 1.45);
   const badgeFontSizePx = Math.round(Math.max(11, logoHeightPx * 0.28));
   const contactLines = buildLetterheadContactLines(lh);
+  const letterFontMeta = resolveLetterFontMeta(payload.fontFamily);
+  const letterFontSizePt = resolveLetterFontSizePt(payload.fontSizePt);
 
   const recipientHtml = escapeHtml(payload.recipientName || payload.clientName).replace(
     /\n/g,
@@ -3403,13 +4559,19 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
     .filter(Boolean)
     .join('  |  ');
 
+  const bodyTypographyStyle = `font-family: ${letterFontMeta.cssStack}; font-size: ${letterFontSizePt}pt;`;
+
   return explicitPages
     .map((pageBody, pageIdx) => {
       const isLastSheet = isLastLetter && pageIdx === totalPages - 1;
       const pageLabel = `Page ${pageIdx + 1} of ${totalPages}`;
-      const bodyHtml = escapeHtml(pageBody || '')
-        .split('\n')
-        .map((line) => (line.trim() ? `<p>${line}</p>` : '<div class="spacer"></div>'))
+      const bodyHtml = parseFormattedLetterLines(pageBody || '')
+        .map((lineRuns) => {
+          const hasContent = lineRuns.some((r) => r.text.trim().length > 0);
+          return hasContent
+            ? `<p>${renderFormattedRunsToSafeHtml(lineRuns)}</p>`
+            : '<div class="spacer"></div>';
+        })
         .join('');
 
       const footerHtml = includeLetterhead
@@ -3432,8 +4594,8 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
       const pageTopContent =
         pageIdx === 0
           ? `${letterheadHtml}
-            <div class="meta-grid">
-              <div class="recipient">
+            <div class="meta-grid" style="font-family: ${letterFontMeta.cssStack};">
+              <div class="recipient" style="font-size: ${Math.max(9.5, letterFontSizePt - 0.5)}pt;">
                 <div class="recipient-name">${recipientHtml}</div>
                 ${addressHtml ? `<div>${addressHtml}</div>` : ''}
               </div>
@@ -3445,7 +4607,7 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
                 <div class="meta-row"><span class="meta-k">FYE / YA:</span><span class="meta-v">${escapeHtml(payload.fye || '-')} / YA ${escapeHtml(payload.ya || '-')}</span></div>
               </div>
             </div>
-            <div class="subject">RE: ${escapeHtml(payload.subject || '')}</div>`
+            <div class="subject" style="font-family: ${letterFontMeta.cssStack}; font-size: ${letterFontSizePt + 0.3}pt;">RE: ${escapeHtml(payload.subject || '')}</div>`
           : '';
 
       const sheetClasses = [
@@ -3459,7 +4621,7 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
       return `<article class="${sheetClasses}">
         <div class="letter-main">
           ${pageTopContent}
-          <div class="body">${bodyHtml}</div>
+          <div class="body" style="${bodyTypographyStyle}">${bodyHtml}</div>
         </div>
         ${footerHtml}
       </article>`;
@@ -3480,11 +4642,17 @@ function buildFormalTaxLettersPrintDocument(
 <head>
   <meta charset="utf-8" />
   <title>${escapeHtml(docTitle)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap"
+  />
   <style>
     @page { size: A4 portrait; margin: 16mm 20mm; }
     * { box-sizing: border-box; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif;
+      font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", Arial, sans-serif;
       color: #0f172a;
       font-size: 10pt;
       line-height: 1.48;
@@ -3584,6 +4752,7 @@ function buildFormalTaxLettersPrintDocument(
     .recipient {
       flex: 1;
       font-size: 9.8pt;
+      overflow-wrap: break-word;
     }
     .recipient-name {
       font-weight: 700;
@@ -3600,17 +4769,19 @@ function buildFormalTaxLettersPrintDocument(
       margin-bottom: 2px;
     }
     .meta-k { color: #64748b; font-weight: 600; white-space: nowrap; }
-    .meta-v { color: #0f172a; text-align: right; font-family: ui-monospace, monospace; word-break: break-word; }
+    .meta-v { color: #0f172a; text-align: right; font-family: ui-monospace, monospace, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif; word-break: break-word; }
     .subject {
       font-weight: 700;
       font-size: 10.2pt;
       border-bottom: 1px solid #0f172a;
       padding-bottom: 4px;
       margin-bottom: 13px;
+      overflow-wrap: break-word;
     }
     .body p {
       margin: 0 0 4px 0;
       white-space: pre-wrap;
+      overflow-wrap: break-word;
     }
     .body .spacer {
       height: 9px;
@@ -3646,7 +4817,9 @@ function buildFormalTaxLettersPrintDocument(
  * Prints a formal A4 Portrait tax letter via the popup-free hidden iframe helper.
  */
 export function printFormalTaxLetter(payload: FormalTaxLetterPayload): void {
-  printHtml(buildFormalTaxLettersPrintDocument([payload], payload.subject || 'Tax Letter'));
+  printHtml(buildFormalTaxLettersPrintDocument([payload], payload.subject || 'Tax Letter'), {
+    waitForFonts: formalLetterContainsCjkOrNonLatin(payload),
+  });
 }
 
 /**
@@ -3661,5 +4834,7 @@ export function printBatchFormalTaxLetters(
     showToast('No letters selected to print.', 'warning', 2500);
     return;
   }
-  printHtml(buildFormalTaxLettersPrintDocument(payloads, docTitle));
+  printHtml(buildFormalTaxLettersPrintDocument(payloads, docTitle), {
+    waitForFonts: payloads.some((p) => formalLetterContainsCjkOrNonLatin(p)),
+  });
 }

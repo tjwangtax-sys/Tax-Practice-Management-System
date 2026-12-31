@@ -22,10 +22,13 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  CLIENT_STATUS_OPTIONS,
+  ClientCategory,
   ClientRecord,
   CORRESPONDENCE_ACTION_STATUSES,
   CorrespondenceActionStatus,
   Cp204Record,
+  normalizeClientCategory,
   TaxJob,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
@@ -34,7 +37,17 @@ import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   exportBatchFormalTaxLettersPdf,
   FormalTaxLetterPayload,
+  LETTER_CJK_FONT_STACK,
+  LETTER_FONT_FAMILY_OPTIONS,
+  LETTER_FONT_SIZE_OPTIONS,
+  LetterFontFamily,
+  LetterFontSizePt,
+  loadLetterTypographyPreference,
   printBatchFormalTaxLetters,
+  resolveLetterFontMeta,
+  resolveLetterFontSizePt,
+  saveLetterTypographyPreference,
+  stripLetterFormattingTags,
 } from '../../lib/exportUtils';
 import {
   isExcludedComplianceClientStatus,
@@ -45,7 +58,6 @@ import { generateNextSequentialId } from '../CP204/cp204Utils';
 import {
   buildSuggestedLetterRefNo,
   clampLetterheadLogoHeightPx,
-  deleteCustomLetterTemplate,
   extractRawTemplateForCloning,
   extractTextFromLocalLetterFile,
   findLetterTemplateByKey,
@@ -56,14 +68,17 @@ import {
   LETTER_PAGE_BREAK_MARKER,
   LETTER_PLACEHOLDER_TOKENS,
   LETTER_TEMPLATES,
-  loadCustomLetterTemplates,
   loadFirmLetterheadConfig,
   replaceLetterPlaceholdersInText,
-  saveCustomLetterTemplate,
   SavedCustomLetterTemplate,
   splitLetterBodyIntoPages,
 } from './letterTemplates';
 import { LetterheadControlBar, LetterheadLogoImage } from './LetterheadControlBar';
+import {
+  FormattedLetterBodyPreview,
+  RichLetterBodyEditor,
+  RichLetterBodyEditorHandle,
+} from './GenerateLetterModal';
 
 interface BatchGenerateLettersModalProps {
   open: boolean;
@@ -77,19 +92,37 @@ const TEMPLATE_GROUPS = [
 ] as const;
 
 const FYE_MONTH_OPTIONS = [
-  { value: '1', label: 'Jan' },
-  { value: '2', label: 'Feb' },
-  { value: '3', label: 'Mar' },
-  { value: '4', label: 'Apr' },
-  { value: '5', label: 'May' },
-  { value: '6', label: 'Jun' },
-  { value: '7', label: 'Jul' },
-  { value: '8', label: 'Aug' },
-  { value: '9', label: 'Sep' },
-  { value: '10', label: 'Oct' },
-  { value: '11', label: 'Nov' },
-  { value: '12', label: 'Dec' },
+  { value: '01', monthNum: 1, label: '01 — Jan' },
+  { value: '02', monthNum: 2, label: '02 — Feb' },
+  { value: '03', monthNum: 3, label: '03 — Mar' },
+  { value: '04', monthNum: 4, label: '04 — Apr' },
+  { value: '05', monthNum: 5, label: '05 — May' },
+  { value: '06', monthNum: 6, label: '06 — Jun' },
+  { value: '07', monthNum: 7, label: '07 — Jul' },
+  { value: '08', monthNum: 8, label: '08 — Aug' },
+  { value: '09', monthNum: 9, label: '09 — Sep' },
+  { value: '10', monthNum: 10, label: '10 — Oct' },
+  { value: '11', monthNum: 11, label: '11 — Nov' },
+  { value: '12', monthNum: 12, label: '12 — Dec' },
 ] as const;
+
+const ENTITY_TYPE_OPTIONS: ClientCategory[] = [
+  'Corporate',
+  'Individual',
+  'Partnership',
+  'Society',
+  'Other',
+];
+
+const DEFAULT_STATUS_FILTER = 'active_reappoint';
+
+function normalizeStatusKey(raw?: string | null): string {
+  return (raw || 'Active')
+    .trim()
+    .toLowerCase()
+    .replace(/[-–—_]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
 
 const MAX_LOCAL_TEMPLATE_FILE_BYTES = 5 * 1024 * 1024;
 
@@ -141,20 +174,23 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   open,
   onClose,
 }) => {
-  const { isReadOnly } = useAuth();
+  const { isReadOnly, isManagerOrAdmin } = useAuth();
+  const canManageTemplates = isManagerOrAdmin;
   const {
     clients,
     jobs,
     cp204Records,
     correspondenceRecords,
+    customLetterTemplates,
+    saveSharedCustomLetterTemplate,
+    deleteSharedCustomLetterTemplate,
     saveCorrespondence,
   } = useData();
 
   // Step 1: Template & batch metadata
-  const [customTemplates, setCustomTemplates] = useState<SavedCustomLetterTemplate[]>(() =>
-    loadCustomLetterTemplates()
-  );
+  const customTemplates = customLetterTemplates;
   const [templateKey, setTemplateKey] = useState<string>('cp204_initial_reminder');
+  const [savingTemplate, setSavingTemplate] = useState<boolean>(false);
   const [ya, setYa] = useState<string>(() => String(new Date().getFullYear()));
   const [periodLabel, setPeriodLabel] = useState<string>('');
   const [letterDate, setLetterDate] = useState<string>(() =>
@@ -165,6 +201,12 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   const [includeLetterhead, setIncludeLetterhead] = useState<boolean>(true);
   const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(() =>
     loadFirmLetterheadConfig()
+  );
+  const [letterFontFamily, setLetterFontFamily] = useState<LetterFontFamily>(
+    () => loadLetterTypographyPreference().fontFamily
+  );
+  const [letterFontSizePt, setLetterFontSizePt] = useState<LetterFontSizePt>(
+    () => loadLetterTypographyPreference().fontSizePt
   );
   const [previewLogoError, setPreviewLogoError] = useState<boolean>(false);
 
@@ -181,14 +223,24 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
 
   const localTemplateFileInputRef = useRef<HTMLInputElement | null>(null);
-  const tplBodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const tplBodyEditorRef = useRef<RichLetterBodyEditorHandle | null>(null);
+
+  const handleBatchFontFamilyChange = (nextFamily: LetterFontFamily) => {
+    setLetterFontFamily(nextFamily);
+    saveLetterTypographyPreference(nextFamily, letterFontSizePt);
+  };
+
+  const handleBatchFontSizePtChange = (nextSize: LetterFontSizePt) => {
+    setLetterFontSizePt(nextSize);
+    saveLetterTypographyPreference(letterFontFamily, nextSize);
+  };
 
   // Step 2: Checklist filters & selection
   const [clientSearch, setClientSearch] = useState<string>('');
   const [fyeMonthFilter, setFyeMonthFilter] = useState<string>('');
-  const [moduleFilter, setModuleFilter] = useState<string>('');
+  const [entityTypeFilter, setEntityTypeFilter] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<string>(DEFAULT_STATUS_FILTER);
   const [picFilter, setPicFilter] = useState<string>('');
-  const [hideSkipped, setHideSkipped] = useState<boolean>(false);
   const [selectedClientKeys, setSelectedClientKeys] = useState<Set<string>>(() => new Set());
 
   // Step 3: Preview & Output options
@@ -204,10 +256,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
   useEffect(() => {
     if (!open) return;
-    const freshCustom = loadCustomLetterTemplates();
-    setCustomTemplates(freshCustom);
     setTemplateKey((prev) =>
-      findLetterTemplateByKey(prev, freshCustom) ? prev : LETTER_TEMPLATES[0].key
+      findLetterTemplateByKey(prev, customLetterTemplates) ? prev : LETTER_TEMPLATES[0].key
     );
     setError(null);
     setLoggingProgress(null);
@@ -216,9 +266,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setSelectedClientKeys(new Set());
     setClientSearch('');
     setFyeMonthFilter('');
-    setModuleFilter('');
+    setEntityTypeFilter('');
+    setStatusFilter(DEFAULT_STATUS_FILTER);
     setPicFilter('');
-    setHideSkipped(false);
     setLetterDate(new Date().toISOString().slice(0, 10));
     setYa(String(new Date().getFullYear()));
     setPeriodLabel('');
@@ -226,6 +276,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setIncludeRemarksInBody(false);
     setIncludeLetterhead(true);
     setLetterheadConfig(loadFirmLetterheadConfig());
+    const savedTypography = loadLetterTypographyPreference();
+    setLetterFontFamily(savedTypography.fontFamily);
+    setLetterFontSizePt(savedTypography.fontSizePt);
     setPreviewLogoError(false);
     setLogToRegister(!isReadOnly);
     setActionStatus('Completed');
@@ -237,79 +290,65 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   }, [open, isReadOnly]);
 
   // Precompute in-memory client lookup maps (zero extra Firestore queries)
-  const { clientModulesMap, clientCp204Map, clientJobMap, moduleOptions, picOptions } =
-    useMemo(() => {
-      const modMap = new Map<string, Set<string>>();
-      const cpMap = new Map<string, Cp204Record>();
-      const jobMap = new Map<string, TaxJob>();
-      const allModules = new Set<string>();
-      const allPics = new Set<string>();
-      const targetYa = ya.trim();
+  const { clientCp204Map, clientJobMap, picOptions, statusOptions } = useMemo(() => {
+    const cpMap = new Map<string, Cp204Record>();
+    const jobMap = new Map<string, TaxJob>();
+    const allPics = new Set<string>();
+    const seenStatusKeys = new Set<string>();
+    const allStatuses: string[] = [];
+    const targetYa = ya.trim();
 
-      const addMod = (normId: string, modName: string) => {
-        if (!normId || !modName) return;
-        let s = modMap.get(normId);
-        if (!s) {
-          s = new Set<string>();
-          modMap.set(normId, s);
-        }
-        s.add(modName);
-        allModules.add(modName);
-      };
+    const addStatusOption = (raw?: string | null) => {
+      const label = (raw || '').trim();
+      if (!label) return;
+      const norm = normalizeStatusKey(label);
+      if (seenStatusKeys.has(norm)) return;
+      seenStatusKeys.add(norm);
+      allStatuses.push(label);
+    };
 
-      for (const c of clients) {
-        const norm = normalizeClientIdKey(c.clientId);
-        if (c.taxPic?.trim()) allPics.add(c.taxPic.trim());
-        if (c.category === 'Corporate') addMod(norm, 'Form C');
-        else if (c.category === 'Individual') addMod(norm, 'Individual');
+    for (const st of CLIENT_STATUS_OPTIONS) {
+      addStatusOption(st);
+    }
+
+    for (const c of clients) {
+      if (c.taxPic?.trim()) allPics.add(c.taxPic.trim());
+      if (c.clientStatus?.trim()) addStatusOption(c.clientStatus);
+    }
+
+    for (const j of jobs) {
+      const norm = normalizeClientIdKey(j.clientId);
+      if (!norm) continue;
+      if (j.taxPic?.trim()) allPics.add(j.taxPic.trim());
+
+      const existing = jobMap.get(norm);
+      const isExactYa = targetYa && (j.ya || '').trim() === targetYa;
+      const existingIsExactYa = targetYa && (existing?.ya || '').trim() === targetYa;
+      if (!existing || (isExactYa && !existingIsExactYa)) {
+        jobMap.set(norm, j);
       }
+    }
 
-      for (const j of jobs) {
-        const norm = normalizeClientIdKey(j.clientId);
-        if (!norm) continue;
-        if (j.module?.trim()) addMod(norm, j.module.trim());
-        if (j.taxPic?.trim()) allPics.add(j.taxPic.trim());
-
-        const existing = jobMap.get(norm);
-        const isExactYa = targetYa && (j.ya || '').trim() === targetYa;
-        const existingIsExactYa = targetYa && (existing?.ya || '').trim() === targetYa;
-        if (!existing || (isExactYa && !existingIsExactYa)) {
-          jobMap.set(norm, j);
-        }
+    for (const cp of cp204Records) {
+      const norm = normalizeClientIdKey(cp.clientId);
+      if (!norm) continue;
+      const existing = cpMap.get(norm);
+      const isExactYa = targetYa && (cp.ya || '').trim() === targetYa;
+      const existingIsExactYa = targetYa && (existing?.ya || '').trim() === targetYa;
+      if (!existing || (isExactYa && !existingIsExactYa)) {
+        cpMap.set(norm, cp);
       }
+    }
 
-      for (const cp of cp204Records) {
-        const norm = normalizeClientIdKey(cp.clientId);
-        if (!norm) continue;
-        addMod(norm, 'CP204');
-        const existing = cpMap.get(norm);
-        const isExactYa = targetYa && (cp.ya || '').trim() === targetYa;
-        const existingIsExactYa = targetYa && (existing?.ya || '').trim() === targetYa;
-        if (!existing || (isExactYa && !existingIsExactYa)) {
-          cpMap.set(norm, cp);
-        }
-      }
+    const sortedPics = Array.from(allPics).sort((a, b) => a.localeCompare(b));
 
-      const preferredOrder = ['CP204', 'Form C', 'Form E', 'Individual', 'Ad Hoc'];
-      const sortedModules = Array.from(allModules).sort((a, b) => {
-        const ia = preferredOrder.indexOf(a);
-        const ib = preferredOrder.indexOf(b);
-        if (ia !== -1 && ib !== -1) return ia - ib;
-        if (ia !== -1) return -1;
-        if (ib !== -1) return 1;
-        return a.localeCompare(b);
-      });
-
-      const sortedPics = Array.from(allPics).sort((a, b) => a.localeCompare(b));
-
-      return {
-        clientModulesMap: modMap,
-        clientCp204Map: cpMap,
-        clientJobMap: jobMap,
-        moduleOptions: sortedModules,
-        picOptions: sortedPics,
-      };
-    }, [clients, jobs, cp204Records, ya]);
+    return {
+      clientCp204Map: cpMap,
+      clientJobMap: jobMap,
+      picOptions: sortedPics,
+      statusOptions: allStatuses,
+    };
+  }, [clients, jobs, cp204Records, ya]);
 
   const sortedClients = useMemo(() => {
     return [...clients].sort((a, b) =>
@@ -320,31 +359,50 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
     const targetFyeMonth = fyeMonthFilter ? Number(fyeMonthFilter) : null;
+    const targetStatusKey =
+      statusFilter !== DEFAULT_STATUS_FILTER && statusFilter !== 'all'
+        ? normalizeStatusKey(statusFilter)
+        : null;
 
     return sortedClients.filter((c) => {
       const skippedReason = getSkippedClientReason(c);
-      if (hideSkipped && skippedReason) return false;
 
-      if (targetFyeMonth) {
-        const m = extractFyeMonth(c.fye);
-        if (m !== targetFyeMonth) return false;
+      if (statusFilter === DEFAULT_STATUS_FILTER) {
+        if (skippedReason) return false;
+      } else if (targetStatusKey) {
+        if (normalizeStatusKey(c.clientStatus) !== targetStatusKey) return false;
+      }
+
+      if (entityTypeFilter) {
+        if (normalizeClientCategory(c.category) !== entityTypeFilter) return false;
       }
 
       const norm = normalizeClientIdKey(c.clientId);
-      if (moduleFilter) {
-        const mods = clientModulesMap.get(norm);
-        if (!mods || !mods.has(moduleFilter)) return false;
+      const matchedJob = clientJobMap.get(norm);
+      const matchedCp = clientCp204Map.get(norm);
+
+      if (targetFyeMonth) {
+        const m = extractFyeMonth(c.fye || matchedCp?.fye || matchedJob?.fye);
+        if (m !== targetFyeMonth) return false;
       }
 
       if (picFilter) {
-        const matchedJob = clientJobMap.get(norm);
         const cPic = (c.taxPic || '').trim();
         const jPic = (matchedJob?.taxPic || '').trim();
         if (cPic !== picFilter && jPic !== picFilter) return false;
       }
 
       if (q) {
-        const hay = [c.clientName, c.clientId, c.tin, c.companyNo, c.taxPic, c.clientStatus, c.fye]
+        const hay = [
+          c.clientName,
+          c.clientId,
+          c.tin,
+          c.companyNo,
+          c.taxPic,
+          c.clientStatus,
+          normalizeClientCategory(c.category),
+          c.fye,
+        ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -357,25 +415,33 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     sortedClients,
     clientSearch,
     fyeMonthFilter,
-    moduleFilter,
+    entityTypeFilter,
+    statusFilter,
     picFilter,
-    hideSkipped,
-    clientModulesMap,
     clientJobMap,
+    clientCp204Map,
   ]);
 
-  const { filteredEligibleClients, filteredSkippedCount } = useMemo(() => {
+  const { filteredEligibleClients, filteredSkippedCount, filteredSelectedCount } = useMemo(() => {
     const eligible: ClientRecord[] = [];
     let skipped = 0;
+    let selectedInView = 0;
     for (const c of filteredClients) {
       if (getSkippedClientReason(c)) {
         skipped += 1;
       } else {
         eligible.push(c);
+        if (selectedClientKeys.has(c.id || c.clientId)) {
+          selectedInView += 1;
+        }
       }
     }
-    return { filteredEligibleClients: eligible, filteredSkippedCount: skipped };
-  }, [filteredClients]);
+    return {
+      filteredEligibleClients: eligible,
+      filteredSkippedCount: skipped,
+      filteredSelectedCount: selectedInView,
+    };
+  }, [filteredClients, selectedClientKeys]);
 
   const activeTemplate = useMemo(
     () => findLetterTemplateByKey(templateKey, customTemplates) || LETTER_TEMPLATES[0],
@@ -428,10 +494,15 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         commonRemarks: resolvedCommonRemarks,
       });
 
+      const resolvedRecipientName = replaceLetterPlaceholdersInText(
+        rendered.recipientName,
+        placeholderValues
+      );
       const resolvedSubject = replaceLetterPlaceholdersInText(rendered.subject, placeholderValues);
       const resolvedBody = replaceLetterPlaceholdersInText(rendered.body, placeholderValues);
       const finalRendered = {
         ...rendered,
+        recipientName: resolvedRecipientName,
         subject: resolvedSubject,
         body: resolvedBody,
       };
@@ -453,6 +524,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         body: finalRendered.body,
         includeLetterhead,
         letterhead: letterheadConfig,
+        fontFamily: letterFontFamily,
+        fontSizePt: letterFontSizePt,
       };
 
       list.push({
@@ -479,6 +552,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     includeRemarksInBody,
     includeLetterhead,
     letterheadConfig,
+    letterFontFamily,
+    letterFontSizePt,
   ]);
 
   // Signature to guard against accidental duplicate register logging for the exact same batch
@@ -502,23 +577,25 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
   if (!open) return null;
 
-  const isBusy = loggingProgress !== null;
+  const isBusy = loggingProgress !== null || savingTemplate;
 
   const openNewBatchCustomTemplate = () => {
+    if (!canManageTemplates) return;
     setConfirmDeleteTemplateId(null);
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
     setTplDraftName('');
-    setTplDraftDescription('Reusable monthly batch letter template.');
+    setTplDraftDescription('Shared monthly batch letter template.');
     setTplDraftSubject('MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})');
     setTplDraftBody(BATCH_CUSTOM_STARTER_BODY);
     setTemplateEditorOriginNote(
-      'Create a custom template or import a local .txt / .md / .docx file. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- auto-fill per client.'
+      'Create a shared custom template or import a local .txt / .md / .docx file. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- auto-fill per client.'
     );
     setTemplateEditorOpen(true);
   };
 
   const openCloneBuiltInTemplate = () => {
+    if (!canManageTemplates) return;
     setConfirmDeleteTemplateId(null);
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
@@ -528,12 +605,13 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setTplDraftSubject(cloned.subject);
     setTplDraftBody(cloned.body);
     setTemplateEditorOriginNote(
-      `Cloned from protected standard template "${activeTemplate.shortLabel}". Saving creates a new editable custom template.`
+      `Cloned from read-only standard template "${activeTemplate.shortLabel}". Saving creates a new shared custom template.`
     );
     setTemplateEditorOpen(true);
   };
 
   const openEditCustomTemplate = (tpl: SavedCustomLetterTemplate) => {
+    if (!canManageTemplates) return;
     setConfirmDeleteTemplateId(null);
     setTplEditorError(null);
     setEditingCustomTemplateId(tpl.id);
@@ -542,26 +620,17 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setTplDraftSubject(tpl.subject);
     setTplDraftBody(tpl.body);
     setTemplateEditorOriginNote(
-      'Editing your saved custom template. Placeholders and ---PAGE BREAK--- markers are preserved.'
+      'Editing shared firm custom template. Placeholders and ---PAGE BREAK--- markers are preserved for all logged-in staff.'
     );
     setTemplateEditorOpen(true);
   };
 
   const insertTokenIntoTemplateDraftBody = (token: string) => {
-    const el = tplBodyTextareaRef.current;
-    if (!el) {
-      setTplDraftBody((prev) => (prev ? `${prev} ${token}` : token));
+    if (tplBodyEditorRef.current) {
+      tplBodyEditorRef.current.insertTextAtCursor(token);
       return;
     }
-    const start = el.selectionStart ?? tplDraftBody.length;
-    const end = el.selectionEnd ?? tplDraftBody.length;
-    const next = tplDraftBody.slice(0, start) + token + tplDraftBody.slice(end);
-    setTplDraftBody(next);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const cursor = start + token.length;
-      el.setSelectionRange(cursor, cursor);
-    });
+    setTplDraftBody((prev) => (prev ? `${prev} ${token}` : token));
   };
 
   const handleImportTemplateFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -598,52 +667,65 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     }
   };
 
-  const handleSaveBatchCustomTemplate = (saveAsNewCopy = false) => {
+  const handleSaveBatchCustomTemplate = async (saveAsNewCopy = false) => {
+    if (!canManageTemplates) return;
     setTplEditorError(null);
+    setSavingTemplate(true);
     try {
       const targetId = saveAsNewCopy ? undefined : editingCustomTemplateId || undefined;
-      const { saved, all } = saveCustomLetterTemplate({
+      const saved = await saveSharedCustomLetterTemplate({
         id: targetId,
         name: tplDraftName,
         description: tplDraftDescription,
         subject: tplDraftSubject,
         body: tplDraftBody,
       });
-      setCustomTemplates(all);
       setTemplateKey(saved.id);
       setTemplateEditorOpen(false);
       setEditingCustomTemplateId(null);
       showToast(
         targetId
-          ? `Updated custom template "${saved.name}".`
-          : `Saved reusable template "${saved.name}" — selected for batch generation.`,
+          ? `Updated shared custom template "${saved.name}" for all staff.`
+          : `Saved shared custom template "${saved.name}" — selected for batch generation.`,
         'success',
         3000
       );
     } catch (err) {
       setTplEditorError(
-        err instanceof Error ? err.message : 'Could not save custom template.'
+        err instanceof Error ? err.message : 'Could not save shared custom template.'
       );
+    } finally {
+      setSavingTemplate(false);
     }
   };
 
-  const handleConfirmDeleteBatchCustomTemplate = (id: string) => {
+  const handleConfirmDeleteBatchCustomTemplate = async (id: string) => {
+    if (!canManageTemplates) return;
     const target = customTemplates.find((t) => t.id === id);
-    const updated = deleteCustomLetterTemplate(id);
-    setCustomTemplates(updated);
-    setConfirmDeleteTemplateId(null);
-    if (editingCustomTemplateId === id) {
-      setTemplateEditorOpen(false);
-      setEditingCustomTemplateId(null);
+    setSavingTemplate(true);
+    setError(null);
+    try {
+      await deleteSharedCustomLetterTemplate(id);
+      setConfirmDeleteTemplateId(null);
+      if (editingCustomTemplateId === id) {
+        setTemplateEditorOpen(false);
+        setEditingCustomTemplateId(null);
+      }
+      if (templateKey === id) {
+        setTemplateKey(LETTER_TEMPLATES[0].key);
+      }
+      showToast(
+        `Deleted shared custom template "${target?.name || 'Template'}".`,
+        'info',
+        2800
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not delete shared custom template.'
+      );
+    } finally {
+      setSavingTemplate(false);
     }
-    if (templateKey === id) {
-      setTemplateKey(LETTER_TEMPLATES[0].key);
-    }
-    showToast(
-      `Deleted custom template "${target?.name || 'Template'}".`,
-      'info',
-      2800
-    );
   };
 
   const toggleClientSelection = (client: ClientRecord) => {
@@ -681,13 +763,17 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   const handleResetChecklistFilters = () => {
     setClientSearch('');
     setFyeMonthFilter('');
-    setModuleFilter('');
+    setEntityTypeFilter('');
+    setStatusFilter(DEFAULT_STATUS_FILTER);
     setPicFilter('');
-    setHideSkipped(false);
   };
 
   const hasChecklistFilters = Boolean(
-    clientSearch.trim() || fyeMonthFilter || moduleFilter || picFilter || hideSkipped
+    clientSearch.trim() ||
+      fyeMonthFilter ||
+      entityTypeFilter ||
+      statusFilter !== DEFAULT_STATUS_FILTER ||
+      picFilter
   );
 
   const persistBatchToRegister = async (): Promise<boolean> => {
@@ -727,7 +813,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           letterType: activeTemplate.defaultLetterType,
           letterSubject: item.rendered.subject,
           letterReferenceNo: item.refNo,
-          detailedInformation: item.rendered.body.slice(0, 3000),
+          detailedInformation: stripLetterFormattingTags(item.rendered.body).slice(0, 3000),
           dueDate: '',
           actionRequired: '',
           pic: item.pic,
@@ -867,15 +953,17 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                 </h4>
               </div>
 
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={openNewBatchCustomTemplate}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
-              >
-                <BookmarkPlus className="w-3.5 h-3.5" />
-                New / Import Template
-              </button>
+              {canManageTemplates && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={openNewBatchCustomTemplate}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  New / Import Template
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -962,101 +1050,111 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   <>
                     <Lock className="w-3 h-3 text-slate-400 shrink-0" />
                     <span className="font-medium text-slate-700 shrink-0">
-                      Standard template (protected)
+                      Standard template (read-only)
                     </span>
                     <span className="text-slate-400 hidden sm:inline truncate">
-                      — clone into a custom template to modify wording
+                      {canManageTemplates
+                        ? '— clone into a shared custom template to modify wording'
+                        : '— built-in firm template'}
                     </span>
                   </>
                 ) : (
                   <>
                     <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 font-semibold text-[10px] shrink-0">
-                      Custom Template
+                      Shared Custom Template
                     </span>
                     <span className="text-slate-600 truncate">
-                      Editable reusable template — placeholders auto-fill for each selected client
+                      {canManageTemplates
+                        ? 'Shared reusable template — placeholders auto-fill for each selected client'
+                        : 'Shared firm template — placeholders auto-fill for each selected client'}
                     </span>
                   </>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {isSelectedBuiltIn ? (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={openCloneBuiltInTemplate}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-slate-50 border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
-                  >
-                    <Copy className="w-3 h-3" />
-                    Clone to Custom
-                  </button>
-                ) : (
-                  activeCustomTemplate && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => openEditCustomTemplate(activeCustomTemplate)}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-slate-50 border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() =>
-                          setConfirmDeleteTemplateId(
-                            confirmDeleteTemplateId === activeCustomTemplate.id
-                              ? null
-                              : activeCustomTemplate.id
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-slate-50 border border-rose-200 rounded hover:bg-rose-50 disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        Delete
-                      </button>
-                    </>
-                  )
-                )}
-              </div>
+              {canManageTemplates && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isSelectedBuiltIn ? (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={openCloneBuiltInTemplate}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-slate-50 border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Clone to Custom
+                    </button>
+                  ) : (
+                    activeCustomTemplate && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => openEditCustomTemplate(activeCustomTemplate)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-slate-50 border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            setConfirmDeleteTemplateId(
+                              confirmDeleteTemplateId === activeCustomTemplate.id
+                                ? null
+                                : activeCustomTemplate.id
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-slate-50 border border-rose-200 rounded hover:bg-rose-50 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Delete
+                        </button>
+                      </>
+                    )
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Inline Delete Confirmation (no window.confirm) */}
-            {confirmDeleteTemplateId && activeCustomTemplate?.id === confirmDeleteTemplateId && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-900">
-                <span>
-                  Delete custom template{' '}
-                  <strong className="font-semibold">
-                    &ldquo;{activeCustomTemplate.name}&rdquo;
-                  </strong>
-                  ? Previously generated letters remain in the register.
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteTemplateId(null)}
-                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleConfirmDeleteBatchCustomTemplate(activeCustomTemplate.id)
-                    }
-                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded"
-                  >
-                    Confirm Delete
-                  </button>
+            {canManageTemplates &&
+              confirmDeleteTemplateId &&
+              activeCustomTemplate?.id === confirmDeleteTemplateId && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                  <span>
+                    Delete shared custom template{' '}
+                    <strong className="font-semibold">
+                      &ldquo;{activeCustomTemplate.name}&rdquo;
+                    </strong>{' '}
+                    for all logged-in staff? Previously generated letters remain in the register.
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setConfirmDeleteTemplateId(null)}
+                      className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handleConfirmDeleteBatchCustomTemplate(activeCustomTemplate.id)
+                      }
+                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded disabled:opacity-50"
+                    >
+                      {savingTemplate ? 'Deleting...' : 'Confirm Delete'}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Inline Create / Import / Edit Reusable Template Drawer */}
-            {templateEditorOpen && (
+            {/* Inline Create / Import / Edit Reusable Template Drawer (Admin / Manager-HOD only) */}
+            {templateEditorOpen && canManageTemplates && (
               <div className="rounded-lg border border-teal-300 bg-white p-3.5 space-y-2.5 shadow-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -1137,6 +1235,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     onChange={(e) => setTplDraftSubject(e.target.value)}
                     placeholder="e.g. MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})"
                     className={`${inputCls} font-semibold`}
+                    style={{ fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack }}
                   />
                 </div>
 
@@ -1150,6 +1249,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                         <button
                           key={item.token}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => insertTokenIntoTemplateDraftBody(item.token)}
                           className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-teal-100 border border-slate-200 font-mono text-slate-700"
                         >
@@ -1158,6 +1258,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       ))}
                       <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() =>
                           insertTokenIntoTemplateDraftBody(`\n${LETTER_PAGE_BREAK_MARKER}\n`)
                         }
@@ -1167,33 +1268,38 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       </button>
                     </div>
                   </div>
-                  <textarea
-                    ref={tplBodyTextareaRef}
-                    rows={7}
-                    maxLength={12000}
+                  <RichLetterBodyEditor
+                    ref={tplBodyEditorRef}
                     value={tplDraftBody}
-                    onChange={(e) => setTplDraftBody(e.target.value)}
-                    className={`${inputCls} font-sans leading-relaxed`}
+                    onChange={setTplDraftBody}
+                    fontFamily={letterFontFamily}
+                    onFontFamilyChange={handleBatchFontFamilyChange}
+                    fontSizePt={letterFontSizePt}
+                    onFontSizePtChange={handleBatchFontSizePtChange}
+                    minHeightClass="min-h-[160px]"
+                    placeholder="Write or paste reusable batch template body here..."
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
+                    disabled={savingTemplate}
                     onClick={() => {
                       setTemplateEditorOpen(false);
                       setEditingCustomTemplateId(null);
                       setTplEditorError(null);
                     }}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                    className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   {editingCustomTemplateId && (
                     <button
                       type="button"
-                      onClick={() => handleSaveBatchCustomTemplate(true)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50"
+                      disabled={savingTemplate}
+                      onClick={() => void handleSaveBatchCustomTemplate(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       Save as New Copy
@@ -1201,18 +1307,23 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   )}
                   <button
                     type="button"
-                    onClick={() => handleSaveBatchCustomTemplate(false)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+                    disabled={savingTemplate}
+                    onClick={() => void handleSaveBatchCustomTemplate(false)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {editingCustomTemplateId ? 'Update Template' : 'Save Template'}
+                    {savingTemplate
+                      ? 'Saving...'
+                      : editingCustomTemplateId
+                        ? 'Update Template'
+                        : 'Save Template'}
                   </button>
                 </div>
               </div>
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-9">
+              <div className="md:col-span-5">
                 <label className={labelCls}>Common Remarks (Optional)</label>
                 <input
                   maxLength={500}
@@ -1235,6 +1346,44 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   <span>Print remarks inside letter</span>
                 </label>
               </div>
+              <div className="md:col-span-2">
+                <label className={labelCls}>Font Family</label>
+                <select
+                  aria-label="Batch Letter Font Family"
+                  disabled={isBusy}
+                  value={letterFontFamily}
+                  onChange={(e) =>
+                    handleBatchFontFamilyChange(e.target.value as LetterFontFamily)
+                  }
+                  className={inputCls}
+                >
+                  {LETTER_FONT_FAMILY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <label className={labelCls}>Font Size</label>
+                <select
+                  aria-label="Batch Letter Font Size"
+                  disabled={isBusy}
+                  value={letterFontSizePt}
+                  onChange={(e) =>
+                    handleBatchFontSizePtChange(
+                      resolveLetterFontSizePt(Number(e.target.value))
+                    )
+                  }
+                  className={`${inputCls} font-mono`}
+                >
+                  {LETTER_FONT_SIZE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <LetterheadControlBar
@@ -1253,17 +1402,44 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           <section className="border border-slate-200 rounded-lg bg-white overflow-hidden">
             <div className="px-3.5 py-2.5 bg-slate-50/80 border-b border-slate-200 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-700 text-white text-[11px] font-bold">
                     2
                   </span>
                   <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
                     Select Clients
                   </h4>
-                  <span className="text-[11px] text-slate-500">
-                    ({filteredEligibleClients.length} active
-                    {filteredSkippedCount > 0 ? ` · ${filteredSkippedCount} flagged & skipped` : ''})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-medium">
+                      Filtered:{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {filteredClients.length}
+                      </span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border font-medium ${
+                        preparedLetters.length > 0
+                          ? 'bg-teal-50 border-teal-300 text-teal-800'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Selected:{' '}
+                      <span className="font-mono font-semibold">
+                        {preparedLetters.length}
+                      </span>
+                      {preparedLetters.length > 0 &&
+                        filteredSelectedCount !== preparedLetters.length && (
+                          <span className="ml-1 text-[10px] font-normal text-teal-700">
+                            ({filteredSelectedCount} in view)
+                          </span>
+                        )}
+                    </span>
+                    {filteredSkippedCount > 0 && (
+                      <span className="text-[11px] text-amber-700">
+                        · {filteredSkippedCount} inactive/skipped
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1275,7 +1451,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      Reset
+                      Reset Filters
                     </button>
                   )}
                   <button
@@ -1294,14 +1470,14 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-40"
                   >
                     <Square className="w-3 h-3" />
-                    Clear ({preparedLetters.length})
+                    Clear Selection ({preparedLetters.length})
                   </button>
                 </div>
               </div>
 
-              {/* Quick Filters Row */}
+              {/* Quick Filters Row: Search + FYE (01-12) + Entity Type + Status + Tax PIC */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-center">
-                <div className="lg:col-span-4 relative">
+                <div className="sm:col-span-2 lg:col-span-4 relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     disabled={isBusy}
@@ -1314,16 +1490,16 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
                 <div className="lg:col-span-2">
                   <select
-                    aria-label="Filter by FYE Month"
+                    aria-label="Filter by FYE"
                     disabled={isBusy}
                     value={fyeMonthFilter}
                     onChange={(e) => setFyeMonthFilter(e.target.value)}
                     className={inputCls}
                   >
-                    <option value="">All FYE Months</option>
+                    <option value="">All FYE</option>
                     {FYE_MONTH_OPTIONS.map((m) => (
                       <option key={m.value} value={m.value}>
-                        FYE: {m.label}
+                        FYE {m.label}
                       </option>
                     ))}
                   </select>
@@ -1331,16 +1507,16 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
                 <div className="lg:col-span-2">
                   <select
-                    aria-label="Filter by Module"
+                    aria-label="Filter by Entity Type"
                     disabled={isBusy}
-                    value={moduleFilter}
-                    onChange={(e) => setModuleFilter(e.target.value)}
+                    value={entityTypeFilter}
+                    onChange={(e) => setEntityTypeFilter(e.target.value)}
                     className={inputCls}
                   >
-                    <option value="">All Modules</option>
-                    {moduleOptions.map((mod) => (
-                      <option key={mod} value={mod}>
-                        {mod}
+                    <option value="">All Entity Types</option>
+                    {ENTITY_TYPE_OPTIONS.map((et) => (
+                      <option key={et} value={et}>
+                        {et}
                       </option>
                     ))}
                   </select>
@@ -1348,32 +1524,37 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
                 <div className="lg:col-span-2">
                   <select
-                    aria-label="Filter by PIC"
+                    aria-label="Filter by Status"
+                    disabled={isBusy}
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className={inputCls}
+                  >
+                    <option value={DEFAULT_STATUS_FILTER}>Active / Re-appoint</option>
+                    <option value="all">All Statuses</option>
+                    {statusOptions.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="lg:col-span-2">
+                  <select
+                    aria-label="Filter by Tax PIC"
                     disabled={isBusy}
                     value={picFilter}
                     onChange={(e) => setPicFilter(e.target.value)}
                     className={inputCls}
                   >
-                    <option value="">All PICs</option>
+                    <option value="">All Tax PICs</option>
                     {picOptions.map((p) => (
                       <option key={p} value={p}>
                         {p}
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div className="lg:col-span-2 flex items-center justify-end">
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none whitespace-nowrap">
-                    <input
-                      type="checkbox"
-                      disabled={isBusy}
-                      checked={hideSkipped}
-                      onChange={(e) => setHideSkipped(e.target.checked)}
-                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                    />
-                    <span>Hide skipped</span>
-                  </label>
                 </div>
               </div>
             </div>
@@ -1406,17 +1587,22 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       />
                     </th>
                     <th className="px-2.5 py-1.5 text-left font-semibold">Client / ID / TIN</th>
-                    <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">FYE</th>
-                    <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">PIC</th>
                     <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
-                      Status / Scope
+                      Entity Type
+                    </th>
+                    <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">FYE</th>
+                    <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                      Tax PIC
+                    </th>
+                    <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">
+                      Status
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredClients.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                         No clients match the current checklist filters.
                       </td>
                     </tr>
@@ -1426,8 +1612,12 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       const skippedReason = getSkippedClientReason(client);
                       const isChecked = !skippedReason && selectedClientKeys.has(key);
                       const norm = normalizeClientIdKey(client.clientId);
-                      const mods = Array.from(clientModulesMap.get(norm) || []).slice(0, 3);
-                      const fyeDisp = formatClientFyeDisplay(client.fye);
+                      const matchedCp = clientCp204Map.get(norm);
+                      const matchedJob = clientJobMap.get(norm);
+                      const fyeDisp = formatClientFyeDisplay(
+                        client.fye || matchedCp?.fye || matchedJob?.fye
+                      );
+                      const entityLabel = normalizeClientCategory(client.category);
 
                       return (
                         <tr
@@ -1468,11 +1658,16 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                               {client.tin ? ` · ${client.tin}` : ''}
                             </div>
                           </td>
-                          <td className="px-2.5 py-1.5 whitespace-nowrap text-[11px] text-slate-600">
+                          <td className="px-2.5 py-1.5 whitespace-nowrap">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700">
+                              {entityLabel}
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap text-[11px] font-mono text-slate-600">
                             {fyeDisp}
                           </td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap text-[11px] text-slate-600">
-                            {client.taxPic || '—'}
+                            {client.taxPic || matchedJob?.taxPic || '—'}
                           </td>
                           <td className="px-2.5 py-1.5 whitespace-nowrap">
                             {skippedReason ? (
@@ -1481,19 +1676,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                                 {skippedReason} · Skipped
                               </span>
                             ) : (
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  {client.clientStatus || 'Active'}
-                                </span>
-                                {mods.map((m) => (
-                                  <span
-                                    key={m}
-                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600"
-                                  >
-                                    {m}
-                                  </span>
-                                ))}
-                              </div>
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                {client.clientStatus || 'Active'}
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -1704,13 +1889,19 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                             </span>
                           </div>
                         )}
-                        <div className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5">
+                        <div
+                          className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5"
+                          style={{ fontFamily: LETTER_CJK_FONT_STACK }}
+                        >
                         {pageIdx === 0 && (
                           <>
                             {renderBatchSampleHeader()}
 
                             <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-slate-200">
-                              <div className="whitespace-pre-line">
+                              <div
+                                className="whitespace-pre-line"
+                                style={{ fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack }}
+                              >
                                 <div className="font-bold text-slate-900">
                                   {activeSampleLetter.rendered.recipientName}
                                 </div>
@@ -1733,15 +1924,23 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                                 </div>
                               </div>
                             </div>
-                            <div className="font-bold text-slate-900 uppercase">
+                            <div
+                              className="font-bold text-slate-900 uppercase"
+                              style={{
+                                fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack,
+                                fontSize: `${letterFontSizePt + 0.3}pt`,
+                              }}
+                            >
                               RE: {activeSampleLetter.rendered.subject}
                             </div>
                           </>
                         )}
 
-                        <div className="whitespace-pre-wrap leading-relaxed text-slate-700">
-                          {pageBody}
-                        </div>
+                        <FormattedLetterBodyPreview
+                          text={pageBody}
+                          fontFamily={letterFontFamily}
+                          fontSizePt={letterFontSizePt}
+                        />
 
                         {includeLetterhead ? (
                           <div
