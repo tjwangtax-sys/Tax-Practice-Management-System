@@ -4,12 +4,14 @@ import { showToast } from './toast';
 import type { ClientRecord, TaxJob } from '../types/tpms';
 import {
   clampLetterheadLogoHeightPx,
+  computeLetterheadLogoDimensionsPx,
   DEFAULT_FIRM_LETTERHEAD,
   FirmLetterheadConfig,
   getEffectiveLetterheadLogoSrc,
   getFirmMonogram,
   hexToRgbTuple,
   loadFirmLetterheadConfig,
+  MAX_LETTERHEAD_LOGO_WIDTH_PX,
   splitLetterBodyIntoPages,
 } from '../modules/Correspondence/letterTemplates';
 
@@ -2636,8 +2638,8 @@ function drawImageElementToPngAsset(img: HTMLImageElement): ResolvedPdfLogoAsset
     const naturalW = img.naturalWidth || img.width;
     const naturalH = img.naturalHeight || img.height;
     if (!naturalW || !naturalH) return null;
-    const maxW = 640;
-    const maxH = 240;
+    const maxW = 1280;
+    const maxH = 440;
     const scale = Math.min(1, maxW / naturalW, maxH / naturalH);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(naturalW * scale));
@@ -2689,7 +2691,7 @@ async function decodeDataUrlToPdfLogoAsset(dataUrl: string): Promise<ResolvedPdf
         return;
       }
       // If already a compact PNG or JPEG data URL, pass it directly to jsPDF with exact aspect ratio
-      if (nativeFormat && w <= 800 && h <= 360) {
+      if (nativeFormat && w <= 1280 && h <= 440) {
         finish({ dataUrl: clean, format: nativeFormat, width: w, height: h });
         return;
       }
@@ -2913,87 +2915,43 @@ function renderFormalTaxLetterToJsPdf(
   let y = marginTop;
 
   const drawLetterhead = (isContinuation: boolean) => {
-    if (!includeLetterhead) {
-      if (!isContinuation) {
-        // Reserve clean top space for physical pre-printed firm letterhead stationery
-        y = marginTop + 26;
-      } else {
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.2);
-        doc.setTextColor(71, 85, 105);
-        doc.text(`Our Ref: ${refNo}`, marginX, y + 3);
-        doc.setFont('helvetica', 'normal');
-        doc.text(`${clientName} (YA ${ya})`, pageWidth - marginX, y + 3, { align: 'right' });
-        y += 5.5;
-        doc.setDrawColor(203, 213, 225);
-        doc.setLineWidth(0.25);
-        doc.line(marginX, y, pageWidth - marginX, y);
-        y += 6;
-      }
+    // Render the full firm letterhead header ONLY on Page 1 of each letter.
+    // On Page 2 and subsequent pages, begin directly with continuation body content at the top.
+    if (isContinuation) {
+      y = marginTop + 2;
       return;
     }
 
-    // Repeat full firm letterhead header cleanly on every page when Include Letterhead is enabled
+    if (!includeLetterhead) {
+      // Reserve clean top space on Page 1 for physical pre-printed firm letterhead stationery
+      y = marginTop + 26;
+      return;
+    }
+
     const headerStartY = y;
     const rightEdgeX = pageWidth - marginX;
     const logoHeightPx = clampLetterheadLogoHeightPx(lh.logoHeightPx);
-    // Match CSS screen/print pixel height directly in millimeters (96 DPI: 1px = 25.4/96 mm)
-    const targetLogoHeightMm = (logoHeightPx * 25.4) / 96;
-    const maxLogoW = 115; // wide allowance so horizontal logos scale unobstructed across 36px-110px
+    const pxToMm = 25.4 / 96; // Exact 96 DPI CSS pixel -> millimeter conversion
+    const targetLogoHeightMm = logoHeightPx * pxToMm;
 
-    // Right: Firm Logo (right-aligned; uploaded/base64/CORS image, or crisp vector monogram fallback)
-    let rightLogoBottomY = headerStartY + targetLogoHeightMm;
-    let drawnLogoW = 24;
-    let drewLogoImage = false;
-    if (logoAsset) {
-      try {
-        const ratio = logoAsset.width / Math.max(1, logoAsset.height);
-        let drawH = targetLogoHeightMm;
-        let drawW = drawH * ratio;
-        if (drawW > maxLogoW) {
-          drawW = maxLogoW;
-          drawH = maxLogoW / ratio;
-        }
-        const logoX = rightEdgeX - drawW;
-        doc.addImage(
-          logoAsset.dataUrl,
-          logoAsset.format,
-          logoX,
-          headerStartY,
-          drawW,
-          drawH
-        );
-        drawnLogoW = drawW;
-        rightLogoBottomY = headerStartY + drawH;
-        drewLogoImage = true;
-      } catch {
-        drewLogoImage = false;
-      }
-    }
-    if (!drewLogoImage) {
-      // Crisp vector emblem fallback scaled proportionally to configured logoHeightPx, right-aligned
-      const badgeH = Math.max(9.5, Math.min(29.1, targetLogoHeightMm));
-      const badgeW = Math.max(18, Math.min(54, badgeH * 1.75));
-      const badgeFontSize = Math.max(8.5, Math.min(20, badgeH * 0.72));
-      const badgeX = rightEdgeX - badgeW;
-      doc.setFillColor(accentR, accentG, accentB);
-      doc.roundedRect(badgeX, headerStartY + 0.5, badgeW, badgeH, 1.5, 1.5, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(badgeFontSize);
-      doc.setTextColor(255, 255, 255);
-      const monogram = getFirmMonogram(sanitizePdfText(lh.firmName));
-      doc.text(
-        monogram,
-        badgeX + badgeW / 2,
-        headerStartY + 0.5 + badgeH / 2 + badgeFontSize * 0.12,
-        { align: 'center' }
+    // Pre-compute right-side logo dimensions proportionally (allowing up to 320px / ~84.7mm wide)
+    let plannedLogoW = Math.max(18, Math.min(54, targetLogoHeightMm * 1.75));
+    let plannedLogoH = Math.max(9.5, Math.min(29.1, targetLogoHeightMm));
+    let canDrawLogoImage = false;
+    if (logoAsset && logoAsset.width > 0 && logoAsset.height > 0) {
+      const dimsPx = computeLetterheadLogoDimensionsPx(
+        logoHeightPx,
+        logoAsset.width,
+        logoAsset.height,
+        MAX_LETTERHEAD_LOGO_WIDTH_PX
       );
-      drawnLogoW = badgeW;
-      rightLogoBottomY = headerStartY + badgeH + 0.5;
+      plannedLogoH = dimsPx.heightPx * pxToMm;
+      plannedLogoW = (dimsPx.widthPx ?? dimsPx.heightPx) * pxToMm;
+      canDrawLogoImage = true;
     }
 
     // Left: Firm Name, Optional Department/Tagline & Contact Details (left-aligned)
-    const leftTextMaxW = Math.max(52, contentWidth - drawnLogoW - 5);
+    const leftTextMaxW = Math.max(72, contentWidth - plannedLogoW - 6);
     let leftTextY = headerStartY + 3.8;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12.5);
@@ -3056,25 +3014,58 @@ function renderFormalTaxLetterToJsPdf(
       }
     }
 
+    const leftBlockHeight = Math.max(0, leftTextY - headerStartY);
+    const headerRowHeight = Math.max(leftBlockHeight, plannedLogoH);
+
+    // Right: Firm Logo (right-aligned, vertically centered against header row to match Print Preview)
+    let rightLogoBottomY = headerStartY + plannedLogoH;
+    let drewLogoImage = false;
+    if (canDrawLogoImage && logoAsset) {
+      try {
+        const logoX = rightEdgeX - plannedLogoW;
+        const logoY = headerStartY + Math.max(0, (headerRowHeight - plannedLogoH) / 2);
+        doc.addImage(
+          logoAsset.dataUrl,
+          logoAsset.format,
+          logoX,
+          logoY,
+          plannedLogoW,
+          plannedLogoH
+        );
+        rightLogoBottomY = logoY + plannedLogoH;
+        drewLogoImage = true;
+      } catch {
+        drewLogoImage = false;
+      }
+    }
+    if (!drewLogoImage) {
+      // Crisp vector emblem fallback scaled proportionally to configured logoHeightPx, right-aligned
+      const badgeH = Math.max(9.5, Math.min(29.1, targetLogoHeightMm));
+      const badgeW = Math.max(18, Math.min(54, badgeH * 1.75));
+      const badgeFontSize = Math.max(8.5, Math.min(20, badgeH * 0.72));
+      const badgeX = rightEdgeX - badgeW;
+      const badgeY = headerStartY + Math.max(0, (headerRowHeight - badgeH) / 2);
+      doc.setFillColor(accentR, accentG, accentB);
+      doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 1.5, 1.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(badgeFontSize);
+      doc.setTextColor(255, 255, 255);
+      const monogram = getFirmMonogram(sanitizePdfText(lh.firmName));
+      doc.text(
+        monogram,
+        badgeX + badgeW / 2,
+        badgeY + badgeH / 2 + badgeFontSize * 0.12,
+        { align: 'center' }
+      );
+      rightLogoBottomY = badgeY + badgeH;
+    }
+
     y = Math.max(leftTextY, rightLogoBottomY) + 2.4;
     // Subtle horizontal divider in firm brand accent (#790D16)
     doc.setDrawColor(accentR, accentG, accentB);
     doc.setLineWidth(0.55);
     doc.line(marginX, y, rightEdgeX, y);
-
-    if (isContinuation) {
-      // Compact continuation reference bar beneath repeated letterhead on Page 2+
-      y += 4.2;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.6);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`Our Ref: ${refNo}`, marginX, y);
-      doc.setFont('helvetica', 'normal');
-      doc.text(`${clientName} (YA ${ya})`, rightEdgeX, y, { align: 'right' });
-      y += 6.0;
-    } else {
-      y += 6.2;
-    }
+    y += 6.2;
   };
 
   drawLetterhead(false);
@@ -3395,7 +3386,7 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
         <div class="lh-logo">
           ${
             logoSrc
-              ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(lh.firmName)}" style="height: ${logoHeightPx}px; width: auto; max-height: none; max-width: 100%; object-fit: contain; display: block;" />`
+              ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(lh.firmName)}" style="height: ${logoHeightPx}px; width: auto; max-height: none; max-width: ${MAX_LETTERHEAD_LOGO_WIDTH_PX}px; object-fit: contain; object-position: right center; display: block;" />`
               : `<div class="lh-badge" style="background: ${accent}; height: ${logoHeightPx}px; min-width: ${badgeMinWidthPx}px; font-size: ${badgeFontSizePx}px;">${escapeHtml(
                   getFirmMonogram(lh.firmName)
                 )}</div>`
@@ -3442,7 +3433,8 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
 
       const pageTopContent =
         pageIdx === 0
-          ? `<div class="meta-grid">
+          ? `${letterheadHtml}
+            <div class="meta-grid">
               <div class="recipient">
                 <div class="recipient-name">${recipientHtml}</div>
                 ${addressHtml ? `<div>${addressHtml}</div>` : ''}
@@ -3456,14 +3448,10 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
               </div>
             </div>
             <div class="subject">RE: ${escapeHtml(payload.subject || '')}</div>`
-          : `<div class="continuation-bar">
-              <span>Our Ref: ${escapeHtml(payload.referenceNo || '-')}</span>
-              <span>${escapeHtml(payload.clientName || '-')} (YA ${escapeHtml(payload.ya || '-')})</span>
-            </div>`;
+          : '';
 
       return `<article class="letter-sheet${isLastSheet ? ' letter-sheet-last' : ''}">
         <div class="letter-main">
-          ${letterheadHtml}
           ${pageTopContent}
           <div class="body">${bodyHtml}</div>
         </div>
@@ -3525,7 +3513,7 @@ function buildFormalTaxLettersPrintDocument(
     }
     .letterhead {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
@@ -3534,13 +3522,13 @@ function buildFormalTaxLettersPrintDocument(
       margin-bottom: 16px;
     }
     .lh-details {
-      flex: 1 1 200px;
+      flex: 1 1 auto;
       min-width: 0;
       text-align: left;
     }
     .lh-logo {
       flex: 0 0 auto;
-      max-width: 72%;
+      max-width: ${MAX_LETTERHEAD_LOGO_WIDTH_PX}px;
       display: flex;
       align-items: center;
       justify-content: flex-end;
@@ -3548,8 +3536,9 @@ function buildFormalTaxLettersPrintDocument(
     .lh-logo img {
       width: auto;
       max-height: none;
-      max-width: 100%;
+      max-width: ${MAX_LETTERHEAD_LOGO_WIDTH_PX}px;
       object-fit: contain;
+      object-position: right center;
       display: block;
     }
     .lh-badge {

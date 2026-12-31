@@ -61,7 +61,6 @@ import {
   getClientAddressForLetter,
   getDefaultRecipientNameForClient,
   getEffectiveLetterheadLogoSrc,
-  getFirmMonogram,
   hasLetterPlaceholders,
   isBuiltInLetterTemplateKey,
   LETTER_PAGE_BREAK_MARKER,
@@ -75,7 +74,7 @@ import {
   splitLetterBodyIntoPages,
   stripLegacyAddressPlaceholder,
 } from './letterTemplates';
-import { LetterheadControlBar } from './LetterheadControlBar';
+import { LetterheadControlBar, LetterheadLogoImage } from './LetterheadControlBar';
 
 interface GenerateLetterModalProps {
   open: boolean;
@@ -1701,10 +1700,10 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                 const renderPreviewLetterhead = () =>
                   includeLetterhead ? (
                     <div
-                      className="flex flex-wrap items-center justify-between gap-4 pb-3"
+                      className="flex items-center justify-between gap-4 pb-3"
                       style={{ borderBottom: `2px solid ${accent}` }}
                     >
-                      <div className="min-w-[200px] flex-1 text-left space-y-0.5">
+                      <div className="min-w-0 flex-1 text-left space-y-0.5">
                         <div
                           className="font-display font-bold text-base tracking-tight"
                           style={{ color: accent }}
@@ -1729,33 +1728,16 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                           <div className="text-[10.5px] text-slate-500">{webLine}</div>
                         )}
                       </div>
-                      <div className="shrink-0 flex items-center justify-end max-w-full">
-                        {logoSrc && !previewLogoError ? (
-                          <img
-                            src={logoSrc}
-                            alt={`${lh.firmName} Logo`}
-                            onError={() => setPreviewLogoError(true)}
-                            style={{
-                              height: `${previewLogoHeightPx}px`,
-                              width: 'auto',
-                              maxHeight: 'none',
-                              maxWidth: '100%',
-                            }}
-                            className="object-contain block"
-                          />
-                        ) : (
-                          <div
-                            className="inline-flex items-center justify-center px-3.5 rounded font-display font-bold text-white tracking-wider"
-                            style={{
-                              backgroundColor: accent,
-                              height: `${previewLogoHeightPx}px`,
-                              minWidth: `${Math.round(previewLogoHeightPx * 1.45)}px`,
-                              fontSize: `${Math.round(Math.max(11, previewLogoHeightPx * 0.28))}px`,
-                            }}
-                          >
-                            {getFirmMonogram(lh.firmName)}
-                          </div>
-                        )}
+                      <div className="shrink-0 flex items-center justify-end">
+                        <LetterheadLogoImage
+                          src={logoSrc}
+                          alt={`${lh.firmName} Logo`}
+                          firmName={lh.firmName}
+                          accentColor={accent}
+                          targetHeightPx={previewLogoHeightPx}
+                          loadError={previewLogoError}
+                          onError={() => setPreviewLogoError(true)}
+                        />
                       </div>
                     </div>
                   ) : (
@@ -1767,7 +1749,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                 return previewPages.map((pageText, pageIdx) => (
                   <div
                     key={pageIdx}
-                    className="w-full max-w-[720px] space-y-1.5"
+                    className="w-full max-w-[760px] space-y-1.5"
                   >
                     {totalPreviewPages > 1 && (
                       <div className="flex items-center justify-between px-1 text-[10.5px] font-semibold text-slate-500">
@@ -1784,10 +1766,10 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
 
                     <div className="bg-white border border-slate-300 shadow-sm w-full p-8 sm:p-10 text-slate-900 min-h-[760px] flex flex-col justify-between gap-6">
                       <div className="space-y-5">
-                        {renderPreviewLetterhead()}
-
-                        {pageIdx === 0 ? (
+                        {pageIdx === 0 && (
                           <>
+                            {renderPreviewLetterhead()}
+
                             <div className="flex flex-col sm:flex-row sm:justify-between gap-4 text-xs">
                               <div className="space-y-0.5 max-w-sm">
                                 <div className="font-bold whitespace-pre-line">
@@ -1840,15 +1822,6 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                               )}
                             </div>
                           </>
-                        ) : (
-                          <div className="flex items-center justify-between gap-3 text-[10.5px] text-slate-500">
-                            <span className="font-semibold font-mono">
-                              Our Ref: {referenceNo || '—'}
-                            </span>
-                            <span>
-                              {selectedClient?.clientName || clientName || 'Client'} (YA {ya || '—'})
-                            </span>
-                          </div>
                         )}
 
                         <div className="text-xs leading-relaxed whitespace-pre-wrap text-slate-800 min-h-[220px]">

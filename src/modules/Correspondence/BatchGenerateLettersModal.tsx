@@ -52,7 +52,6 @@ import {
   FirmLetterheadConfig,
   formatClientFyeDisplay,
   getEffectiveLetterheadLogoSrc,
-  getFirmMonogram,
   isBuiltInLetterTemplateKey,
   LETTER_PAGE_BREAK_MARKER,
   LETTER_PLACEHOLDER_TOKENS,
@@ -64,7 +63,7 @@ import {
   SavedCustomLetterTemplate,
   splitLetterBodyIntoPages,
 } from './letterTemplates';
-import { LetterheadControlBar } from './LetterheadControlBar';
+import { LetterheadControlBar, LetterheadLogoImage } from './LetterheadControlBar';
 
 interface BatchGenerateLettersModalProps {
   open: boolean;
@@ -1627,7 +1626,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     const renderBatchSampleHeader = () =>
                       includeLetterhead ? (
                         <div
-                          className="flex flex-wrap items-center justify-between gap-3 pb-2"
+                          className="flex items-center justify-between gap-4 pb-2 overflow-x-auto"
                           style={{
                             borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}`,
                           }}
@@ -1669,42 +1668,18 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                                 .join(' · ')}
                             </div>
                           </div>
-                          <div className="shrink-0 flex items-center justify-end max-w-full">
-                            {(() => {
-                              const previewLogoH = clampLetterheadLogoHeightPx(
+                          <div className="shrink-0 flex items-center justify-end">
+                            <LetterheadLogoImage
+                              src={getEffectiveLetterheadLogoSrc(letterheadConfig)}
+                              alt={`${letterheadConfig.firmName} Logo`}
+                              firmName={letterheadConfig.firmName}
+                              accentColor={letterheadConfig.accentColor}
+                              targetHeightPx={clampLetterheadLogoHeightPx(
                                 letterheadConfig.logoHeightPx
-                              );
-                              const logoSrc = getEffectiveLetterheadLogoSrc(letterheadConfig);
-                              if (logoSrc && !previewLogoError) {
-                                return (
-                                  <img
-                                    src={logoSrc}
-                                    alt={`${letterheadConfig.firmName} Logo`}
-                                    onError={() => setPreviewLogoError(true)}
-                                    style={{
-                                      height: `${previewLogoH}px`,
-                                      width: 'auto',
-                                      maxHeight: 'none',
-                                      maxWidth: '100%',
-                                    }}
-                                    className="object-contain block"
-                                  />
-                                );
-                              }
-                              return (
-                                <span
-                                  className="inline-flex items-center justify-center px-2.5 rounded text-white font-bold tracking-wider"
-                                  style={{
-                                    backgroundColor: letterheadConfig.accentColor || '#790D16',
-                                    height: `${previewLogoH}px`,
-                                    minWidth: `${Math.round(previewLogoH * 1.4)}px`,
-                                    fontSize: `${Math.round(Math.max(10, previewLogoH * 0.26))}px`,
-                                  }}
-                                >
-                                  {getFirmMonogram(letterheadConfig.firmName)}
-                                </span>
-                              );
-                            })()}
+                              )}
+                              loadError={previewLogoError}
+                              onError={() => setPreviewLogoError(true)}
+                            />
                           </div>
                         </div>
                       ) : (
@@ -1718,10 +1693,10 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                         key={pageIdx}
                         className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5"
                       >
-                        {renderBatchSampleHeader()}
-
-                        {pageIdx === 0 ? (
+                        {pageIdx === 0 && (
                           <>
+                            {renderBatchSampleHeader()}
+
                             <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-slate-200">
                               <div className="whitespace-pre-line">
                                 <div className="font-bold text-slate-900">
@@ -1750,14 +1725,6 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                               RE: {activeSampleLetter.rendered.subject}
                             </div>
                           </>
-                        ) : (
-                          <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                            <span>Our Ref: {activeSampleLetter.refNo}</span>
-                            <span>
-                              {activeSampleLetter.client.clientName} (YA{' '}
-                              {activeSampleLetter.payload.ya})
-                            </span>
-                          </div>
                         )}
 
                         <div className="whitespace-pre-wrap leading-relaxed text-slate-700">

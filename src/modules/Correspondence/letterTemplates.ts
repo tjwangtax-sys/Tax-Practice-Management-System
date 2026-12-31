@@ -14,6 +14,7 @@ import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 export const MIN_LETTERHEAD_LOGO_HEIGHT_PX = 36;
 export const MAX_LETTERHEAD_LOGO_HEIGHT_PX = 110;
 export const DEFAULT_LETTERHEAD_LOGO_HEIGHT_PX = 56;
+export const MAX_LETTERHEAD_LOGO_WIDTH_PX = 320;
 
 export const LETTERHEAD_LOGO_SIZE_PRESETS = [
   { label: 'Small', px: 44 },
@@ -28,6 +29,43 @@ export function clampLetterheadLogoHeightPx(value?: number | null): number {
   return Math.round(
     Math.min(MAX_LETTERHEAD_LOGO_HEIGHT_PX, Math.max(MIN_LETTERHEAD_LOGO_HEIGHT_PX, value))
   );
+}
+
+/**
+ * Computes exact proportional width & height in pixels for a letterhead logo
+ * using the user's selected height as the target height and allowing wide
+ * horizontal marks up to maxWidthPx (default 320px).
+ */
+export function computeLetterheadLogoDimensionsPx(
+  targetHeightPx?: number | null,
+  naturalWidth?: number | null,
+  naturalHeight?: number | null,
+  maxWidthPx: number = MAX_LETTERHEAD_LOGO_WIDTH_PX
+): { widthPx: number | null; heightPx: number } {
+  const clampedH = clampLetterheadLogoHeightPx(targetHeightPx);
+  if (
+    typeof naturalWidth !== 'number' ||
+    typeof naturalHeight !== 'number' ||
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0
+  ) {
+    return { widthPx: null, heightPx: clampedH };
+  }
+
+  const aspectRatio = naturalWidth / naturalHeight;
+  let drawH = clampedH;
+  let drawW = drawH * aspectRatio;
+  if (drawW > maxWidthPx) {
+    drawW = maxWidthPx;
+    drawH = drawW / aspectRatio;
+  }
+
+  return {
+    widthPx: Math.max(1, Math.round(drawW)),
+    heightPx: Math.max(1, Math.round(drawH)),
+  };
 }
 
 export interface FirmLetterheadConfig {
@@ -235,8 +273,8 @@ export async function convertLogoFileToBase64DataUrl(file: File): Promise<string
             reject(new Error('Invalid image dimensions'));
             return;
           }
-          const maxW = 960;
-          const maxH = 360;
+          const maxW = 1280;
+          const maxH = 440;
           const scale = Math.min(1, maxW / naturalW, maxH / naturalH);
           const targetW = Math.max(1, Math.round(naturalW * scale));
           const targetH = Math.max(1, Math.round(naturalH * scale));
