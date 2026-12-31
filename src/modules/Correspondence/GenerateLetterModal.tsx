@@ -19,7 +19,7 @@ import {
   BookmarkPlus,
   Copy,
   Pencil,
-  Lock,
+  Search,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -79,8 +79,12 @@ import { LetterheadControlBar, LetterheadLogoImage } from './LetterheadControlBa
 interface GenerateLetterModalProps {
   open: boolean;
   editing: CorrespondenceRecord | null;
+  initialTemplateKey?: string;
+  initialSourceMode?: 'template' | 'custom' | 'upload';
+  initialEditTemplate?: boolean;
   onClose: () => void;
   onSaved?: (correspondenceId: string) => void;
+  onTemplatesChanged?: () => void;
 }
 
 type LetterSourceMode = 'template' | 'custom' | 'upload';
@@ -114,8 +118,12 @@ const TEMPLATE_GROUPS = [
 export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   open,
   editing,
+  initialTemplateKey,
+  initialSourceMode,
+  initialEditTemplate,
   onClose,
   onSaved,
+  onTemplatesChanged,
 }) => {
   const { isReadOnly } = useAuth();
   const { clients, jobs, cp204Records, settings, saveCorrespondence, getSettingsByGroup } =
@@ -126,10 +134,21 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     loadCustomLetterTemplates()
   );
   const [templateKey, setTemplateKey] = useState<string>(LETTER_TEMPLATES[0].key);
+  const [templateSearch, setTemplateSearch] = useState<string>('');
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
   const [readingLocalFile, setReadingLocalFile] = useState<boolean>(false);
 
-  // Reusable custom template inline editor & delete confirmation state
+  // Tracks what was originally loaded from the selected template so we can show
+  // clearly when the user has customized the draft for this letter only.
+  const [loadedTemplateSnapshot, setLoadedTemplateSnapshot] = useState<{
+    key: string;
+    name: string;
+    isCustom: boolean;
+    subject: string;
+    body: string;
+  } | null>(null);
+
+  // Reusable custom template inline editor & confirmation states
   const [templateEditorOpen, setTemplateEditorOpen] = useState<boolean>(false);
   const [editingCustomTemplateId, setEditingCustomTemplateId] = useState<string | null>(null);
   const [templateEditorOriginNote, setTemplateEditorOriginNote] = useState<string>('');
@@ -138,6 +157,8 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const [tplDraftSubject, setTplDraftSubject] = useState<string>('');
   const [tplDraftBody, setTplDraftBody] = useState<string>('');
   const [tplEditorError, setTplEditorError] = useState<string | null>(null);
+  const [confirmOverwriteTemplate, setConfirmOverwriteTemplate] = useState<boolean>(false);
+  const [confirmReplaceFromDraft, setConfirmReplaceFromDraft] = useState<boolean>(false);
   const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
 
   const [clientId, setClientId] = useState('');
@@ -169,6 +190,35 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const tplBodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Precompute searchable text (name, description, subject, body) for built-in templates once
+  const builtInTemplateSearchMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tpl of LETTER_TEMPLATES) {
+      const sample = tpl.build({
+        client: null,
+        job: null,
+        cp204Record: null,
+        ya: '',
+        pic: '',
+        letterDateIso: '',
+        referenceNo: '',
+      });
+      const combined = [
+        tpl.name,
+        tpl.shortLabel,
+        tpl.group,
+        tpl.description,
+        sample.subject,
+        sample.body,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      map.set(tpl.key, combined);
+    }
+    return map;
+  }, []);
 
   const selectedClient = useMemo<ClientRecord | null>(() => {
     const norm = normalizeClientIdKey(clientId);
@@ -254,6 +304,14 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setRecipientAddress(rendered.recipientAddress);
     setLetterSubject(rendered.subject);
     setLetterBody(rendered.body);
+    setLoadedTemplateSnapshot({
+      key: tpl.key,
+      name: tpl.name,
+      isCustom: Boolean(tpl.isCustom),
+      subject: rendered.subject,
+      body: rendered.body,
+    });
+    setConfirmReplaceFromDraft(false);
   };
 
   useEffect(() => {
@@ -266,11 +324,14 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setLetterheadConfig(loadFirmLetterheadConfig());
     setPreviewLogoError(false);
     setUploadedFileName('');
+    setTemplateSearch('');
     setShowRegisterDetails(false);
     setTemplateEditorOpen(false);
     setEditingCustomTemplateId(null);
     setTemplateEditorOriginNote('');
     setTplEditorError(null);
+    setConfirmOverwriteTemplate(false);
+    setConfirmReplaceFromDraft(false);
     setConfirmDeleteTemplateId(null);
     const today = new Date().toISOString().slice(0, 10);
     if (editing) {
@@ -279,15 +340,25 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       if (existingKey === 'custom_letter') {
         setSourceMode('custom');
         setTemplateKey(LETTER_TEMPLATES[0].key);
+        setLoadedTemplateSnapshot(null);
       } else if (existingKey === 'uploaded_text_letter') {
         setSourceMode('upload');
         setTemplateKey(LETTER_TEMPLATES[0].key);
+        setLoadedTemplateSnapshot(null);
       } else if (matchedExistingTpl) {
         setSourceMode('template');
         setTemplateKey(matchedExistingTpl.key);
+        setLoadedTemplateSnapshot({
+          key: matchedExistingTpl.key,
+          name: matchedExistingTpl.name,
+          isCustom: Boolean(matchedExistingTpl.isCustom),
+          subject: editing.letterSubject || '',
+          body: editing.letterBody || editing.detailedInformation || '',
+        });
       } else {
         setSourceMode('custom');
         setTemplateKey(LETTER_TEMPLATES[0].key);
+        setLoadedTemplateSnapshot(null);
       }
       setClientId(editing.clientId);
       setClientName(editing.clientName);
@@ -306,9 +377,14 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       setRemarks(editing.remarks || '');
     } else {
       const defaultYa = String(new Date().getFullYear());
-      const defaultTpl = LETTER_TEMPLATES[0];
-      setSourceMode('template');
-      setTemplateKey(defaultTpl.key);
+      const resolvedInitialMode: LetterSourceMode = initialSourceMode || 'template';
+      const resolvedInitialTpl =
+        (initialTemplateKey
+          ? findLetterTemplateByKey(initialTemplateKey, freshCustom)
+          : null) || LETTER_TEMPLATES[0];
+
+      setSourceMode(resolvedInitialMode);
+      setTemplateKey(resolvedInitialTpl.key);
       setClientId('');
       setClientName('');
       setYa(defaultYa);
@@ -317,10 +393,54 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       setLetterDate(today);
       setActionStatus('Completed');
       setRemarks('');
-      applyTemplateToFields(defaultTpl.key, null, null, defaultYa, '', today, undefined, freshCustom);
+
+      if (resolvedInitialMode === 'template') {
+        applyTemplateToFields(
+          resolvedInitialTpl.key,
+          null,
+          null,
+          defaultYa,
+          '',
+          today,
+          undefined,
+          freshCustom
+        );
+        if (initialEditTemplate && resolvedInitialTpl.isCustom) {
+          const matchedCustom = freshCustom.find((t) => t.id === resolvedInitialTpl.key);
+          if (matchedCustom) {
+            setEditingCustomTemplateId(matchedCustom.id);
+            setTplDraftName(matchedCustom.name);
+            setTplDraftDescription(matchedCustom.description);
+            setTplDraftSubject(matchedCustom.subject);
+            setTplDraftBody(matchedCustom.body);
+            setTemplateEditorOriginNote(
+              'Editing your saved custom template directly. Placeholders and ---PAGE BREAK--- markers are preserved.'
+            );
+            setTemplateEditorOpen(true);
+          }
+        }
+      } else if (resolvedInitialMode === 'custom') {
+        setLoadedTemplateSnapshot(null);
+        setCategory('Client');
+        setLetterType('Other');
+        setReferenceNo(buildSuggestedLetterRefNo('general_letter', 'CLIENT', today));
+        setRecipientName('');
+        setRecipientAddress('');
+        setLetterSubject(`TAX COMPLIANCE MATTER — {{clientName}} (YA ${defaultYa})`);
+        setLetterBody(CUSTOM_STARTER_BODY);
+      } else {
+        setLoadedTemplateSnapshot(null);
+        setCategory('Client');
+        setLetterType('Other');
+        setReferenceNo(buildSuggestedLetterRefNo('general_letter', 'CLIENT', today));
+        setRecipientName('');
+        setRecipientAddress('');
+        setLetterSubject('');
+        setLetterBody('');
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editing]);
+  }, [open, editing, initialTemplateKey, initialSourceMode, initialEditTemplate]);
 
   if (!open) return null;
 
@@ -329,6 +449,34 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const activeCustomTemplate =
     customTemplates.find((t) => t.id === activeTemplate.key) || null;
   const isSelectedBuiltIn = isBuiltInLetterTemplateKey(activeTemplate.key);
+
+  const isDraftCustomized = Boolean(
+    sourceMode === 'template' &&
+      loadedTemplateSnapshot &&
+      loadedTemplateSnapshot.key === activeTemplate.key &&
+      (letterSubject !== loadedTemplateSnapshot.subject ||
+        letterBody !== loadedTemplateSnapshot.body)
+  );
+
+  const normalizedTplQuery = templateSearch.trim().toLowerCase();
+  const filteredCustomTemplates = normalizedTplQuery
+    ? customTemplates.filter((tpl) =>
+        [tpl.name, tpl.description, tpl.subject, tpl.body]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(normalizedTplQuery)
+      )
+    : customTemplates;
+
+  const filteredBuiltInTemplates = normalizedTplQuery
+    ? LETTER_TEMPLATES.filter((tpl) =>
+        (builtInTemplateSearchMap.get(tpl.key) || '').includes(normalizedTplQuery)
+      )
+    : LETTER_TEMPLATES;
+
+  const matchedTemplatesCount =
+    filteredCustomTemplates.length + filteredBuiltInTemplates.length;
 
   const categoryOptions = buildDynamicSelectOptions(
     getSettingsByGroup('CORRESPONDENCE_CATEGORY'),
@@ -356,9 +504,11 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
 
   const handleSourceModeChange = (nextMode: LetterSourceMode) => {
     setSourceMode(nextMode);
+    setConfirmReplaceFromDraft(false);
     if (nextMode === 'template') {
       applyTemplateToFields(templateKey, selectedClient, selectedJob, ya, pic, letterDate);
     } else if (nextMode === 'custom') {
+      setLoadedTemplateSnapshot(null);
       if (!letterSubject.trim()) {
         setLetterSubject(
           selectedClient
@@ -374,6 +524,8 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           buildSuggestedLetterRefNo('general_letter', selectedClient?.clientId || 'CLIENT', letterDate)
         );
       }
+    } else {
+      setLoadedTemplateSnapshot(null);
     }
   };
 
@@ -381,11 +533,15 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setTemplateKey(nextKey);
     setSourceMode('template');
     setConfirmDeleteTemplateId(null);
+    setConfirmReplaceFromDraft(false);
+    setConfirmOverwriteTemplate(false);
     applyTemplateToFields(nextKey, selectedClient, selectedJob, ya, pic, letterDate);
   };
 
   const openSaveCurrentDraftAsTemplate = () => {
     setConfirmDeleteTemplateId(null);
+    setConfirmOverwriteTemplate(false);
+    setConfirmReplaceFromDraft(false);
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
 
@@ -414,14 +570,16 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setTplDraftBody(letterBody || CUSTOM_STARTER_BODY);
     setTemplateEditorOriginNote(
       selectedClient
-        ? 'Tip: Replace client-specific details with {{clientName}}, {{clientId}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, or {{pic}} so this template auto-fills for every client.'
-        : 'Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- are preserved when saved.'
+        ? 'Saving creates a new reusable custom template. Replace client-specific text with {{clientName}}, {{clientId}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, or {{pic}} so it auto-fills for every client.'
+        : 'Saving creates a new reusable custom template. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- are preserved.'
     );
     setTemplateEditorOpen(true);
   };
 
   const openCloneBuiltInTemplate = () => {
     setConfirmDeleteTemplateId(null);
+    setConfirmOverwriteTemplate(false);
+    setConfirmReplaceFromDraft(false);
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
     const cloned = extractRawTemplateForCloning(activeTemplate);
@@ -435,18 +593,57 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setTemplateEditorOpen(true);
   };
 
-  const openEditCustomTemplate = (tpl: SavedCustomLetterTemplate) => {
+  const openEditCustomTemplate = (tpl: SavedCustomLetterTemplate, useCurrentDraft = false) => {
     setConfirmDeleteTemplateId(null);
+    setConfirmOverwriteTemplate(false);
+    setConfirmReplaceFromDraft(false);
     setTplEditorError(null);
     setEditingCustomTemplateId(tpl.id);
     setTplDraftName(tpl.name);
     setTplDraftDescription(tpl.description);
-    setTplDraftSubject(tpl.subject);
-    setTplDraftBody(tpl.body);
+    setTplDraftSubject(useCurrentDraft ? letterSubject.trim() || tpl.subject : tpl.subject);
+    setTplDraftBody(useCurrentDraft ? letterBody || tpl.body : tpl.body);
     setTemplateEditorOriginNote(
-      'Editing your saved custom template. Placeholders and ---PAGE BREAK--- markers are preserved.'
+      useCurrentDraft
+        ? `Loaded with your current draft changes for "${tpl.name}". Verify placeholders like {{clientName}} before clicking "Save Changes to Template" or "Save as New Template".`
+        : 'Editing your saved custom template directly. Placeholders and ---PAGE BREAK--- markers are preserved.'
     );
     setTemplateEditorOpen(true);
+  };
+
+  const handleConfirmReplaceActiveCustomTemplateFromDraft = () => {
+    if (!activeCustomTemplate) return;
+    setError(null);
+    try {
+      const { saved, all } = saveCustomLetterTemplate({
+        id: activeCustomTemplate.id,
+        name: activeCustomTemplate.name,
+        description: activeCustomTemplate.description,
+        subject: letterSubject.trim() || activeCustomTemplate.subject,
+        body: letterBody || activeCustomTemplate.body,
+        defaultCategory: category,
+        defaultLetterType: letterType,
+      });
+      setCustomTemplates(all);
+      onTemplatesChanged?.();
+      setConfirmReplaceFromDraft(false);
+      setLoadedTemplateSnapshot({
+        key: saved.id,
+        name: saved.name,
+        isCustom: true,
+        subject: letterSubject,
+        body: letterBody,
+      });
+      showToast(
+        `Replaced custom template "${saved.name}" with your draft changes.`,
+        'success',
+        3200
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not update custom template from draft.'
+      );
+    }
   };
 
   const insertTokenIntoTemplateDraftBody = (token: string) => {
@@ -480,10 +677,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
         defaultLetterType: letterType,
       });
       setCustomTemplates(all);
+      onTemplatesChanged?.();
       setSourceMode('template');
       setTemplateKey(saved.id);
       setTemplateEditorOpen(false);
       setEditingCustomTemplateId(null);
+      setConfirmOverwriteTemplate(false);
+      setConfirmReplaceFromDraft(false);
       applyTemplateToFields(
         saved.id,
         selectedClient,
@@ -512,6 +712,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     const target = customTemplates.find((t) => t.id === id);
     const updated = deleteCustomLetterTemplate(id);
     setCustomTemplates(updated);
+    onTemplatesChanged?.();
     setConfirmDeleteTemplateId(null);
     if (editingCustomTemplateId === id) {
       setTemplateEditorOpen(false);
@@ -1044,101 +1245,114 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   </div>
                 </div>
 
-                {/* Source-specific controls */}
+                {/* Source-specific controls (compact) */}
                 {sourceMode === 'template' && (
                   <div className="space-y-2">
-                    <div className="flex flex-col sm:flex-row sm:items-end gap-2">
-                      <div className="flex-1 min-w-0">
-                        <label className={labelCls}>
-                          Letter Template{' '}
-                          {customTemplates.length > 0 && (
-                            <span className="text-teal-700 font-normal">
-                              ({customTemplates.length} custom saved)
-                            </span>
-                          )}
-                        </label>
-                        <select
+                    <div className="flex flex-col md:flex-row md:items-center gap-2">
+                      {/* Compact search filter */}
+                      <div className="relative md:w-52 shrink-0">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
                           disabled={saving}
-                          value={templateKey}
-                          onChange={(e) => handleTemplateChange(e.target.value)}
-                          className={inputCls}
-                        >
-                          {customTemplates.length > 0 && (
-                            <optgroup label="Saved Custom Templates (Editable)">
-                              {customTemplates.map((tpl) => (
-                                <option key={tpl.id} value={tpl.id}>
-                                  ★ {tpl.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          {TEMPLATE_GROUPS.map((grp) => (
-                            <optgroup key={grp} label={grp}>
-                              {LETTER_TEMPLATES.filter((t) => t.group === grp).map((t) => (
-                                <option key={t.key} value={t.key}>
-                                  {t.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          ))}
-                        </select>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => {
-                          applyTemplateToFields(
-                            templateKey,
-                            selectedClient,
-                            selectedJob,
-                            ya,
-                            pic,
-                            letterDate
-                          );
-                          showToast('Letter refreshed from template.', 'info', 2000);
-                        }}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 shrink-0 disabled:opacity-50"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Re-fill
-                      </button>
-                    </div>
-
-                    {/* Template Protection / Manage Actions Bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-[11px]">
-                      <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
-                        {isSelectedBuiltIn ? (
-                          <>
-                            <Lock className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span className="font-medium text-slate-700 shrink-0">
-                              Standard template (protected)
-                            </span>
-                            <span className="text-slate-400 hidden sm:inline truncate">
-                              — clone to customize for recurring use
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 font-semibold text-[10px] shrink-0">
-                              Custom
-                            </span>
-                            <span className="text-slate-600 truncate">
-                              {activeCustomTemplate?.description || activeTemplate.description}
-                            </span>
-                          </>
+                          value={templateSearch}
+                          onChange={(e) => setTemplateSearch(e.target.value)}
+                          placeholder="Filter templates..."
+                          aria-label="Filter letter templates"
+                          className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50"
+                        />
+                        {templateSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setTemplateSearch('')}
+                            aria-label="Clear template search"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 rounded"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Compact grouped template selector */}
+                      <div className="flex-1 min-w-0">
+                        <select
+                          disabled={saving}
+                          value={activeTemplate.key}
+                          onChange={(e) => handleTemplateChange(e.target.value)}
+                          aria-label="Select letter template"
+                          className={`${inputCls} font-medium`}
+                        >
+                          {matchedTemplatesCount === 0 && (
+                            <option value={activeTemplate.key}>
+                              No matches for &ldquo;{templateSearch.trim()}&rdquo; (keeping current)
+                            </option>
+                          )}
+                          {filteredCustomTemplates.length > 0 && (
+                            <optgroup label={`Custom Templates (${filteredCustomTemplates.length})`}>
+                              {filteredCustomTemplates.map((tpl) => (
+                                <option key={tpl.id} value={tpl.id}>
+                                  [Custom] {tpl.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {TEMPLATE_GROUPS.map((grp) => {
+                            const items = filteredBuiltInTemplates.filter((t) => t.group === grp);
+                            if (items.length === 0) return null;
+                            return (
+                              <optgroup key={grp} label={grp}>
+                                {items.map((t) => (
+                                  <option key={t.key} value={t.key}>
+                                    {t.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            );
+                          })}
+                          {/* Ensure currently active template stays selectable even if filtered out */}
+                          {matchedTemplatesCount > 0 &&
+                            !filteredCustomTemplates.some((t) => t.id === activeTemplate.key) &&
+                            !filteredBuiltInTemplates.some((t) => t.key === activeTemplate.key) && (
+                              <option value={activeTemplate.key}>
+                                {activeTemplate.isCustom ? `[Custom] ${activeTemplate.name}` : activeTemplate.name}
+                              </option>
+                            )}
+                        </select>
+                      </div>
+
+                      {/* Compact inline template actions */}
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => {
+                            applyTemplateToFields(
+                              templateKey,
+                              selectedClient,
+                              selectedJob,
+                              ya,
+                              pic,
+                              letterDate
+                            );
+                            showToast('Draft refreshed from selected template.', 'info', 2000);
+                          }}
+                          title="Reset Subject & Body back to the selected template"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-teal-700 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Re-fill
+                        </button>
+
                         {isSelectedBuiltIn ? (
                           <button
                             type="button"
                             disabled={saving}
                             onClick={openCloneBuiltInTemplate}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                            title="Clone standard template into an editable custom template"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-50"
                           >
                             <Copy className="w-3 h-3" />
-                            Clone to Custom
+                            Clone
                           </button>
                         ) : (
                           activeCustomTemplate && (
@@ -1146,8 +1360,9 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                               <button
                                 type="button"
                                 disabled={saving}
-                                onClick={() => openEditCustomTemplate(activeCustomTemplate)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                                onClick={() => openEditCustomTemplate(activeCustomTemplate, false)}
+                                title="Edit saved custom template"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded-md hover:bg-teal-50 disabled:opacity-50"
                               >
                                 <Pencil className="w-3 h-3" />
                                 Edit Template
@@ -1162,16 +1377,81 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                                       : activeCustomTemplate.id
                                   )
                                 }
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-white border border-rose-200 rounded hover:bg-rose-50 disabled:opacity-50"
+                                title="Delete custom template"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-rose-700 bg-white border border-rose-200 rounded-md hover:bg-rose-50 disabled:opacity-50"
                               >
                                 <Trash2 className="w-3 h-3" />
-                                Delete
                               </button>
                             </>
                           )
                         )}
                       </div>
                     </div>
+
+                    {/* Compact single-line custom template draft sync strip (only when custom template is active & draft edited) */}
+                    {activeCustomTemplate && isDraftCustomized && !confirmReplaceFromDraft && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-amber-50/70 border border-amber-200 text-[11px]">
+                        <span className="text-amber-900">
+                          Draft edited for this letter only.
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={saving || !letterBody.trim()}
+                            onClick={() => setConfirmReplaceFromDraft(true)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50"
+                          >
+                            <Save className="w-3 h-3" />
+                            Save Changes to Template
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving || !letterBody.trim()}
+                            onClick={openSaveCurrentDraftAsTemplate}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                          >
+                            <BookmarkPlus className="w-3 h-3" />
+                            Save as New Template
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Replace Custom Template Confirmation */}
+                    {confirmReplaceFromDraft && activeCustomTemplate && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-amber-50 border border-amber-300 text-[11px] text-amber-950">
+                        <span className="min-w-0">
+                          Overwrite custom template{' '}
+                          <strong className="font-semibold">
+                            &ldquo;{activeCustomTemplate.name}&rdquo;
+                          </strong>{' '}
+                          with this draft?
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReplaceFromDraft(false)}
+                            className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditCustomTemplate(activeCustomTemplate, true)}
+                            className="px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded"
+                          >
+                            Review in Editor
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleConfirmReplaceActiveCustomTemplateFromDraft}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded"
+                          >
+                            Confirm Replace
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Inline Delete Confirmation (no window.confirm) */}
                     {confirmDeleteTemplateId && activeCustomTemplate?.id === confirmDeleteTemplateId && (
@@ -1207,24 +1487,14 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                 )}
 
                 {sourceMode === 'custom' && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
-                    <span>
-                      Write or paste custom text with placeholders like{' '}
-                      <code className="font-mono text-teal-800 bg-teal-50 px-1 rounded">
-                        {'{{clientName}}'}
-                      </code>{' '}
-                      and{' '}
-                      <code className="font-mono text-teal-800 bg-teal-50 px-1 rounded">
-                        {'{{tin}}'}
-                      </code>
-                      , or save it as a reusable monthly template.
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                    <span>Paste or write custom text with client placeholders below.</span>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={saving || !letterBody.trim()}
                         onClick={openSaveCurrentDraftAsTemplate}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50"
                       >
                         <BookmarkPlus className="w-3 h-3" />
                         Save as Template
@@ -1250,42 +1520,40 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                 )}
 
                 {sourceMode === 'upload' && (
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-md bg-teal-50/40 border border-dashed border-teal-300">
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800">
-                        {uploadedFileName
-                          ? `Loaded local file: ${uploadedFileName}`
-                          : 'Load letter content from a local text or document file'}
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        Supports <span className="font-mono">.txt</span>, <span className="font-mono">.md</span>,{' '}
-                        <span className="font-mono">.docx</span>, <span className="font-mono">.rtf</span>,{' '}
-                        <span className="font-mono">.html</span>, and <span className="font-mono">.csv</span>. Read
-                        directly in your browser (no cloud upload). Save imported drafts as reusable templates for recurring months.
-                      </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-teal-50/40 border border-dashed border-teal-300">
+                    <div className="min-w-0 text-xs text-slate-700 truncate">
+                      {uploadedFileName ? (
+                        <>
+                          Loaded: <strong className="font-semibold">{uploadedFileName}</strong>
+                        </>
+                      ) : (
+                        <span>
+                          Load local file (<span className="font-mono">.txt, .md, .docx, .rtf, .html</span> — browser only)
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={saving || readingLocalFile}
                         onClick={() => localFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded disabled:opacity-50"
                       >
-                        <Upload className="w-3.5 h-3.5" />
+                        <Upload className="w-3 h-3" />
                         {readingLocalFile
-                          ? 'Reading File...'
+                          ? 'Reading...'
                           : uploadedFileName
-                          ? 'Choose Another File'
-                          : 'Choose Local File'}
+                          ? 'Change File'
+                          : 'Choose File'}
                       </button>
                       {letterBody.trim() && (
                         <button
                           type="button"
                           disabled={saving}
                           onClick={openSaveCurrentDraftAsTemplate}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-white border border-teal-300 rounded hover:bg-teal-50"
                         >
-                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          <BookmarkPlus className="w-3 h-3" />
                           Save as Template
                         </button>
                       )}
@@ -1297,9 +1565,9 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                             setUploadedFileName('');
                             setLetterBody('');
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-md hover:bg-rose-50"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-white border border-rose-200 rounded hover:bg-rose-50"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                           Clear
                         </button>
                       )}
@@ -1418,36 +1686,91 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                       />
                     </div>
 
+                    {confirmOverwriteTemplate && editingCustomTemplateId && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-amber-50 border border-amber-300 text-xs text-amber-950">
+                        <span>
+                          Replace saved custom template{' '}
+                          <strong className="font-semibold">
+                            &ldquo;{tplDraftName.trim() || 'Untitled Template'}&rdquo;
+                          </strong>{' '}
+                          with these changes?
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmOverwriteTemplate(false)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveReusableTemplate(false)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded"
+                          >
+                            Confirm Replace Template
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => {
                           setTemplateEditorOpen(false);
                           setEditingCustomTemplateId(null);
+                          setConfirmOverwriteTemplate(false);
                           setTplEditorError(null);
                         }}
                         className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
                       >
                         Cancel
                       </button>
-                      {editingCustomTemplateId && (
+                      {editingCustomTemplateId ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveReusableTemplate(true)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50"
+                          >
+                            <BookmarkPlus className="w-3.5 h-3.5" />
+                            Save as New Template
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTplEditorError(null);
+                              if (!tplDraftName.trim()) {
+                                setTplEditorError('Template Name is required.');
+                                return;
+                              }
+                              if (!tplDraftSubject.trim()) {
+                                setTplEditorError('Template Subject is required.');
+                                return;
+                              }
+                              if (!tplDraftBody.trim()) {
+                                setTplEditorError('Template Body cannot be empty.');
+                                return;
+                              }
+                              setConfirmOverwriteTemplate(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            Save Changes to Template
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => handleSaveReusableTemplate(true)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50"
+                          onClick={() => handleSaveReusableTemplate(false)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                         >
-                          <Copy className="w-3.5 h-3.5" />
-                          Save as New Copy
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          Save as New Template
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleSaveReusableTemplate(false)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        {editingCustomTemplateId ? 'Update Template' : 'Save Template'}
-                      </button>
                     </div>
                   </div>
                 )}
@@ -1472,7 +1795,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
               {/* SECTION 3: Letter Body & Quick Placeholders */}
               <section className="border border-slate-200 rounded-lg bg-white p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-700 text-white text-[10px] font-bold">
                       3
                     </span>
@@ -1493,10 +1816,10 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                         disabled={saving}
                         onClick={openSaveCurrentDraftAsTemplate}
                         className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50"
-                        title="Save current subject and body as a reusable custom template"
+                        title="Save current subject and body as a brand-new reusable custom template"
                       >
                         <BookmarkPlus className="w-3 h-3" />
-                        Save as Template
+                        Save as New Template
                       </button>
                     )}
                     {hasDraftPlaceholders && selectedClient && (
@@ -1900,15 +2223,17 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave(false)}
+                  title="Saves this generated letter to the Correspondence Register (does not modify saved templates)"
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md disabled:opacity-50"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {saving ? 'Saving...' : editing ? 'Save Changes' : 'Save to Register'}
+                  {saving ? 'Saving...' : editing ? 'Save Letter Changes' : 'Save to Register'}
                 </button>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave(true)}
+                  title="Saves this generated letter to the Correspondence Register and downloads the PDF (does not modify saved templates)"
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />

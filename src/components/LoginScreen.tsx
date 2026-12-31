@@ -54,11 +54,12 @@ export const LoginScreen: React.FC = () => {
     );
   }
 
-  // Gate screens for authenticated users who are unverified / unauthorized / inactive
+  // Gate screens for authenticated users who are unverified / unauthorized / inactive / offline
   if (
     accessStatus === 'unverified_email' ||
     accessStatus === 'unauthorized_staff' ||
-    accessStatus === 'inactive_staff'
+    accessStatus === 'inactive_staff' ||
+    accessStatus === 'connection_error'
   ) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -73,6 +74,8 @@ export const LoginScreen: React.FC = () => {
                   ? 'Email Verification Required'
                   : accessStatus === 'inactive_staff'
                   ? 'Staff Account Inactive'
+                  : accessStatus === 'connection_error'
+                  ? 'Unable to Reach Practice Server'
                   : 'Access Not Provisioned'}
               </h2>
               <p className="mt-1 text-xs text-slate-600 leading-relaxed">
@@ -88,6 +91,12 @@ export const LoginScreen: React.FC = () => {
                     The staff record for{' '}
                     <span className="font-mono font-medium">{user?.email}</span> is currently marked
                     as inactive. Contact your Practice Administrator to reactivate access.
+                  </>
+                )}
+                {accessStatus === 'connection_error' && (
+                  <>
+                    {authError ||
+                      'We could not reach the Cloud Firestore database while verifying your staff profile. Check your internet connection or VPN/firewall settings and retry.'}
                   </>
                 )}
                 {accessStatus === 'unauthorized_staff' && (
@@ -124,10 +133,14 @@ export const LoginScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => void reloadProfile()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors"
+              className={
+                accessStatus === 'connection_error'
+                  ? 'inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors'
+                  : 'inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors'
+              }
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Refresh Status
+              {accessStatus === 'connection_error' ? 'Retry Connection' : 'Refresh Status'}
             </button>
             <button
               type="button"

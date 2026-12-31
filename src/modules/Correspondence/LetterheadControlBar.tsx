@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import {
   clampLetterheadLogoHeightPx,
-  computeLetterheadLogoDimensionsPx,
   convertLogoFileToBase64DataUrl,
   FirmLetterheadConfig,
   getEffectiveLetterheadLogoSrc,
@@ -20,7 +19,6 @@ import {
   LETTERHEAD_LOGO_SIZE_PRESETS,
   loadFirmLetterheadConfig,
   MAX_LETTERHEAD_LOGO_HEIGHT_PX,
-  MAX_LETTERHEAD_LOGO_WIDTH_PX,
   MIN_LETTERHEAD_LOGO_HEIGHT_PX,
   resetFirmLetterheadConfig,
   saveFirmLetterheadConfig,
@@ -34,16 +32,13 @@ export interface LetterheadLogoImageProps {
   firmName: string;
   accentColor?: string;
   targetHeightPx?: number;
-  maxWidthPx?: number;
   loadError: boolean;
   onError: () => void;
 }
 
 /**
- * Renders the right-aligned letterhead logo at the exact user-selected height,
- * computing width proportionally from the image's natural aspect ratio (up to
- * maxWidthPx, default 320px) so wide horizontal logos scale cleanly without
- * flex or container clamping.
+ * Renders the right-aligned letterhead logo directly at the selected logoHeightPx
+ * with proportional auto width and no fixed container/width clamping.
  */
 export const LetterheadLogoImage: React.FC<LetterheadLogoImageProps> = ({
   src,
@@ -51,28 +46,10 @@ export const LetterheadLogoImage: React.FC<LetterheadLogoImageProps> = ({
   firmName,
   accentColor,
   targetHeightPx,
-  maxWidthPx = MAX_LETTERHEAD_LOGO_WIDTH_PX,
   loadError,
   onError,
 }) => {
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
-
-  useEffect(() => {
-    setNaturalSize(null);
-    const el = imgRef.current;
-    if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
-      setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
-    }
-  }, [src]);
-
   const clampedH = clampLetterheadLogoHeightPx(targetHeightPx);
-  const dims = computeLetterheadLogoDimensionsPx(
-    clampedH,
-    naturalSize?.w,
-    naturalSize?.h,
-    maxWidthPx
-  );
 
   if (!src || loadError) {
     return (
@@ -92,26 +69,15 @@ export const LetterheadLogoImage: React.FC<LetterheadLogoImageProps> = ({
 
   return (
     <img
-      ref={imgRef}
       src={src}
       alt={alt}
-      onLoad={(e) => {
-        const el = e.currentTarget;
-        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-          setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
-        }
-      }}
       onError={onError}
+      className="shrink-0 block"
       style={{
-        height: `${dims.heightPx}px`,
-        width: dims.widthPx ? `${dims.widthPx}px` : 'auto',
-        minHeight: `${dims.heightPx}px`,
+        height: `${clampedH}px`,
+        width: 'auto',
+        maxWidth: 'none',
         maxHeight: 'none',
-        maxWidth: `${maxWidthPx}px`,
-        objectFit: 'contain',
-        objectPosition: 'right center',
-        display: 'block',
-        flexShrink: 0,
       }}
     />
   );
@@ -390,10 +356,10 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
           {/* Live Left-Text / Right-Logo Letterhead Preview */}
           <div className="rounded-md border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
             <div
-              className="bg-white rounded border border-slate-200 px-4 py-3 flex items-center justify-between gap-4 overflow-x-auto"
+              className="bg-white rounded border border-slate-200 px-4 py-3 flex items-center justify-between gap-4"
               style={{ borderBottom: `2px solid ${config.accentColor || '#790D16'}` }}
             >
-              <div className="min-w-[180px] flex-1 text-left space-y-0.5">
+              <div className="min-w-0 flex-1 text-left space-y-0.5">
                 <div
                   className="font-display font-bold text-sm tracking-tight"
                   style={{ color: config.accentColor || '#790D16' }}

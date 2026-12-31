@@ -52,6 +52,7 @@ import { showToast } from '../../lib/toast';
 import { ClientModal } from '../ClientMaster/ClientModal';
 import { JobModal } from '../Jobs/JobModal';
 import { LettersSubView } from './LettersSubView';
+import { LETTER_TEMPLATES, loadCustomLetterTemplates } from './letterTemplates';
 
 type DueDateFilter = '' | 'overdue' | 'due7' | 'due14';
 type QuickFilter = 'all' | 'open' | 'due7' | 'overdue' | 'closed';
@@ -995,18 +996,9 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
     }
   };
 
-  const letterCounts = useMemo(() => {
-    let generated = 0;
-    let logged = 0;
-    for (const r of correspondenceRecords) {
-      if (r.letterDirection === 'Generated' || r.letterTemplateKey || r.letterBody) {
-        generated += 1;
-      } else {
-        logged += 1;
-      }
-    }
-    return { generated, logged };
-  }, [correspondenceRecords]);
+  const [templateCount, setTemplateCount] = useState<number>(
+    () => LETTER_TEMPLATES.length + loadCustomLetterTemplates().length
+  );
 
   return (
     <div className="space-y-3.5">
@@ -1071,18 +1063,13 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
               subView === 'letters' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
             }`}
           >
-            {letterCounts.generated}
+            {templateCount}
           </span>
         </button>
       </div>
 
       {subView === 'letters' ? (
-        <LettersSubView
-          onEditCorrespondence={(rec) => {
-            setEditingRecord(rec);
-            setModalOpen(true);
-          }}
-        />
+        <LettersSubView onTemplatesCountChange={setTemplateCount} />
       ) : (
         <>
 

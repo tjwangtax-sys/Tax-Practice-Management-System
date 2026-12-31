@@ -7,7 +7,15 @@ import {
   sendEmailVerification,
   signOut,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
+import {
+  doc,
+  enableNetwork,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from 'firebase/firestore';
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -15,6 +23,7 @@ import {
   emailToStaffKey,
   googleProvider,
   handleFirestoreError,
+  isFirestoreOfflineError,
   OperationType,
 } from '../lib/firebase';
 import { clampStr, sanitizeDocId, StaffMember, StaffRole } from '../types/tpms';
@@ -57,7 +66,21 @@ export type AuthAccessStatus =
   | 'unverified_email'
   | 'unauthorized_staff'
   | 'inactive_staff'
+  | 'connection_error'
   | 'authorized';
+
+function formatAuthErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : 'Unable to verify staff account.';
+  try {
+    const parsed = JSON.parse(raw) as { error?: unknown };
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error;
+    }
+  } catch {
+    // plain error string
+  }
+  return raw;
+}
 
 interface AuthContextValue {
   user: User | null;
@@ -108,7 +131,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const staffRef = doc(db, 'staff', staffKey);
 
     try {
-      const snap = await getDoc(staffRef);
+      const MAX_OFFLINE_ATTEMPTS = 3;
+      let snap: Awaited<ReturnType<typeof getDoc>> | null = null;
+      let lastOfflineError: unknown = null;
+
+      for (let attempt = 1; attempt <= MAX_OFFLINE_ATTEMPTS; attempt += 1) {
+        try {
+          snap = await getDoc(staffRef);
+          lastOfflineError = null;
+          break;
+        } catch (err) {
+          if (!isFirestoreOfflineError(err)) {
+            throw err;
+          }
+          lastOfflineError = err;
+          if (attempt < MAX_OFFLINE_ATTEMPTS) {
+            await enableNetwork(db).catch(() => undefined);
+            await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+            if (auth.currentUser?.uid !== firebaseUser.uid) {
+              return;
+            }
+          }
+        }
+      }
+
+      if (auth.currentUser?.uid !== firebaseUser.uid) {
+        return;
+      }
+
+      if (lastOfflineError || !snap) {
+        setStaffProfile(null);
+        setAuthError(
+          'Unable to reach the Cloud Firestore practice database right now. Check your internet connection, VPN, or firewall settings and try again.'
+        );
+        setAccessStatus('connection_error');
+        return;
+      }
 
       if (snap.exists()) {
         const data = snap.data() as Omit<StaffMember, 'id'>;
@@ -190,6 +248,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setStaffProfile(null);
       setAccessStatus('unauthorized_staff');
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        setStaffProfile(null);
+        setAuthError(
+          'Unable to reach the Cloud Firestore practice database right now. Check your internet connection, VPN, or firewall settings and try again.'
+        );
+        setAccessStatus('connection_error');
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, `staff/${staffKey}`);
     }
   }, []);
@@ -199,12 +265,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(firebaseUser);
       setAccessStatus('loading');
       void resolveStaffAccess(firebaseUser).catch((err) => {
-        setAuthError(err instanceof Error ? err.message : 'Unable to verify staff account.');
+        setAuthError(formatAuthErrorMessage(err));
         setAccessStatus('unauthenticated');
       });
     });
     return () => unsubscribe();
   }, [resolveStaffAccess]);
+
+  useEffect(() => {
+    if (accessStatus !== 'connection_error') return;
+    const handleOnline = () => {
+      if (auth.currentUser) {
+        setAccessStatus('loading');
+        void enableNetwork(db)
+          .catch(() => undefined)
+          .then(() => resolveStaffAccess(auth.currentUser))
+          .catch((err) => {
+            setAuthError(formatAuthErrorMessage(err));
+            setAccessStatus('unauthenticated');
+          });
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [accessStatus, resolveStaffAccess]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
@@ -259,8 +343,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const reloadProfile = useCallback(async () => {
     if (auth.currentUser) {
-      await auth.currentUser.reload();
-      await resolveStaffAccess(auth.currentUser);
+      setAccessStatus('loading');
+      await enableNetwork(db).catch(() => undefined);
+      try {
+        await auth.currentUser.reload();
+      } catch {
+        // Proceed to retry Firestore lookup even if auth token reload is skipped
+      }
+      try {
+        await resolveStaffAccess(auth.currentUser);
+      } catch (err) {
+        setAuthError(formatAuthErrorMessage(err));
+        setAccessStatus('unauthenticated');
+      }
     }
   }, [resolveStaffAccess]);
 

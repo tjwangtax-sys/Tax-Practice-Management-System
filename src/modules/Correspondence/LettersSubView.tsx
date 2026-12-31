@@ -1,1071 +1,469 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileText,
-  Printer,
-  Download,
-  ExternalLink,
-  Check,
-  X,
-  Pencil,
-  AlertTriangle,
-  ArrowUpRight,
-  ArrowDownLeft,
-  FileSpreadsheet,
   Layers,
+  Search,
+  X,
+  FileCode2,
+  Upload,
+  Trash2,
+  Pencil,
+  Check,
+  ArrowRight,
 } from 'lucide-react';
-import {
-  ClientRecord,
-  ColumnDef,
-  CORRESPONDENCE_ACTION_STATUSES,
-  CORRESPONDENCE_LETTER_TYPES,
-  CorrespondenceActionStatus,
-  CorrespondenceRecord,
-  LetterDirection,
-} from '../../types/tpms';
-import { useAuth } from '../../context/AuthContext';
-import { useData } from '../../context/DataContext';
-import { RegisterToolbar } from '../../components/RegisterToolbar';
-import { StatusPill } from '../../components/StatusPill';
-import { RemarksPreviewCell } from '../../components/RemarksPreviewCell';
-import { ExcelColumnFilter } from '../../components/ExcelColumnFilter';
-import {
-  ActiveFilterChip,
-  ActiveFilterChipsBar,
-  buildExcelColumnFilterChips,
-} from '../../components/ActiveFilterChipsBar';
-import { useColumnVisibility, usePinnedColumnOffsets } from '../../hooks/useColumnVisibility';
-import { useExcelTableFilters } from '../../hooks/useExcelTableFilters';
-import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
-import {
-  exportFormalTaxLetterPdf,
-  exportToCsv,
-  exportToExcel,
-  FormalTaxLetterPayload,
-  printFormalTaxLetter,
-  printRegisterHtml,
-} from '../../lib/exportUtils';
-import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
-import {
-  findClientRecordForRow,
-  getClientAttentionHintByLookup,
-  getClientNameHighlightClassByLookup,
-  isExcludedComplianceClientStatus,
-} from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
-import { ClientModal } from '../ClientMaster/ClientModal';
 import {
-  formatClientFyeDisplay,
-  loadFirmLetterheadConfig,
-  stripLegacyAddressPlaceholder,
+  deleteCustomLetterTemplate,
+  LETTER_TEMPLATES,
+  loadCustomLetterTemplates,
+  SavedCustomLetterTemplate,
 } from './letterTemplates';
 import { GenerateLetterModal } from './GenerateLetterModal';
 import { BatchGenerateLettersModal } from './BatchGenerateLettersModal';
 
-const LETTERS_COLUMNS: ColumnDef[] = [
-  { key: 'correspondenceId', label: 'Ref / ID', defaultVisible: true },
-  { key: 'direction', label: 'Direction', defaultVisible: true },
-  { key: 'clientName', label: 'Client Name', defaultVisible: true },
-  { key: 'letterType', label: 'Letter Type', defaultVisible: true },
-  { key: 'letterSubject', label: 'Subject & Document', defaultVisible: true },
-  { key: 'dateReceived', label: 'Letter Date', defaultVisible: true },
-  { key: 'yaJob', label: 'YA / Linked Job', defaultVisible: true },
-  { key: 'pic', label: 'PIC', defaultVisible: true },
-  { key: 'actionStatus', label: 'Status', defaultVisible: true },
-  { key: 'remarks', label: 'Remarks', defaultVisible: false },
-];
+type TemplateTypeFilter = 'all' | 'custom' | 'standard';
 
-const LETTERS_COL_WIDTHS: Record<string, string> = {
-  correspondenceId: 'w-[130px] min-w-[130px]',
-  direction: 'min-w-[115px]',
-  clientName: 'min-w-[220px]',
-  letterType: 'min-w-[155px]',
-  letterSubject: 'min-w-[280px]',
-  dateReceived: 'min-w-[110px]',
-  yaJob: 'min-w-[135px]',
-  pic: 'min-w-[120px]',
-  actionStatus: 'min-w-[130px]',
-  remarks: 'min-w-[200px]',
-};
-
-const LETTERS_COL_FALLBACK_WIDTHS: Record<string, number> = {
-  correspondenceId: 130,
-  direction: 115,
-  clientName: 220,
-  letterType: 155,
-  letterSubject: 280,
-  dateReceived: 110,
-  yaJob: 135,
-  pic: 120,
-  actionStatus: 130,
-  remarks: 200,
-};
-
-const CLOSED_STATUSES = new Set<CorrespondenceActionStatus>([
-  'Completed',
-  'No Action Required',
-  'Cancelled',
-]);
-
-/**
- * Resolves effective direction for any correspondence record so records with
- * generated template/body data classify as Generated and all other logged
- * correspondence records classify as Logged.
- */
-function resolveLetterDirection(r: CorrespondenceRecord): LetterDirection {
-  if (r.letterDirection === 'Generated' || r.letterTemplateKey || r.letterBody) {
-    return 'Generated';
-  }
-  return 'Logged';
-}
-
-function getActionStatusColor(st: CorrespondenceActionStatus): string {
-  switch (st) {
-    case 'Completed':
-      return '#047857';
-    case 'In Progress':
-      return '#0369a1';
-    case 'Pending':
-      return '#d97706';
-    case 'No Action Required':
-      return '#64748b';
-    case 'Cancelled':
-      return '#94a3b8';
-  }
+interface TemplateCatalogItem {
+  key: string;
+  name: string;
+  group: string;
+  description: string;
+  subjectPreview: string;
+  isCustom: boolean;
+  searchableText: string;
 }
 
 interface LettersSubViewProps {
-  onEditCorrespondence?: (record: CorrespondenceRecord) => void;
+  onTemplatesCountChange?: (totalCount: number) => void;
 }
 
-export const LettersSubView: React.FC<LettersSubViewProps> = ({ onEditCorrespondence }) => {
-  const { isReadOnly, hasFullOperationalAccess } = useAuth();
-  const {
-    clients,
-    correspondenceRecords,
-    settings,
-    deleteCorrespondence,
-    getSettingsByGroup,
-  } = useData();
-
+export const LettersSubView: React.FC<LettersSubViewProps> = ({
+  onTemplatesCountChange,
+}) => {
+  const [customTemplates, setCustomTemplates] = useState<SavedCustomLetterTemplate[]>(() =>
+    loadCustomLetterTemplates()
+  );
   const [search, setSearch] = useState('');
-  const [letterTypeFilter, setLetterTypeFilter] = useState('');
-  const [directionFilter, setDirectionFilter] = useState<'' | LetterDirection>('Generated');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-
-  const [generateModalOpen, setGenerateModalOpen] = useState(false);
-  const [editingGenerated, setEditingGenerated] = useState<CorrespondenceRecord | null>(null);
-  const [batchModalOpen, setBatchModalOpen] = useState(false);
-  const [profileClient, setProfileClient] = useState<ClientRecord | null>(null);
+  const [typeFilter, setTypeFilter] = useState<TemplateTypeFilter>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
-
-  const {
-    visibleColumns,
-    pinnedColumns,
-    orderedColumns,
-    activeColumns,
-    pinnedActiveKeys,
-    toggleColumn,
-    togglePin,
-    moveColumn,
-    reorderColumn,
-    resetColumns,
-  } = useColumnVisibility('letters', LETTERS_COLUMNS, ['correspondenceId', 'clientName']);
-
-  const { headerRowRef, getHeaderStickyProps, getCellStickyProps } = usePinnedColumnOffsets(
-    pinnedActiveKeys,
-    LETTERS_COL_FALLBACK_WIDTHS
+  const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<string | undefined>(undefined);
+  const [selectedSourceMode, setSelectedSourceMode] = useState<'template' | 'custom' | 'upload'>(
+    'template'
   );
+  const [openInTemplateEditor, setOpenInTemplateEditor] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
 
-  const kpis = useMemo(() => {
-    let generated = 0;
-    let logged = 0;
-    let pending = 0;
-    for (const r of correspondenceRecords) {
-      const dir = resolveLetterDirection(r);
-      if (dir === 'Generated') generated += 1;
-      else logged += 1;
-      if (!CLOSED_STATUSES.has(r.actionStatus)) pending += 1;
-    }
-    return {
-      total: correspondenceRecords.length,
-      generated,
-      logged,
-      pending,
-    };
-  }, [correspondenceRecords]);
+  const refreshCustomTemplates = () => {
+    const fresh = loadCustomLetterTemplates();
+    setCustomTemplates(fresh);
+    onTemplatesCountChange?.(LETTER_TEMPLATES.length + fresh.length);
+  };
 
-  const letterTypeOptions = useMemo(
-    () =>
-      buildDynamicSelectOptions(
-        getSettingsByGroup('LETTER_TYPE'),
-        CORRESPONDENCE_LETTER_TYPES,
-        letterTypeFilter
-      ),
-    [getSettingsByGroup, letterTypeFilter]
-  );
+  useEffect(() => {
+    onTemplatesCountChange?.(LETTER_TEMPLATES.length + customTemplates.length);
+  }, [customTemplates.length, onTemplatesCountChange]);
 
-  const filteredLetters = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return correspondenceRecords.filter((r) => {
-      const dir = resolveLetterDirection(r);
-      if (directionFilter && dir !== directionFilter) return false;
-      if (letterTypeFilter && r.letterType !== letterTypeFilter) return false;
-      if (statusFilter && r.actionStatus !== statusFilter) return false;
-      if (dateFrom && (!r.dateReceived || r.dateReceived < dateFrom)) return false;
-      if (dateTo && (!r.dateReceived || r.dateReceived > dateTo)) return false;
-
-      if (q) {
-        const hay = [
-          r.correspondenceId,
-          r.clientId,
-          r.clientName,
-          r.letterReferenceNo,
-          r.letterSubject,
-          r.letterType,
-          r.letterTemplateName,
-          r.category,
-          r.ya,
-          r.jobId,
-          r.pic,
-          r.remarks,
+  // Precompute searchable index for built-in templates (name, description, subject, body) once
+  const builtInItems = useMemo<TemplateCatalogItem[]>(() => {
+    return LETTER_TEMPLATES.map((tpl) => {
+      const sample = tpl.build({
+        client: null,
+        job: null,
+        cp204Record: null,
+        ya: '{{ya}}',
+        pic: '{{pic}}',
+        letterDateIso: '',
+        referenceNo: '',
+      });
+      return {
+        key: tpl.key,
+        name: tpl.name,
+        group: tpl.group,
+        description: tpl.description,
+        subjectPreview: sample.subject,
+        isCustom: false,
+        searchableText: [
+          tpl.name,
+          tpl.shortLabel,
+          tpl.group,
+          tpl.description,
+          sample.subject,
+          sample.body,
         ]
           .filter(Boolean)
           .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+          .toLowerCase(),
+      };
+    });
+  }, []);
+
+  const customItems = useMemo<TemplateCatalogItem[]>(() => {
+    return customTemplates.map((tpl) => ({
+      key: tpl.id,
+      name: tpl.name,
+      group: 'Saved Custom Templates',
+      description: tpl.description || 'Reusable custom letter template.',
+      subjectPreview: tpl.subject,
+      isCustom: true,
+      searchableText: [tpl.name, tpl.description, tpl.subject, tpl.body]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase(),
+    }));
+  }, [customTemplates]);
+
+  const allItems = useMemo<TemplateCatalogItem[]>(
+    () => [...customItems, ...builtInItems],
+    [customItems, builtInItems]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allItems.filter((item) => {
+      if (typeFilter === 'custom' && !item.isCustom) return false;
+      if (typeFilter === 'standard' && item.isCustom) return false;
+      if (q && !item.searchableText.includes(q)) return false;
       return true;
     });
-  }, [
-    correspondenceRecords,
-    directionFilter,
-    letterTypeFilter,
-    statusFilter,
-    dateFrom,
-    dateTo,
-    search,
-  ]);
+  }, [allItems, search, typeFilter]);
 
-  const valueGetters = useMemo(
-    () => ({
-      correspondenceId: (r: CorrespondenceRecord) => r.correspondenceId,
-      direction: (r: CorrespondenceRecord) => resolveLetterDirection(r),
-      clientName: (r: CorrespondenceRecord) => r.clientName,
-      letterType: (r: CorrespondenceRecord) => r.letterType,
-      letterSubject: (r: CorrespondenceRecord) => r.letterSubject,
-      dateReceived: (r: CorrespondenceRecord) => formatDateDDMMYYYY(r.dateReceived),
-      yaJob: (r: CorrespondenceRecord) =>
-        [r.ya ? `YA ${r.ya}` : '', r.jobId].filter(Boolean).join(' · ') || '—',
-      pic: (r: CorrespondenceRecord) => r.pic || '',
-      actionStatus: (r: CorrespondenceRecord) => r.actionStatus,
-      remarks: (r: CorrespondenceRecord) => r.remarks || '',
-    }),
-    []
-  );
-
-  const excel = useExcelTableFilters(filteredLetters, valueGetters);
-  const displayedLetters = excel.rows;
-
-  const hasActiveFilters = Boolean(
-    search.trim() ||
-      letterTypeFilter ||
-      directionFilter ||
-      statusFilter ||
-      dateFrom ||
-      dateTo ||
-      excel.hasActiveColumnFilters
-  );
-
-  const handleResetFilters = () => {
-    setSearch('');
-    setLetterTypeFilter('');
-    setDirectionFilter('');
-    setStatusFilter('');
-    setDateFrom('');
-    setDateTo('');
-    excel.resetColumnFilters();
+  const openGenerateFromTemplate = (tplKey: string, editTemplate = false) => {
+    setSelectedSourceMode('template');
+    setSelectedTemplateKey(tplKey);
+    setOpenInTemplateEditor(editTemplate);
+    setGeneratorOpen(true);
   };
 
-  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
-    const chips: ActiveFilterChip[] = [];
-    if (search.trim()) {
-      chips.push({
-        id: 'search',
-        label: `Search: "${search.trim()}"`,
-        onClear: () => setSearch(''),
-      });
-    }
-    if (directionFilter) {
-      chips.push({
-        id: 'direction',
-        label: `Direction: ${directionFilter}`,
-        tone: directionFilter === 'Generated' ? 'teal' : undefined,
-        onClear: () => setDirectionFilter(''),
-      });
-    }
-    if (letterTypeFilter) {
-      chips.push({
-        id: 'letterType',
-        label: `Letter Type: ${letterTypeFilter}`,
-        onClear: () => setLetterTypeFilter(''),
-      });
-    }
-    if (statusFilter) {
-      chips.push({
-        id: 'status',
-        label: `Status: ${statusFilter}`,
-        onClear: () => setStatusFilter(''),
-      });
-    }
-    if (dateFrom || dateTo) {
-      chips.push({
-        id: 'dateRange',
-        label: `Date: ${dateFrom ? formatDateDDMMYYYY(dateFrom) : 'Start'} to ${
-          dateTo ? formatDateDDMMYYYY(dateTo) : 'Today'
-        }`,
-        onClear: () => {
-          setDateFrom('');
-          setDateTo('');
-        },
-      });
-    }
-    chips.push(
-      ...buildExcelColumnFilterChips(
-        excel.columnFilters,
-        excel.setColumnFilter,
-        orderedColumns,
-        excel.sortState,
-        excel.setColumnSort
-      )
-    );
-    return chips;
-  }, [
-    search,
-    directionFilter,
-    letterTypeFilter,
-    statusFilter,
-    dateFrom,
-    dateTo,
-    excel.columnFilters,
-    excel.setColumnFilter,
-    excel.sortState,
-    excel.setColumnSort,
-    orderedColumns,
-  ]);
-
-  const handleOpenClientProfile = (clientId?: string, clientName?: string) => {
-    const matched = findClientRecordForRow(clients, { clientId, clientName });
-    if (matched) {
-      setProfileClient(matched);
-    } else {
-      showToast('Client profile not found in Client Master.', 'warning', 2500);
-    }
+  const openGenerateCustomMode = (mode: 'custom' | 'upload') => {
+    setSelectedSourceMode(mode);
+    setSelectedTemplateKey(undefined);
+    setOpenInTemplateEditor(false);
+    setGeneratorOpen(true);
   };
 
-  const buildPayloadFromRecord = (r: CorrespondenceRecord): FormalTaxLetterPayload => {
-    const matchedClient = findClientRecordForRow(clients, {
-      clientId: r.clientId,
-      clientName: r.clientName,
-    });
-    return {
-      referenceNo: r.letterReferenceNo || r.correspondenceId,
-      correspondenceId: r.correspondenceId,
-      letterDateLabel: formatDateDDMMYYYY(r.dateReceived),
-      clientName: r.clientName,
-      clientId: r.clientId,
-      tin: matchedClient?.tin || '',
-      companyNo: matchedClient?.companyNo || '',
-      fye: formatClientFyeDisplay(matchedClient?.fye),
-      ya: r.ya || '-',
-      pic: (r.pic || matchedClient?.taxPic || '').trim(),
-      templateName: r.letterTemplateName || r.letterType,
-      recipientName: r.recipientName || r.clientName,
-      recipientAddress:
-        stripLegacyAddressPlaceholder(r.recipientAddress) ||
-        stripLegacyAddressPlaceholder(matchedClient?.correspondenceAddress) ||
-        stripLegacyAddressPlaceholder(matchedClient?.registeredAddress) ||
-        '',
-      subject: r.letterSubject,
-      body: r.letterBody || r.detailedInformation || '',
-      includeLetterhead: true,
-      letterhead: loadFirmLetterheadConfig(),
-    };
+  const handleConfirmDeleteCustomTemplate = (id: string, name: string) => {
+    const next = deleteCustomLetterTemplate(id);
+    setCustomTemplates(next);
+    setConfirmDeleteId(null);
+    onTemplatesCountChange?.(LETTER_TEMPLATES.length + next.length);
+    showToast(`Deleted custom template "${name}".`, 'info', 2600);
   };
 
-  const handleEditRecord = (r: CorrespondenceRecord) => {
-    const dir = resolveLetterDirection(r);
-    if (dir === 'Generated') {
-      setEditingGenerated(r);
-      setGenerateModalOpen(true);
-    } else if (onEditCorrespondence) {
-      onEditCorrespondence(r);
-    } else {
-      showToast('Edit logged correspondence items in the Correspondence Register tab.', 'info', 3000);
-    }
-  };
-
-  const handleConfirmDelete = async (r: CorrespondenceRecord) => {
-    setDeletingId(r.id);
-    try {
-      await deleteCorrespondence(r.id);
-      setConfirmDeleteId(null);
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
-  const buildRegisterExport = () => {
-    const cols = activeColumns.map((c) => ({ key: c.key, label: c.label }));
-    const rows = displayedLetters.map((r) => ({
-      correspondenceId: r.letterReferenceNo
-        ? `${r.correspondenceId} (${r.letterReferenceNo})`
-        : r.correspondenceId,
-      direction: resolveLetterDirection(r),
-      clientName: `${r.clientName} (${r.clientId})`,
-      letterType: r.letterTemplateName ? `${r.letterType} — ${r.letterTemplateName}` : r.letterType,
-      letterSubject: r.letterSubject,
-      dateReceived: formatDateDDMMYYYY(r.dateReceived),
-      yaJob: [r.ya ? `YA ${r.ya}` : '', r.jobId].filter(Boolean).join(' · ') || '—',
-      pic: r.pic || '—',
-      actionStatus: r.actionStatus,
-      remarks: r.remarks || '',
-    }));
-    return { cols, rows };
-  };
+  const totalCount = allItems.length;
+  const customCount = customItems.length;
+  const standardCount = builtInItems.length;
 
   return (
     <div className="space-y-3.5">
-      {/* Clickable Summary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            setDirectionFilter('');
-            setStatusFilter('');
-          }}
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
-            directionFilter === '' && statusFilter === ''
-              ? 'border-teal-600 ring-1 ring-teal-600/20'
-              : 'border-slate-200 hover:border-slate-300'
-          }`}
-        >
-          <div className="text-[11px] font-medium text-slate-500">Total Letters</div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-slate-900">
-            {kpis.total.toLocaleString()}
+      {/* Top Search, Filter & Quick Actions Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3 no-print">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          {/* Live Template Search Input */}
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search templates by name, description, subject, or body..."
+              aria-label="Search letter templates"
+              className="w-full pl-8 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 rounded"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-        </button>
 
-        <button
-          type="button"
-          onClick={() =>
-            setDirectionFilter((prev) => (prev === 'Generated' ? '' : 'Generated'))
-          }
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
-            directionFilter === 'Generated'
-              ? 'border-teal-600 ring-1 ring-teal-600/20 bg-teal-50/40'
-              : 'border-slate-200 hover:border-teal-300'
-          }`}
-        >
-          <div className="text-[11px] font-medium text-slate-500">Generated (Outgoing)</div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-teal-700">
-            {kpis.generated.toLocaleString()}
+          {/* Quick Actions */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openGenerateCustomMode('custom')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-teal-700" />
+              Custom Text
+            </button>
+            <button
+              type="button"
+              onClick={() => openGenerateCustomMode('upload')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5 text-teal-700" />
+              Upload File
+            </button>
+            <button
+              type="button"
+              onClick={() => setBatchOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Batch Generate
+            </button>
           </div>
-        </button>
+        </div>
 
-        <button
-          type="button"
-          onClick={() =>
-            setDirectionFilter((prev) => (prev === 'Logged' ? '' : 'Logged'))
-          }
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
-            directionFilter === 'Logged'
-              ? 'border-indigo-500 ring-1 ring-indigo-500/20 bg-indigo-50/40'
-              : 'border-slate-200 hover:border-indigo-300'
-          }`}
-        >
-          <div className="text-[11px] font-medium text-slate-500">
-            Logged Correspondence
+        {/* Filter Segmented Control + Result Count */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'All Templates', count: totalCount },
+                { id: 'custom', label: 'Custom', count: customCount },
+                { id: 'standard', label: 'Standard', count: standardCount },
+              ] as Array<{ id: TemplateTypeFilter; label: string; count: number }>
+            ).map((tab) => {
+              const isActive = typeFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTypeFilter(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors ${
+                    isActive
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-indigo-700">
-            {kpis.logged.toLocaleString()}
-          </div>
-        </button>
 
-        <button
-          type="button"
-          onClick={() => setStatusFilter((prev) => (prev === 'Pending' ? '' : 'Pending'))}
-          className={`text-left bg-white border rounded-lg px-3.5 py-2.5 transition-colors ${
-            statusFilter === 'Pending'
-              ? 'border-amber-500 ring-1 ring-amber-500/20 bg-amber-50/40'
-              : 'border-slate-200 hover:border-amber-300'
-          }`}
-        >
-          <div className="text-[11px] font-medium text-slate-500">Open / Pending Action</div>
-          <div className="mt-0.5 font-mono tabular-nums text-base font-bold text-amber-700">
-            {kpis.pending.toLocaleString()}
+          <div className="text-[11px] text-slate-500">
+            Showing{' '}
+            <span className="font-mono font-semibold text-slate-700">
+              {filteredItems.length}
+            </span>{' '}
+            of <span className="font-mono">{totalCount}</span> templates
           </div>
-        </button>
+        </div>
       </div>
 
-      {/* Toolbar & Filters */}
-      <RegisterToolbar
-        searchValue={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search client, Ref No., subject, template, or PIC..."
-        hasActiveFilters={hasActiveFilters}
-        onResetFilters={handleResetFilters}
-        columns={orderedColumns}
-        visibleColumns={visibleColumns}
-        onToggleColumn={toggleColumn}
-        onResetColumns={resetColumns}
-        pinnedColumns={pinnedColumns}
-        onTogglePin={togglePin}
-        onMoveColumn={moveColumn}
-        onReorderColumn={reorderColumn}
-        onExportExcel={() => {
-          const { cols, rows } = buildRegisterExport();
-          exportToExcel(`TPMS_Letters_${todayStr}`, 'Letters', cols, rows);
-        }}
-        onExportCsv={() => {
-          const { cols, rows } = buildRegisterExport();
-          exportToCsv(`TPMS_Letters_${todayStr}`, cols, rows);
-        }}
-        onPrint={() => {
-          const { cols, rows } = buildRegisterExport();
-          printRegisterHtml(
-            'Letters Register',
-            `${displayedLetters.length} letter(s) | Generated: ${kpis.generated} | Logged: ${kpis.logged}`,
-            cols,
-            rows,
-            false
-          );
-        }}
-        onSavePdf={() => {
-          const { cols, rows } = buildRegisterExport();
-          printRegisterHtml(
-            'Letters Register',
-            `${displayedLetters.length} letter(s) | Generated: ${kpis.generated} | Logged: ${kpis.logged}`,
-            cols,
-            rows,
-            true
-          );
-        }}
-        exportMenuItems={[
-          {
-            key: 'excel',
-            label: 'Export Excel (.xlsx)',
-            icon: <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 shrink-0" />,
-            onClick: () => {
-              const { cols, rows } = buildRegisterExport();
-              exportToExcel(`TPMS_Letters_${todayStr}`, 'Letters', cols, rows);
-            },
-          },
-          {
-            key: 'csv',
-            label: 'Export CSV (.csv)',
-            icon: <FileText className="w-3.5 h-3.5 text-sky-700 shrink-0" />,
-            onClick: () => {
-              const { cols, rows } = buildRegisterExport();
-              exportToCsv(`TPMS_Letters_${todayStr}`, cols, rows);
-            },
-          },
-          {
-            key: 'pdf',
-            label: 'Save Register PDF (.pdf)',
-            icon: <FileText className="w-3.5 h-3.5 text-rose-700 shrink-0" />,
-            onClick: () => {
-              const { cols, rows } = buildRegisterExport();
-              printRegisterHtml(
-                'Letters Register',
-                `${displayedLetters.length} letter(s)`,
-                cols,
-                rows,
-                true
-              );
-            },
-          },
-        ]}
-        recordCount={displayedLetters.length}
-        totalCount={correspondenceRecords.length}
-        primaryAction={
-          !isReadOnly ? (
-            <div className="flex items-center gap-1.5 shrink-0">
+      {/* Compact Single-Row-Per-Template Listing Table with Sticky Header */}
+      {filteredItems.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-lg px-6 py-12 text-center space-y-2.5">
+          <div className="mx-auto w-9 h-9 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center">
+            <FileText className="w-4 h-4" />
+          </div>
+          <div className="text-sm font-semibold text-slate-800">
+            {typeFilter === 'custom' && customCount === 0 && !search.trim()
+              ? 'No custom templates saved yet'
+              : 'No templates match your search'}
+          </div>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {typeFilter === 'custom' && customCount === 0 && !search.trim()
+              ? 'Create a custom letter or upload a local file and save it as a reusable custom template for monthly generation.'
+              : 'Try a different keyword or clear the current filter to browse all available templates.'}
+          </p>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            {(search.trim() || typeFilter !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
-                  setEditingGenerated(null);
-                  setGenerateModalOpen(true);
+                  setSearch('');
+                  setTypeFilter('all');
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md"
               >
-                <FileText className="w-3.5 h-3.5" />
-                Generate Letter
+                Show All Templates
               </button>
+            )}
+            {typeFilter === 'custom' && customCount === 0 && (
               <button
                 type="button"
-                onClick={() => setBatchModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md whitespace-nowrap"
+                onClick={() => openGenerateCustomMode('custom')}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
               >
-                <Layers className="w-3.5 h-3.5" />
-                Batch Generate
+                Create Custom Letter
               </button>
-            </div>
-          ) : undefined
-        }
-        filters={
-          <>
-            <select
-              value={directionFilter}
-              onChange={(e) => setDirectionFilter(e.target.value as '' | LetterDirection)}
-              className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-            >
-              <option value="">All Letters</option>
-              <option value="Generated">Generated (Outgoing)</option>
-              <option value="Logged">Logged Correspondence</option>
-            </select>
-
-            <select
-              value={letterTypeFilter}
-              onChange={(e) => setLetterTypeFilter(e.target.value)}
-              className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-            >
-              <option value="">All Letter Types</option>
-              {letterTypeOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700"
-            >
-              <option value="">All Statuses</option>
-              {CORRESPONDENCE_ACTION_STATUSES.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-
-            <div className="inline-flex items-center gap-1 text-xs text-slate-600">
-              <span className="text-[11px] font-medium text-slate-500">From</span>
-              <input
-                type="date"
-                aria-label="Letter Date From"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700 font-mono"
-              />
-            </div>
-
-            <div className="inline-flex items-center gap-1 text-xs text-slate-600">
-              <span className="text-[11px] font-medium text-slate-500">To</span>
-              <input
-                type="date"
-                aria-label="Letter Date To"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-700 font-mono"
-              />
-            </div>
-          </>
-        }
-      />
-
-      <ActiveFilterChipsBar chips={activeFilterChips} onClearAll={handleResetFilters} />
-
-      {/* Sticky Letters Register Table */}
-      <div className="max-h-[calc(100vh-110px)] overflow-auto relative bg-white border border-slate-200 rounded-lg">
-        <table className="w-full text-xs border-collapse">
-          <thead className="sticky top-0 z-20 bg-slate-50 shadow-sm border-b border-slate-200 text-slate-700">
-            <tr ref={headerRowRef}>
-              {activeColumns.map((col) => {
-                const stickyTh = getHeaderStickyProps(col.key);
-                return (
-                  <th
-                    key={col.key}
-                    data-pinned-col={stickyTh['data-pinned-col']}
-                    style={stickyTh.style}
-                    className={`px-3 py-2 text-left text-xs font-semibold whitespace-nowrap border-b border-slate-200 ${
-                      LETTERS_COL_WIDTHS[col.key] || 'min-w-[120px]'
-                    } ${stickyTh.className}`}
-                  >
-                    <ExcelColumnFilter
-                      columnKey={col.key}
-                      title={col.label}
-                      values={excel.getColumnValues(col.key)}
-                      selectedValues={excel.columnFilters[col.key]}
-                      onChangeSelected={(next) => excel.setColumnFilter(col.key, next)}
-                      sortDirection={
-                        excel.sortState?.key === col.key ? excel.sortState.direction : null
-                      }
-                      onSort={(dir) => excel.setColumnSort(col.key, dir)}
-                    />
-                  </th>
-                );
-              })}
-              <th className="sticky top-0 right-0 z-30 bg-slate-50 px-3 py-2 text-right text-xs font-semibold whitespace-nowrap border-b border-l border-slate-200 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] min-w-[155px] no-print">
-                Actions
-              </th>
-            </tr>
-          </thead>
-
-          <tbody className="divide-y divide-slate-100">
-            {displayedLetters.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={activeColumns.length + 1}
-                  className="px-4 py-12 text-center text-slate-500"
-                >
-                  {correspondenceRecords.length === 0
-                    ? 'No letters logged yet. Click "Generate Letter" or "Batch Generate" above to begin.'
-                    : 'No letters match the current filters.'}
-                </td>
-              </tr>
-            ) : (
-              displayedLetters.map((r) => {
-                const dir = resolveLetterDirection(r);
-                const isGenerated = dir === 'Generated';
-                const matchedClient = findClientRecordForRow(clients, {
-                  clientId: r.clientId,
-                  clientName: r.clientName,
-                });
-                const isInactiveClient = Boolean(
-                  matchedClient && isExcludedComplianceClientStatus(matchedClient.clientStatus)
-                );
-
-                return (
-                  <tr
-                    key={r.id}
-                    onDoubleClick={(e) => {
-                      if ((e.target as HTMLElement)?.closest('a, button, input, select, textarea')) {
-                        return;
-                      }
-                      handleEditRecord(r);
-                    }}
-                    className="group hover:bg-slate-50 align-top"
-                  >
-                    {activeColumns.map((col) => {
-                      const key = col.key;
-                      const stickyTd = getCellStickyProps(key);
-                      const colWidth = LETTERS_COL_WIDTHS[key] || 'min-w-[120px]';
-                      const wrapTd = (cls: string, content: React.ReactNode) => (
-                        <td
-                          key={key}
-                          style={stickyTd.style}
-                          className={`${cls} ${colWidth} ${stickyTd.className}`}
-                        >
-                          {content}
-                        </td>
-                      );
-
-                      switch (key) {
-                        case 'correspondenceId':
-                          return wrapTd(
-                            'px-3 py-2 whitespace-nowrap',
-                            <div>
-                              <div className="font-mono font-semibold text-slate-800">
-                                {r.correspondenceId}
-                              </div>
-                              {r.letterReferenceNo && (
-                                <div
-                                  className="text-[10px] font-mono text-slate-500 truncate max-w-[120px]"
-                                  title={r.letterReferenceNo}
-                                >
-                                  {r.letterReferenceNo}
-                                </div>
-                              )}
-                            </div>
-                          );
-
-                        case 'direction':
-                          return wrapTd(
-                            'px-3 py-2 whitespace-nowrap',
-                            isGenerated ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-50 text-teal-800 border border-teal-200">
-                                <ArrowUpRight className="w-3 h-3" />
-                                Generated
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
-                                <ArrowDownLeft className="w-3 h-3" />
-                                Logged
-                              </span>
-                            )
-                          );
-
-                        case 'clientName': {
-                          const lookup = { clientId: r.clientId, clientName: r.clientName };
-                          const nameCls = getClientNameHighlightClassByLookup(
-                            clients,
-                            lookup,
-                            settings
-                          );
-                          const hint = getClientAttentionHintByLookup(clients, lookup, settings);
-
-                          return wrapTd(
-                            'px-3 py-2',
-                            <div className="flex items-start justify-between gap-1.5">
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleOpenClientProfile(r.clientId, r.clientName)
-                                    }
-                                    className={`text-left font-medium leading-snug hover:underline cursor-pointer truncate ${nameCls}`}
-                                    title={
-                                      hint
-                                        ? `${r.clientName} — ${hint} (Click to open Client Profile)`
-                                        : `${r.clientName} — Click to open Client Profile`
-                                    }
-                                  >
-                                    {r.clientName}
-                                  </button>
-                                  {isInactiveClient && (
-                                    <span
-                                      title={hint || `Client status: ${matchedClient?.clientStatus}`}
-                                      className="inline-flex items-center text-amber-600 shrink-0"
-                                    >
-                                      <AlertTriangle className="w-3.5 h-3.5" />
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
-                                  <span>{r.clientId}</span>
-                                  {matchedClient?.tin && (
-                                    <span className="text-slate-400">· {matchedClient.tin}</span>
-                                  )}
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleEditRecord(r);
-                                }}
-                                className="shrink-0 p-1 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors no-print"
-                                title={isReadOnly ? 'View Letter' : 'Edit Letter'}
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          );
-                        }
-
-                        case 'letterType':
-                          return wrapTd(
-                            'px-3 py-2 whitespace-nowrap',
-                            <div className="space-y-0.5">
-                              <StatusPill group="LETTER_TYPE" value={r.letterType} />
-                              {r.letterTemplateName && (
-                                <div className="text-[10px] text-slate-500 truncate max-w-[165px]">
-                                  {r.letterTemplateName}
-                                </div>
-                              )}
-                            </div>
-                          );
-
-                        case 'letterSubject':
-                          return wrapTd(
-                            'px-3 py-2 max-w-[320px]',
-                            <div className="space-y-1">
-                              <RemarksPreviewCell
-                                text={r.letterSubject}
-                                recordTitle={r.clientName}
-                                recordId={r.correspondenceId || r.clientId}
-                                fieldLabel={isGenerated ? 'Generated Letter Details' : 'Correspondence Details'}
-                                textClassName="font-medium text-slate-900"
-                                extraSections={[
-                                  { label: 'Reference No.', content: r.letterReferenceNo },
-                                  { label: 'Recipient', content: r.recipientName },
-                                  {
-                                    label: isGenerated ? 'Letter Body' : 'Detailed Information',
-                                    content: r.letterBody || r.detailedInformation,
-                                  },
-                                ]}
-                              />
-                              {r.attachmentUrl && (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <a
-                                    href={r.attachmentUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-medium text-teal-700 hover:bg-teal-50"
-                                    title="Open external document URL"
-                                  >
-                                    <ExternalLink className="w-3 h-3" />
-                                    Link
-                                  </a>
-                                </div>
-                              )}
-                            </div>
-                          );
-
-                        case 'dateReceived':
-                          return wrapTd(
-                            'px-3 py-2 font-mono text-slate-700 whitespace-nowrap',
-                            formatDateDDMMYYYY(r.dateReceived)
-                          );
-
-                        case 'yaJob':
-                          return wrapTd(
-                            'px-3 py-2 font-mono text-[11px] text-slate-700 whitespace-nowrap',
-                            <div>
-                              <div>{r.ya ? `YA ${r.ya}` : '—'}</div>
-                              {r.jobId && (
-                                <div className="text-[10px] text-teal-700">{r.jobId}</div>
-                              )}
-                            </div>
-                          );
-
-                        case 'pic':
-                          return wrapTd(
-                            'px-3 py-2 text-slate-700 whitespace-nowrap',
-                            r.pic || '—'
-                          );
-
-                        case 'actionStatus':
-                          return wrapTd(
-                            'px-3 py-2 whitespace-nowrap',
-                            <StatusPill
-                              group="CORRESPONDENCE_STATUS"
-                              value={r.actionStatus}
-                              customColor={getActionStatusColor(r.actionStatus)}
-                            />
-                          );
-
-                        case 'remarks':
-                          return wrapTd(
-                            'px-3 py-2 whitespace-nowrap',
-                            <RemarksPreviewCell
-                              text={r.remarks}
-                              recordTitle={r.clientName}
-                              recordId={r.correspondenceId || r.clientId}
-                              fieldLabel="Letter Remarks"
-                            />
-                          );
-
-                        default:
-                          return wrapTd('px-3 py-2 text-slate-500 whitespace-nowrap', '—');
-                      }
-                    })}
-
-                    {/* Sticky Actions Column */}
-                    <td className="sticky right-0 z-10 bg-white group-hover:bg-slate-50 border-l border-slate-100 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)] px-3 py-2 text-right whitespace-nowrap no-print">
-                      {confirmDeleteId === r.id ? (
-                        <div className="inline-flex items-center gap-1">
-                          <span className="text-[11px] text-rose-700 font-medium mr-1">
-                            Delete?
-                          </span>
-                          <button
-                            type="button"
-                            disabled={deletingId === r.id}
-                            onClick={() => void handleConfirmDelete(r)}
-                            className="p-1 rounded bg-rose-600 text-white hover:bg-rose-700"
-                          >
-                            <Check className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="p-1 rounded bg-slate-200 text-slate-700 hover:bg-slate-300"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1.5">
-                          {isGenerated && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => printFormalTaxLetter(buildPayloadFromRecord(r))}
-                                className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100"
-                                title="Print Letter"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void exportFormalTaxLetterPdf(buildPayloadFromRecord(r))
-                                }
-                                className="p-1 rounded text-rose-600 hover:text-rose-800 hover:bg-rose-50"
-                                title="Export Letter PDF"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                          {!isGenerated && r.attachmentUrl && (
-                            <a
-                              href={r.attachmentUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="p-1 rounded text-teal-700 hover:text-teal-900 hover:bg-teal-50"
-                              title="Open External Link"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleEditRecord(r)}
-                            className="text-xs font-medium text-teal-700 hover:underline"
-                          >
-                            {isReadOnly ? 'View' : 'Edit'}
-                          </button>
-                          {hasFullOperationalAccess && (
-                            <>
-                              <span className="text-slate-300">·</span>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(r.id)}
-                                className="text-xs font-medium text-rose-600 hover:text-rose-800 hover:underline"
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
             )}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="max-h-[calc(100vh-250px)] overflow-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-700 shadow-2xs">
+                <tr>
+                  <th className="px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap min-w-[260px]">
+                    Template Name
+                  </th>
+                  <th className="px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap w-[92px]">
+                    Type
+                  </th>
+                  <th className="px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap min-w-[165px]">
+                    Category
+                  </th>
+                  <th className="px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap min-w-[240px]">
+                    Subject Preview
+                  </th>
+                  <th className="px-3.5 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap w-[205px]">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredItems.map((item) => {
+                  const isDeleting = confirmDeleteId === item.key;
+                  return (
+                    <tr
+                      key={item.key}
+                      className="hover:bg-slate-50/90 transition-colors align-middle"
+                    >
+                      {/* Template Name + Short Description Subtitle */}
+                      <td className="px-3.5 py-2.5 max-w-[340px]">
+                        <div className="font-semibold text-slate-900 leading-snug">
+                          {item.name}
+                        </div>
+                        {item.description && (
+                          <div
+                            className="text-[11px] text-slate-500 mt-0.5 truncate"
+                            title={item.description}
+                          >
+                            {item.description}
+                          </div>
+                        )}
+                      </td>
 
-      {/* Workflow Modals */}
+                      {/* Type Pill Badge */}
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {item.isCustom ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 font-semibold text-[10.5px]">
+                            Custom
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium text-[10.5px]">
+                            Standard
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Category */}
+                      <td className="px-3 py-2.5 whitespace-nowrap text-slate-600">
+                        {item.group}
+                      </td>
+
+                      {/* Subject Preview (Single-line truncated with title tooltip) */}
+                      <td className="px-3 py-2.5 max-w-[300px]">
+                        <div
+                          className="truncate text-[11.5px] text-slate-600"
+                          title={item.subjectPreview}
+                        >
+                          {item.subjectPreview || '—'}
+                        </div>
+                      </td>
+
+                      {/* Actions */}
+                      <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                        {isDeleting ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <span className="text-[11px] font-medium text-rose-700">
+                              Delete?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleConfirmDeleteCustomTemplate(item.key, item.name)
+                              }
+                              className="p-1 rounded bg-rose-600 text-white hover:bg-rose-700"
+                              title="Confirm delete template"
+                              aria-label="Confirm delete template"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="p-1 rounded bg-slate-200 text-slate-700 hover:bg-slate-300"
+                              title="Cancel"
+                              aria-label="Cancel delete"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {item.isCustom && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openGenerateFromTemplate(item.key, true)}
+                                  title={`Edit custom template "${item.name}"`}
+                                  aria-label={`Edit custom template ${item.name}`}
+                                  className="p-1.5 rounded text-slate-500 hover:text-teal-700 hover:bg-teal-50 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(item.key)}
+                                  title={`Delete custom template "${item.name}"`}
+                                  aria-label={`Delete custom template ${item.name}`}
+                                  className="p-1.5 rounded text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openGenerateFromTemplate(item.key, false)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors"
+                            >
+                              <span>Generate Letter</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
       <GenerateLetterModal
-        open={generateModalOpen}
-        editing={editingGenerated}
+        open={generatorOpen}
+        editing={null}
+        initialTemplateKey={selectedTemplateKey}
+        initialSourceMode={selectedSourceMode}
+        initialEditTemplate={openInTemplateEditor}
+        onTemplatesChanged={refreshCustomTemplates}
         onClose={() => {
-          setGenerateModalOpen(false);
-          setEditingGenerated(null);
+          setGeneratorOpen(false);
+          setOpenInTemplateEditor(false);
+          refreshCustomTemplates();
         }}
       />
 
       <BatchGenerateLettersModal
-        open={batchModalOpen}
-        onClose={() => setBatchModalOpen(false)}
-      />
-
-      <ClientModal
-        open={Boolean(profileClient)}
-        client={profileClient}
-        onClose={() => setProfileClient(null)}
+        open={batchOpen}
+        onClose={() => {
+          setBatchOpen(false);
+          refreshCustomTemplates();
+        }}
       />
     </div>
   );

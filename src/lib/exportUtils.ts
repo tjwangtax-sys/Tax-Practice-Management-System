@@ -4,14 +4,12 @@ import { showToast } from './toast';
 import type { ClientRecord, TaxJob } from '../types/tpms';
 import {
   clampLetterheadLogoHeightPx,
-  computeLetterheadLogoDimensionsPx,
   DEFAULT_FIRM_LETTERHEAD,
   FirmLetterheadConfig,
   getEffectiveLetterheadLogoSrc,
   getFirmMonogram,
   hexToRgbTuple,
   loadFirmLetterheadConfig,
-  MAX_LETTERHEAD_LOGO_WIDTH_PX,
   splitLetterBodyIntoPages,
 } from '../modules/Correspondence/letterTemplates';
 
@@ -2934,24 +2932,24 @@ function renderFormalTaxLetterToJsPdf(
     const pxToMm = 25.4 / 96; // Exact 96 DPI CSS pixel -> millimeter conversion
     const targetLogoHeightMm = logoHeightPx * pxToMm;
 
-    // Pre-compute right-side logo dimensions proportionally (allowing up to 320px / ~84.7mm wide)
-    let plannedLogoW = Math.max(18, Math.min(54, targetLogoHeightMm * 1.75));
-    let plannedLogoH = Math.max(9.5, Math.min(29.1, targetLogoHeightMm));
+    // Apply the exact selected logoHeightPx with proportional width from natural aspect ratio
+    // and no artificial small width/height cap (only preventing overflow beyond physical printable width).
+    let plannedLogoH = targetLogoHeightMm;
+    let plannedLogoW = targetLogoHeightMm * 1.75;
     let canDrawLogoImage = false;
     if (logoAsset && logoAsset.width > 0 && logoAsset.height > 0) {
-      const dimsPx = computeLetterheadLogoDimensionsPx(
-        logoHeightPx,
-        logoAsset.width,
-        logoAsset.height,
-        MAX_LETTERHEAD_LOGO_WIDTH_PX
-      );
-      plannedLogoH = dimsPx.heightPx * pxToMm;
-      plannedLogoW = (dimsPx.widthPx ?? dimsPx.heightPx) * pxToMm;
+      const aspectRatio = logoAsset.width / logoAsset.height;
+      plannedLogoH = targetLogoHeightMm;
+      plannedLogoW = plannedLogoH * aspectRatio;
+      if (plannedLogoW > contentWidth) {
+        plannedLogoW = contentWidth;
+        plannedLogoH = plannedLogoW / aspectRatio;
+      }
       canDrawLogoImage = true;
     }
 
     // Left: Firm Name, Optional Department/Tagline & Contact Details (left-aligned)
-    const leftTextMaxW = Math.max(72, contentWidth - plannedLogoW - 6);
+    const leftTextMaxW = Math.max(44, contentWidth - plannedLogoW - 6);
     let leftTextY = headerStartY + 3.8;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12.5);
@@ -3039,10 +3037,10 @@ function renderFormalTaxLetterToJsPdf(
       }
     }
     if (!drewLogoImage) {
-      // Crisp vector emblem fallback scaled proportionally to configured logoHeightPx, right-aligned
-      const badgeH = Math.max(9.5, Math.min(29.1, targetLogoHeightMm));
-      const badgeW = Math.max(18, Math.min(54, badgeH * 1.75));
-      const badgeFontSize = Math.max(8.5, Math.min(20, badgeH * 0.72));
+      // Crisp vector emblem fallback scaled directly to configured logoHeightPx, right-aligned
+      const badgeH = targetLogoHeightMm;
+      const badgeW = Math.min(contentWidth * 0.6, badgeH * 1.75);
+      const badgeFontSize = Math.max(8.5, badgeH * 0.72);
       const badgeX = rightEdgeX - badgeW;
       const badgeY = headerStartY + Math.max(0, (headerRowHeight - badgeH) / 2);
       doc.setFillColor(accentR, accentG, accentB);
@@ -3386,7 +3384,7 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
         <div class="lh-logo">
           ${
             logoSrc
-              ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(lh.firmName)}" style="height: ${logoHeightPx}px; width: auto; max-height: none; max-width: ${MAX_LETTERHEAD_LOGO_WIDTH_PX}px; object-fit: contain; object-position: right center; display: block;" />`
+              ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(lh.firmName)}" style="height: ${logoHeightPx}px; width: auto; max-width: none; max-height: none; display: block;" />`
               : `<div class="lh-badge" style="background: ${accent}; height: ${logoHeightPx}px; min-width: ${badgeMinWidthPx}px; font-size: ${badgeFontSizePx}px;">${escapeHtml(
                   getFirmMonogram(lh.firmName)
                 )}</div>`
@@ -3529,7 +3527,6 @@ function buildFormalTaxLettersPrintDocument(
     }
     .lh-logo {
       flex: 0 0 auto;
-      max-width: ${MAX_LETTERHEAD_LOGO_WIDTH_PX}px;
       display: flex;
       align-items: center;
       justify-content: flex-end;
@@ -3537,9 +3534,7 @@ function buildFormalTaxLettersPrintDocument(
     .lh-logo img {
       width: auto;
       max-height: none;
-      max-width: ${MAX_LETTERHEAD_LOGO_WIDTH_PX}px;
-      object-fit: contain;
-      object-position: right center;
+      max-width: none;
       display: block;
     }
     .lh-badge {

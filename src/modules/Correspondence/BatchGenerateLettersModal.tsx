@@ -1626,12 +1626,12 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     const renderBatchSampleHeader = () =>
                       includeLetterhead ? (
                         <div
-                          className="flex items-center justify-between gap-4 pb-2 overflow-x-auto"
+                          className="flex items-center justify-between gap-4 pb-2"
                           style={{
                             borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}`,
                           }}
                         >
-                          <div className="min-w-[180px] flex-1 text-left leading-tight space-y-0.5">
+                          <div className="min-w-0 flex-1 text-left leading-tight space-y-0.5">
                             <div
                               className="font-display font-bold text-xs"
                               style={{ color: letterheadConfig.accentColor || '#790D16' }}
