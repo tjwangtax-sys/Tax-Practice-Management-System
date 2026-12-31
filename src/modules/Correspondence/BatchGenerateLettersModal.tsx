@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Layers,
@@ -14,6 +14,12 @@ import {
   CheckSquare,
   Square,
   RotateCcw,
+  BookmarkPlus,
+  Copy,
+  Pencil,
+  Trash2,
+  Lock,
+  Upload,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -38,13 +44,25 @@ import { showToast } from '../../lib/toast';
 import { generateNextSequentialId } from '../CP204/cp204Utils';
 import {
   buildSuggestedLetterRefNo,
+  clampLetterheadLogoHeightPx,
+  deleteCustomLetterTemplate,
+  extractRawTemplateForCloning,
+  extractTextFromLocalLetterFile,
+  findLetterTemplateByKey,
   FirmLetterheadConfig,
   formatClientFyeDisplay,
   getEffectiveLetterheadLogoSrc,
   getFirmMonogram,
-  getLetterTemplateByKey,
+  isBuiltInLetterTemplateKey,
+  LETTER_PAGE_BREAK_MARKER,
+  LETTER_PLACEHOLDER_TOKENS,
   LETTER_TEMPLATES,
+  loadCustomLetterTemplates,
   loadFirmLetterheadConfig,
+  replaceLetterPlaceholdersInText,
+  saveCustomLetterTemplate,
+  SavedCustomLetterTemplate,
+  splitLetterBodyIntoPages,
 } from './letterTemplates';
 import { LetterheadControlBar } from './LetterheadControlBar';
 
@@ -73,6 +91,22 @@ const FYE_MONTH_OPTIONS = [
   { value: '11', label: 'Nov' },
   { value: '12', label: 'Dec' },
 ] as const;
+
+const MAX_LOCAL_TEMPLATE_FILE_BYTES = 5 * 1024 * 1024;
+
+const BATCH_CUSTOM_STARTER_BODY = [
+  'Dear Sir / Madam,',
+  '',
+  'We refer to our monthly tax compliance reminder for {{clientName}} (Client ID: {{clientId}} | TIN: {{tin}} | FYE: {{fye}} | YA {{ya}}).',
+  '',
+  'Kindly review and revert with the required information at your earliest convenience.',
+  '',
+  'Issued on {{date}}. Please contact {{pic}} should you require any assistance.',
+  '',
+  'Yours faithfully,',
+  'Tax Compliance Practice',
+  'Person-in-Charge: {{pic}}',
+].join('\n');
 
 const inputCls =
   'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:bg-slate-50 disabled:text-slate-500';
@@ -118,6 +152,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   } = useData();
 
   // Step 1: Template & batch metadata
+  const [customTemplates, setCustomTemplates] = useState<SavedCustomLetterTemplate[]>(() =>
+    loadCustomLetterTemplates()
+  );
   const [templateKey, setTemplateKey] = useState<string>('cp204_initial_reminder');
   const [ya, setYa] = useState<string>(() => String(new Date().getFullYear()));
   const [periodLabel, setPeriodLabel] = useState<string>('');
@@ -131,6 +168,21 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     loadFirmLetterheadConfig()
   );
   const [previewLogoError, setPreviewLogoError] = useState<boolean>(false);
+
+  // Inline custom template create / import / clone / edit / delete state
+  const [templateEditorOpen, setTemplateEditorOpen] = useState<boolean>(false);
+  const [editingCustomTemplateId, setEditingCustomTemplateId] = useState<string | null>(null);
+  const [templateEditorOriginNote, setTemplateEditorOriginNote] = useState<string>('');
+  const [tplDraftName, setTplDraftName] = useState<string>('');
+  const [tplDraftDescription, setTplDraftDescription] = useState<string>('');
+  const [tplDraftSubject, setTplDraftSubject] = useState<string>('');
+  const [tplDraftBody, setTplDraftBody] = useState<string>('');
+  const [tplEditorError, setTplEditorError] = useState<string | null>(null);
+  const [readingTemplateFile, setReadingTemplateFile] = useState<boolean>(false);
+  const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
+
+  const localTemplateFileInputRef = useRef<HTMLInputElement | null>(null);
+  const tplBodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Step 2: Checklist filters & selection
   const [clientSearch, setClientSearch] = useState<string>('');
@@ -153,6 +205,11 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
   useEffect(() => {
     if (!open) return;
+    const freshCustom = loadCustomLetterTemplates();
+    setCustomTemplates(freshCustom);
+    setTemplateKey((prev) =>
+      findLetterTemplateByKey(prev, freshCustom) ? prev : LETTER_TEMPLATES[0].key
+    );
     setError(null);
     setLoggingProgress(null);
     setLoggedBatchKey(null);
@@ -173,6 +230,11 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setPreviewLogoError(false);
     setLogToRegister(!isReadOnly);
     setActionStatus('Completed');
+    setTemplateEditorOpen(false);
+    setEditingCustomTemplateId(null);
+    setTemplateEditorOriginNote('');
+    setTplEditorError(null);
+    setConfirmDeleteTemplateId(null);
   }, [open, isReadOnly]);
 
   // Precompute in-memory client lookup maps (zero extra Firestore queries)
@@ -317,9 +379,16 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   }, [filteredClients]);
 
   const activeTemplate = useMemo(
-    () => getLetterTemplateByKey(templateKey) || LETTER_TEMPLATES[0],
-    [templateKey]
+    () => findLetterTemplateByKey(templateKey, customTemplates) || LETTER_TEMPLATES[0],
+    [templateKey, customTemplates]
   );
+
+  const activeCustomTemplate = useMemo(
+    () => customTemplates.find((t) => t.id === activeTemplate.key) || null,
+    [customTemplates, activeTemplate.key]
+  );
+
+  const isSelectedBuiltIn = isBuiltInLetterTemplateKey(activeTemplate.key);
 
   // Build auto-filled letters for all currently selected eligible clients
   const preparedLetters = useMemo<PreparedBatchLetter[]>(() => {
@@ -336,6 +405,18 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       const resolvedPic = (client.taxPic || matchedJob?.taxPic || '').trim();
       const refNo = buildSuggestedLetterRefNo(activeTemplate.key, client.clientId, letterDate);
 
+      const placeholderValues = {
+        client,
+        fallbackFye: matchedCp204?.fye || matchedJob?.fye,
+        ya: ya.trim(),
+        letterDateIso: letterDate,
+        pic: resolvedPic,
+      };
+      const resolvedCommonRemarks =
+        includeRemarksInBody && commonRemarks.trim()
+          ? replaceLetterPlaceholdersInText(commonRemarks.trim(), placeholderValues)
+          : undefined;
+
       const rendered = activeTemplate.build({
         client,
         job: matchedJob,
@@ -345,8 +426,16 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         letterDateIso: letterDate,
         referenceNo: refNo,
         periodLabel: periodLabel.trim() || undefined,
-        commonRemarks: includeRemarksInBody ? commonRemarks.trim() || undefined : undefined,
+        commonRemarks: resolvedCommonRemarks,
       });
+
+      const resolvedSubject = replaceLetterPlaceholdersInText(rendered.subject, placeholderValues);
+      const resolvedBody = replaceLetterPlaceholdersInText(rendered.body, placeholderValues);
+      const finalRendered = {
+        ...rendered,
+        subject: resolvedSubject,
+        body: resolvedBody,
+      };
 
       const payload: FormalTaxLetterPayload = {
         referenceNo: refNo,
@@ -359,10 +448,10 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         ya: ya.trim() || '-',
         pic: resolvedPic,
         templateName: activeTemplate.shortLabel || activeTemplate.name,
-        recipientName: rendered.recipientName,
-        recipientAddress: rendered.recipientAddress,
-        subject: rendered.subject,
-        body: rendered.body,
+        recipientName: finalRendered.recipientName,
+        recipientAddress: finalRendered.recipientAddress,
+        subject: finalRendered.subject,
+        body: finalRendered.body,
         includeLetterhead,
         letterhead: letterheadConfig,
       };
@@ -373,7 +462,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         matchedCp204,
         pic: resolvedPic,
         refNo,
-        rendered,
+        rendered: finalRendered,
         payload,
       });
     }
@@ -415,6 +504,148 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   if (!open) return null;
 
   const isBusy = loggingProgress !== null;
+
+  const openNewBatchCustomTemplate = () => {
+    setConfirmDeleteTemplateId(null);
+    setTplEditorError(null);
+    setEditingCustomTemplateId(null);
+    setTplDraftName('');
+    setTplDraftDescription('Reusable monthly batch letter template.');
+    setTplDraftSubject('MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})');
+    setTplDraftBody(BATCH_CUSTOM_STARTER_BODY);
+    setTemplateEditorOriginNote(
+      'Create a custom template or import a local .txt / .md / .docx file. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- auto-fill per client.'
+    );
+    setTemplateEditorOpen(true);
+  };
+
+  const openCloneBuiltInTemplate = () => {
+    setConfirmDeleteTemplateId(null);
+    setTplEditorError(null);
+    setEditingCustomTemplateId(null);
+    const cloned = extractRawTemplateForCloning(activeTemplate);
+    setTplDraftName(cloned.name);
+    setTplDraftDescription(cloned.description);
+    setTplDraftSubject(cloned.subject);
+    setTplDraftBody(cloned.body);
+    setTemplateEditorOriginNote(
+      `Cloned from protected standard template "${activeTemplate.shortLabel}". Saving creates a new editable custom template.`
+    );
+    setTemplateEditorOpen(true);
+  };
+
+  const openEditCustomTemplate = (tpl: SavedCustomLetterTemplate) => {
+    setConfirmDeleteTemplateId(null);
+    setTplEditorError(null);
+    setEditingCustomTemplateId(tpl.id);
+    setTplDraftName(tpl.name);
+    setTplDraftDescription(tpl.description);
+    setTplDraftSubject(tpl.subject);
+    setTplDraftBody(tpl.body);
+    setTemplateEditorOriginNote(
+      'Editing your saved custom template. Placeholders and ---PAGE BREAK--- markers are preserved.'
+    );
+    setTemplateEditorOpen(true);
+  };
+
+  const insertTokenIntoTemplateDraftBody = (token: string) => {
+    const el = tplBodyTextareaRef.current;
+    if (!el) {
+      setTplDraftBody((prev) => (prev ? `${prev} ${token}` : token));
+      return;
+    }
+    const start = el.selectionStart ?? tplDraftBody.length;
+    const end = el.selectionEnd ?? tplDraftBody.length;
+    const next = tplDraftBody.slice(0, start) + token + tplDraftBody.slice(end);
+    setTplDraftBody(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const cursor = start + token.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const handleImportTemplateFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_LOCAL_TEMPLATE_FILE_BYTES) {
+      setTplEditorError('File must be 5 MB or smaller.');
+      return;
+    }
+    setReadingTemplateFile(true);
+    setTplEditorError(null);
+    try {
+      const extracted = await extractTextFromLocalLetterFile(file);
+      const baseName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      setTplDraftBody(extracted);
+      if (!tplDraftName.trim() && baseName) {
+        setTplDraftName(baseName.slice(0, 100));
+      }
+      if (
+        (!tplDraftSubject.trim() ||
+          tplDraftSubject === 'MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})') &&
+        baseName
+      ) {
+        setTplDraftSubject(`${baseName.toUpperCase()} — {{clientName}} (YA {{ya}})`);
+      }
+      showToast(`Imported "${file.name}" into template body (local browser only).`, 'success', 2800);
+    } catch (err) {
+      setTplEditorError(
+        err instanceof Error ? err.message : 'Could not read text from the selected file.'
+      );
+    } finally {
+      setReadingTemplateFile(false);
+    }
+  };
+
+  const handleSaveBatchCustomTemplate = (saveAsNewCopy = false) => {
+    setTplEditorError(null);
+    try {
+      const targetId = saveAsNewCopy ? undefined : editingCustomTemplateId || undefined;
+      const { saved, all } = saveCustomLetterTemplate({
+        id: targetId,
+        name: tplDraftName,
+        description: tplDraftDescription,
+        subject: tplDraftSubject,
+        body: tplDraftBody,
+      });
+      setCustomTemplates(all);
+      setTemplateKey(saved.id);
+      setTemplateEditorOpen(false);
+      setEditingCustomTemplateId(null);
+      showToast(
+        targetId
+          ? `Updated custom template "${saved.name}".`
+          : `Saved reusable template "${saved.name}" — selected for batch generation.`,
+        'success',
+        3000
+      );
+    } catch (err) {
+      setTplEditorError(
+        err instanceof Error ? err.message : 'Could not save custom template.'
+      );
+    }
+  };
+
+  const handleConfirmDeleteBatchCustomTemplate = (id: string) => {
+    const target = customTemplates.find((t) => t.id === id);
+    const updated = deleteCustomLetterTemplate(id);
+    setCustomTemplates(updated);
+    setConfirmDeleteTemplateId(null);
+    if (editingCustomTemplateId === id) {
+      setTemplateEditorOpen(false);
+      setEditingCustomTemplateId(null);
+    }
+    if (templateKey === id) {
+      setTemplateKey(LETTER_TEMPLATES[0].key);
+    }
+    showToast(
+      `Deleted custom template "${target?.name || 'Template'}".`,
+      'info',
+      2800
+    );
+  };
 
   const toggleClientSelection = (client: ClientRecord) => {
     if (getSkippedClientReason(client)) return;
@@ -618,26 +849,64 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
           {/* STEP 1: Template, YA / Period, Date, Remarks */}
           <section className="border border-slate-200 rounded-lg bg-slate-50/60 p-3.5 space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-700 text-white text-[11px] font-bold">
-                1
-              </span>
-              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                Template &amp; Common Letter Settings
-              </h4>
+            {/* Hidden Local Template File Input (browser-only read, no cloud upload) */}
+            <input
+              ref={localTemplateFileInputRef}
+              type="file"
+              accept=".txt,.md,.docx,.rtf,.html,.htm,.csv,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              className="hidden"
+              onChange={(e) => void handleImportTemplateFile(e)}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-700 text-white text-[11px] font-bold">
+                  1
+                </span>
+                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                  Template &amp; Common Letter Settings
+                </h4>
+              </div>
+
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={openNewBatchCustomTemplate}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                New / Import Template
+              </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
               <div className="md:col-span-5">
                 <label className={labelCls}>
                   Letter Template <span className="text-rose-600">*</span>
+                  {customTemplates.length > 0 && (
+                    <span className="ml-1 text-teal-700 font-normal">
+                      ({customTemplates.length} custom saved)
+                    </span>
+                  )}
                 </label>
                 <select
                   disabled={isBusy}
                   value={templateKey}
-                  onChange={(e) => setTemplateKey(e.target.value)}
+                  onChange={(e) => {
+                    setTemplateKey(e.target.value);
+                    setConfirmDeleteTemplateId(null);
+                  }}
                   className={inputCls}
                 >
+                  {customTemplates.length > 0 && (
+                    <optgroup label="Saved Custom Templates (Editable)">
+                      {customTemplates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          ★ {tpl.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {TEMPLATE_GROUPS.map((grp) => (
                     <optgroup key={grp} label={grp}>
                       {LETTER_TEMPLATES.filter((t) => t.group === grp).map((t) => (
@@ -686,6 +955,262 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                 />
               </div>
             </div>
+
+            {/* Template Protection / Edit / Clone / Delete Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white border border-slate-200 text-[11px]">
+              <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
+                {isSelectedBuiltIn ? (
+                  <>
+                    <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                    <span className="font-medium text-slate-700 shrink-0">
+                      Standard template (protected)
+                    </span>
+                    <span className="text-slate-400 hidden sm:inline truncate">
+                      — clone into a custom template to modify wording
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 font-semibold text-[10px] shrink-0">
+                      Custom Template
+                    </span>
+                    <span className="text-slate-600 truncate">
+                      Editable reusable template — placeholders auto-fill for each selected client
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isSelectedBuiltIn ? (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={openCloneBuiltInTemplate}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-slate-50 border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Clone to Custom
+                  </button>
+                ) : (
+                  activeCustomTemplate && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => openEditCustomTemplate(activeCustomTemplate)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-slate-50 border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          setConfirmDeleteTemplateId(
+                            confirmDeleteTemplateId === activeCustomTemplate.id
+                              ? null
+                              : activeCustomTemplate.id
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-slate-50 border border-rose-200 rounded hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete
+                      </button>
+                    </>
+                  )
+                )}
+              </div>
+            </div>
+
+            {/* Inline Delete Confirmation (no window.confirm) */}
+            {confirmDeleteTemplateId && activeCustomTemplate?.id === confirmDeleteTemplateId && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                <span>
+                  Delete custom template{' '}
+                  <strong className="font-semibold">
+                    &ldquo;{activeCustomTemplate.name}&rdquo;
+                  </strong>
+                  ? Previously generated letters remain in the register.
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteTemplateId(null)}
+                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleConfirmDeleteBatchCustomTemplate(activeCustomTemplate.id)
+                    }
+                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded"
+                  >
+                    Confirm Delete
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Create / Import / Edit Reusable Template Drawer */}
+            {templateEditorOpen && (
+              <div className="rounded-lg border border-teal-300 bg-white p-3.5 space-y-2.5 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-teal-900">
+                      {editingCustomTemplateId
+                        ? 'Modify Saved Custom Template'
+                        : 'Create / Save Reusable Batch Template'}
+                    </div>
+                    {templateEditorOriginNote && (
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {templateEditorOriginNote}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={readingTemplateFile}
+                      onClick={() => localTemplateFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 disabled:opacity-50"
+                    >
+                      <Upload className="w-3 h-3" />
+                      {readingTemplateFile ? 'Reading...' : 'Import Local File'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTemplateEditorOpen(false);
+                        setEditingCustomTemplateId(null);
+                        setTplEditorError(null);
+                      }}
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {tplEditorError && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tplEditorError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={labelCls}>
+                      Template Name <span className="text-rose-600">*</span>
+                    </label>
+                    <input
+                      maxLength={100}
+                      value={tplDraftName}
+                      onChange={(e) => setTplDraftName(e.target.value)}
+                      placeholder="e.g. Monthly CP204 Instalment Reminder"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Short Description (Optional)</label>
+                    <input
+                      maxLength={220}
+                      value={tplDraftDescription}
+                      onChange={(e) => setTplDraftDescription(e.target.value)}
+                      placeholder="e.g. Used every month for selected active clients"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className={labelCls}>
+                    Template Subject <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    maxLength={200}
+                    value={tplDraftSubject}
+                    onChange={(e) => setTplDraftSubject(e.target.value)}
+                    placeholder="e.g. MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})"
+                    className={`${inputCls} font-semibold`}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="text-[11px] font-medium text-slate-600">
+                      Template Body (Placeholders Preserved) <span className="text-rose-600">*</span>
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                      {LETTER_PLACEHOLDER_TOKENS.map((item) => (
+                        <button
+                          key={item.token}
+                          type="button"
+                          onClick={() => insertTokenIntoTemplateDraftBody(item.token)}
+                          className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-teal-100 border border-slate-200 font-mono text-slate-700"
+                        >
+                          {item.token}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          insertTokenIntoTemplateDraftBody(`\n${LETTER_PAGE_BREAK_MARKER}\n`)
+                        }
+                        className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 font-medium"
+                      >
+                        + Page Break
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    ref={tplBodyTextareaRef}
+                    rows={7}
+                    maxLength={12000}
+                    value={tplDraftBody}
+                    onChange={(e) => setTplDraftBody(e.target.value)}
+                    className={`${inputCls} font-sans leading-relaxed`}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTemplateEditorOpen(false);
+                      setEditingCustomTemplateId(null);
+                      setTplEditorError(null);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  {editingCustomTemplateId && (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveBatchCustomTemplate(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Save as New Copy
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSaveBatchCustomTemplate(false)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {editingCustomTemplateId ? 'Update Template' : 'Save Template'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               <div className="md:col-span-9">
@@ -1095,111 +1620,181 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   </select>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5 max-h-[280px] overflow-y-auto">
-                  {includeLetterhead ? (
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-2 pb-2"
-                      style={{ borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}` }}
-                    >
-                      <div className="shrink-0">
-                        {getEffectiveLetterheadLogoSrc(letterheadConfig) && !previewLogoError ? (
-                          <img
-                            src={getEffectiveLetterheadLogoSrc(letterheadConfig)}
-                            alt={`${letterheadConfig.firmName} Logo`}
-                            onError={() => setPreviewLogoError(true)}
-                            className="max-h-9 max-w-[130px] object-contain"
-                          />
-                        ) : (
-                          <span
-                            className="inline-block px-2 py-0.5 rounded text-white font-bold text-[10px]"
-                            style={{ backgroundColor: letterheadConfig.accentColor || '#790D16' }}
-                          >
-                            {getFirmMonogram(letterheadConfig.firmName)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-right leading-tight">
+                <div className="space-y-3 max-h-[340px] overflow-y-auto pr-0.5">
+                  {(() => {
+                    const samplePages = splitLetterBodyIntoPages(activeSampleLetter.rendered.body);
+                    const totalSamplePages = samplePages.length;
+                    const renderBatchSampleHeader = () =>
+                      includeLetterhead ? (
                         <div
-                          className="font-display font-bold text-xs"
-                          style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                          className="flex flex-wrap items-center justify-between gap-3 pb-2"
+                          style={{
+                            borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}`,
+                          }}
                         >
-                          {letterheadConfig.firmName}
-                        </div>
-                        {letterheadConfig.department && (
-                          <div className="text-[10px] font-semibold text-slate-700">
-                            {letterheadConfig.department}
+                          <div className="min-w-[180px] flex-1 text-left leading-tight space-y-0.5">
+                            <div
+                              className="font-display font-bold text-xs"
+                              style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                            >
+                              {letterheadConfig.firmName || 'WANG & PARTNERS PLT'}
+                            </div>
+                            {letterheadConfig.department?.trim() && (
+                              <div className="text-[10px] font-semibold text-slate-700">
+                                {letterheadConfig.department}
+                              </div>
+                            )}
+                            {letterheadConfig.tagline?.trim() && (
+                              <div className="text-[9.5px] text-slate-600">
+                                {letterheadConfig.tagline}
+                              </div>
+                            )}
+                            {letterheadConfig.address?.trim() && (
+                              <div className="text-[9.5px] text-slate-500">
+                                {letterheadConfig.address}
+                              </div>
+                            )}
+                            <div className="text-[9.5px] text-slate-500">
+                              {[
+                                letterheadConfig.phone?.trim()
+                                  ? `Tel: ${letterheadConfig.phone.trim()}`
+                                  : '',
+                                letterheadConfig.whatsapp?.trim()
+                                  ? `WhatsApp: ${letterheadConfig.whatsapp.trim()}`
+                                  : '',
+                                letterheadConfig.email?.trim(),
+                                letterheadConfig.website?.trim(),
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
                           </div>
-                        )}
-                        {letterheadConfig.address && (
-                          <div className="text-[9.5px] text-slate-500">
-                            {letterheadConfig.address}
+                          <div className="shrink-0 flex items-center justify-end max-w-full">
+                            {(() => {
+                              const previewLogoH = clampLetterheadLogoHeightPx(
+                                letterheadConfig.logoHeightPx
+                              );
+                              const logoSrc = getEffectiveLetterheadLogoSrc(letterheadConfig);
+                              if (logoSrc && !previewLogoError) {
+                                return (
+                                  <img
+                                    src={logoSrc}
+                                    alt={`${letterheadConfig.firmName} Logo`}
+                                    onError={() => setPreviewLogoError(true)}
+                                    style={{
+                                      height: `${previewLogoH}px`,
+                                      width: 'auto',
+                                      maxHeight: 'none',
+                                      maxWidth: '100%',
+                                    }}
+                                    className="object-contain block"
+                                  />
+                                );
+                              }
+                              return (
+                                <span
+                                  className="inline-flex items-center justify-center px-2.5 rounded text-white font-bold tracking-wider"
+                                  style={{
+                                    backgroundColor: letterheadConfig.accentColor || '#790D16',
+                                    height: `${previewLogoH}px`,
+                                    minWidth: `${Math.round(previewLogoH * 1.4)}px`,
+                                    fontSize: `${Math.round(Math.max(10, previewLogoH * 0.26))}px`,
+                                  }}
+                                >
+                                  {getFirmMonogram(letterheadConfig.firmName)}
+                                </span>
+                              );
+                            })()}
                           </div>
-                        )}
-                        <div className="text-[9.5px] text-slate-500">
-                          {[
-                            letterheadConfig.phone?.trim() ? `Tel: ${letterheadConfig.phone.trim()}` : '',
-                            letterheadConfig.whatsapp?.trim()
-                              ? `WhatsApp: ${letterheadConfig.whatsapp.trim()}`
-                              : '',
-                            letterheadConfig.email,
-                            letterheadConfig.website,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
                         </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="py-2 px-3 rounded border border-dashed border-slate-300 bg-slate-50 text-center text-[10px] text-slate-400">
-                      Pre-printed letterhead paper mode — digital header &amp; firm footer omitted
-                    </div>
-                  )}
+                      ) : (
+                        <div className="py-2 px-3 rounded border border-dashed border-slate-300 bg-slate-50 text-center text-[10px] text-slate-400">
+                          Pre-printed letterhead paper mode — digital header &amp; firm footer omitted
+                        </div>
+                      );
 
-                  <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-slate-200">
-                    <div className="whitespace-pre-line">
-                      <div className="font-bold text-slate-900">
-                        {activeSampleLetter.rendered.recipientName}
-                      </div>
-                      {activeSampleLetter.rendered.recipientAddress.trim() && (
-                        <div className="text-slate-500">
-                          {activeSampleLetter.rendered.recipientAddress}
-                        </div>
-                      )}
-                    </div>
-                    <div className="font-mono text-[10px] text-slate-600 text-right">
-                      <div>Ref: {activeSampleLetter.refNo}</div>
-                      <div>Date: {activeSampleLetter.payload.letterDateLabel}</div>
-                      <div>
-                        ID: {activeSampleLetter.client.clientId} · TIN:{' '}
-                        {activeSampleLetter.client.tin || '—'}
-                      </div>
-                      <div>
-                        FYE: {activeSampleLetter.payload.fye} · YA {activeSampleLetter.payload.ya}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="font-bold text-slate-900 uppercase">
-                    RE: {activeSampleLetter.rendered.subject}
-                  </div>
-                  <div className="whitespace-pre-wrap leading-relaxed text-slate-700">
-                    {activeSampleLetter.rendered.body}
-                  </div>
-                  {includeLetterhead && (
-                    <div
-                      className="pt-1.5 text-[9.5px] flex justify-between text-slate-500"
-                      style={{ borderTop: `1px solid ${letterheadConfig.accentColor || '#790D16'}` }}
-                    >
-                      <span
-                        className="font-semibold"
-                        style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                    return samplePages.map((pageBody, pageIdx) => (
+                      <div
+                        key={pageIdx}
+                        className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5"
                       >
-                        {[letterheadConfig.firmName, letterheadConfig.department]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                      <span>Ref: {activeSampleLetter.refNo} · Page 1 of 1</span>
-                    </div>
-                  )}
+                        {renderBatchSampleHeader()}
+
+                        {pageIdx === 0 ? (
+                          <>
+                            <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-slate-200">
+                              <div className="whitespace-pre-line">
+                                <div className="font-bold text-slate-900">
+                                  {activeSampleLetter.rendered.recipientName}
+                                </div>
+                                {activeSampleLetter.rendered.recipientAddress.trim() && (
+                                  <div className="text-slate-500">
+                                    {activeSampleLetter.rendered.recipientAddress}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-600 text-right">
+                                <div>Ref: {activeSampleLetter.refNo}</div>
+                                <div>Date: {activeSampleLetter.payload.letterDateLabel}</div>
+                                <div>
+                                  ID: {activeSampleLetter.client.clientId} · TIN:{' '}
+                                  {activeSampleLetter.client.tin || '—'}
+                                </div>
+                                <div>
+                                  FYE: {activeSampleLetter.payload.fye} · YA{' '}
+                                  {activeSampleLetter.payload.ya}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="font-bold text-slate-900 uppercase">
+                              RE: {activeSampleLetter.rendered.subject}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+                            <span>Our Ref: {activeSampleLetter.refNo}</span>
+                            <span>
+                              {activeSampleLetter.client.clientName} (YA{' '}
+                              {activeSampleLetter.payload.ya})
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="whitespace-pre-wrap leading-relaxed text-slate-700">
+                          {pageBody}
+                        </div>
+
+                        {includeLetterhead ? (
+                          <div
+                            className="pt-1.5 text-[9.5px] flex justify-between text-slate-500"
+                            style={{
+                              borderTop: `1px solid ${letterheadConfig.accentColor || '#790D16'}`,
+                            }}
+                          >
+                            <span
+                              className="font-semibold"
+                              style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                            >
+                              {[letterheadConfig.firmName, letterheadConfig.department]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                            <span>
+                              Ref: {activeSampleLetter.refNo} · Private &amp; Confidential · Page{' '}
+                              {pageIdx + 1} of {totalSamplePages}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="pt-1.5 text-[9.5px] flex justify-between text-slate-400">
+                            <span>Ref: {activeSampleLetter.refNo}</span>
+                            <span>
+                              Page {pageIdx + 1} of {totalSamplePages}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ));
+                  })()}
                 </div>
               </div>
             )}

@@ -10,12 +10,16 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  clampLetterheadLogoHeightPx,
   convertLogoFileToBase64DataUrl,
   FirmLetterheadConfig,
   getEffectiveLetterheadLogoSrc,
   getFirmMonogram,
   isBase64DataImageUrl,
+  LETTERHEAD_LOGO_SIZE_PRESETS,
   loadFirmLetterheadConfig,
+  MAX_LETTERHEAD_LOGO_HEIGHT_PX,
+  MIN_LETTERHEAD_LOGO_HEIGHT_PX,
   resetFirmLetterheadConfig,
   saveFirmLetterheadConfig,
 } from './letterTemplates';
@@ -52,6 +56,12 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
 
   const logoSrc = getEffectiveLetterheadLogoSrc(config);
   const hasEmbeddedDataLogo = isBase64DataImageUrl(logoSrc);
+  const logoHeightPx = clampLetterheadLogoHeightPx(config.logoHeightPx);
+  const [sizeInput, setSizeInput] = useState<string>(String(logoHeightPx));
+
+  useEffect(() => {
+    setSizeInput(String(logoHeightPx));
+  }, [logoHeightPx]);
 
   // Silently check whether a remote logo URL can be converted to base64 for PDF embedding.
   // If CORS blocks canvas/fetch, display a clear 1-click prompt to upload a local PNG/JPG.
@@ -200,29 +210,164 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
         </button>
       </div>
 
+      {/* Compact Logo Size Control (always accessible when letterhead is enabled) */}
+      {includeLetterhead && (
+        <div className="px-3 py-1.5 border-t border-slate-200/80 bg-white flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-600">Logo Size</span>
+            <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5">
+              {LETTERHEAD_LOGO_SIZE_PRESETS.map((preset) => {
+                const isActive = logoHeightPx === preset.px;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => updateField('logoHeightPx', preset.px)}
+                    className={`px-2 py-0.5 text-[10.5px] font-medium rounded transition-colors disabled:opacity-50 ${
+                      isActive
+                        ? 'bg-teal-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-1 min-w-[180px] max-w-[300px]">
+            <input
+              type="range"
+              aria-label="Logo Height Slider"
+              disabled={disabled}
+              min={MIN_LETTERHEAD_LOGO_HEIGHT_PX}
+              max={MAX_LETTERHEAD_LOGO_HEIGHT_PX}
+              step={1}
+              value={logoHeightPx}
+              onChange={(e) =>
+                updateField('logoHeightPx', clampLetterheadLogoHeightPx(Number(e.target.value)))
+              }
+              className="flex-1 h-1.5 accent-teal-700 cursor-pointer disabled:opacity-50"
+            />
+            <div className="inline-flex items-center border border-slate-200 rounded bg-white overflow-hidden">
+              <input
+                type="number"
+                aria-label="Logo Height in Pixels"
+                disabled={disabled}
+                min={MIN_LETTERHEAD_LOGO_HEIGHT_PX}
+                max={MAX_LETTERHEAD_LOGO_HEIGHT_PX}
+                step={1}
+                value={sizeInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setSizeInput(raw);
+                  const num = Number(raw);
+                  if (
+                    raw.trim() !== '' &&
+                    Number.isFinite(num) &&
+                    num >= MIN_LETTERHEAD_LOGO_HEIGHT_PX &&
+                    num <= MAX_LETTERHEAD_LOGO_HEIGHT_PX
+                  ) {
+                    updateField('logoHeightPx', Math.round(num));
+                  }
+                }}
+                onBlur={() => {
+                  const num = Number(sizeInput);
+                  const clamped = clampLetterheadLogoHeightPx(
+                    sizeInput.trim() === '' || Number.isNaN(num) ? logoHeightPx : num
+                  );
+                  setSizeInput(String(clamped));
+                  if (clamped !== logoHeightPx) {
+                    updateField('logoHeightPx', clamped);
+                  }
+                }}
+                className="w-12 px-1.5 py-0.5 text-[11px] font-mono text-right text-slate-800 focus:outline-none disabled:bg-slate-50"
+              />
+              <span className="px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-slate-50 border-l border-slate-200">
+                px
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Collapsible Firm Letterhead Editor */}
       {expanded && (
         <div className="p-3 border-t border-slate-200 space-y-3 bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="h-11 w-28 rounded border border-slate-200 bg-slate-50 flex items-center justify-center p-1 overflow-hidden shrink-0">
+          {/* Live Left-Text / Right-Logo Letterhead Preview */}
+          <div className="rounded-md border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
+            <div
+              className="bg-white rounded border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-4"
+              style={{ borderBottom: `2px solid ${config.accentColor || '#790D16'}` }}
+            >
+              <div className="min-w-[200px] flex-1 text-left space-y-0.5">
+                <div
+                  className="font-display font-bold text-sm tracking-tight"
+                  style={{ color: config.accentColor || '#790D16' }}
+                >
+                  {config.firmName || 'WANG & PARTNERS PLT'}
+                </div>
+                {config.department?.trim() && (
+                  <div className="text-[11px] font-semibold text-slate-800">
+                    {config.department}
+                  </div>
+                )}
+                {config.tagline?.trim() && (
+                  <div className="text-[10px] text-slate-500">{config.tagline}</div>
+                )}
+                {config.address?.trim() && (
+                  <div className="text-[10px] text-slate-500">{config.address}</div>
+                )}
+                {(config.phone?.trim() || config.whatsapp?.trim()) && (
+                  <div className="text-[10px] text-slate-500">
+                    {[
+                      config.phone?.trim() ? `Tel: ${config.phone.trim()}` : '',
+                      config.whatsapp?.trim() ? `WhatsApp: ${config.whatsapp.trim()}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                )}
+                {(config.email?.trim() || config.website?.trim()) && (
+                  <div className="text-[10px] text-slate-500">
+                    {[config.email?.trim(), config.website?.trim()].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 flex items-center justify-end max-w-full">
                 {logoSrc && !logoLoadError ? (
                   <img
                     src={logoSrc}
                     alt={`${config.firmName} Logo`}
                     onError={() => setLogoLoadError(true)}
-                    className="max-h-full max-w-full object-contain"
+                    style={{
+                      height: `${logoHeightPx}px`,
+                      width: 'auto',
+                      maxHeight: 'none',
+                      maxWidth: '100%',
+                    }}
+                    className="object-contain block"
                   />
                 ) : (
                   <span
-                    className="font-display font-bold text-xs tracking-wider"
-                    style={{ color: config.accentColor || '#790D16' }}
+                    className="inline-flex items-center justify-center px-3 rounded font-display font-bold text-white tracking-wider"
+                    style={{
+                      backgroundColor: config.accentColor || '#790D16',
+                      height: `${logoHeightPx}px`,
+                      minWidth: `${Math.round(logoHeightPx * 1.45)}px`,
+                      fontSize: `${Math.round(Math.max(11, logoHeightPx * 0.28))}px`,
+                    }}
                   >
                     {getFirmMonogram(config.firmName)}
                   </span>
                 )}
               </div>
+            </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -246,21 +391,21 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                     </button>
                   )}
                 </div>
-                <p className="text-[10px] text-slate-500 leading-snug max-w-md">
+                <p className="text-[10px] text-slate-500 leading-snug max-w-xl">
                   Uploaded PNG/JPG/WEBP/SVG logos (or pasted data URLs) are converted to base64 and embedded directly into exported PDFs. Remote logo URLs blocked by browser CORS fall back to the firm monogram badge unless a local PNG/JPG is uploaded here.
                 </p>
               </div>
-            </div>
 
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={handleResetDefaults}
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Reset Defaults
-            </button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={handleResetDefaults}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Defaults
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">

@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import {
   ClientRecord,
   CorrespondenceCategory,
@@ -10,12 +11,32 @@ import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 // =============================================================================
 // Shared Firm Letterhead Configuration (No Firestore Queries — Local Preference)
 // =============================================================================
+export const MIN_LETTERHEAD_LOGO_HEIGHT_PX = 36;
+export const MAX_LETTERHEAD_LOGO_HEIGHT_PX = 110;
+export const DEFAULT_LETTERHEAD_LOGO_HEIGHT_PX = 56;
+
+export const LETTERHEAD_LOGO_SIZE_PRESETS = [
+  { label: 'Small', px: 44 },
+  { label: 'Medium', px: 64 },
+  { label: 'Large', px: 96 },
+] as const;
+
+export function clampLetterheadLogoHeightPx(value?: number | null): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_LETTERHEAD_LOGO_HEIGHT_PX;
+  }
+  return Math.round(
+    Math.min(MAX_LETTERHEAD_LOGO_HEIGHT_PX, Math.max(MIN_LETTERHEAD_LOGO_HEIGHT_PX, value))
+  );
+}
+
 export interface FirmLetterheadConfig {
   firmName: string;
   department: string;
   tagline: string;
   logoUrl: string;
   uploadedLogoDataUrl: string;
+  logoHeightPx: number;
   address: string;
   phone: string;
   whatsapp: string;
@@ -30,6 +51,7 @@ export const DEFAULT_FIRM_LETTERHEAD: FirmLetterheadConfig = {
   tagline: 'Licensed Tax Agents & Corporate Tax Advisory (Malaysia)',
   logoUrl: 'https://tjwang.com.my/assets/TJW-Logo-50thAnniversary.png',
   uploadedLogoDataUrl: '',
+  logoHeightPx: DEFAULT_LETTERHEAD_LOGO_HEIGHT_PX,
   address: 'No 24, Jalan Sulam, Taman Sentosa, 80150 Johor Bahru, Johor.',
   phone: '',
   whatsapp: '+6010-941 3963',
@@ -90,6 +112,7 @@ function normalizeLoadedLetterhead(parsed: Partial<FirmLetterheadConfig>): FirmL
       parsed.uploadedLogoDataUrl.trim().startsWith('data:image/')
         ? parsed.uploadedLogoDataUrl.trim()
         : '',
+    logoHeightPx: clampLetterheadLogoHeightPx(parsed.logoHeightPx),
     address: migratedAddress,
     phone: migratedPhone,
     whatsapp: migratedWhatsapp,
@@ -125,6 +148,7 @@ export function loadFirmLetterheadConfig(): FirmLetterheadConfig {
 export function saveFirmLetterheadConfig(config: FirmLetterheadConfig): void {
   const clean: FirmLetterheadConfig = {
     ...config,
+    logoHeightPx: clampLetterheadLogoHeightPx(config.logoHeightPx),
     uploadedLogoDataUrl:
       config.uploadedLogoDataUrl && config.uploadedLogoDataUrl.trim().startsWith('data:image/')
         ? config.uploadedLogoDataUrl.trim()
@@ -211,8 +235,8 @@ export async function convertLogoFileToBase64DataUrl(file: File): Promise<string
             reject(new Error('Invalid image dimensions'));
             return;
           }
-          const maxW = 640;
-          const maxH = 240;
+          const maxW = 960;
+          const maxH = 360;
           const scale = Math.min(1, maxW / naturalW, maxH / naturalH);
           const targetW = Math.max(1, Math.round(naturalW * scale));
           const targetH = Math.max(1, Math.round(naturalH * scale));
@@ -304,17 +328,34 @@ export interface LetterTemplateSpec {
   key: string;
   name: string;
   shortLabel: string;
-  group: 'CP204 & Compliance' | 'LHDN Audit & Appeal' | 'Client Engagement & Handover';
+  group:
+    | 'Saved Custom Templates'
+    | 'CP204 & Compliance'
+    | 'LHDN Audit & Appeal'
+    | 'Client Engagement & Handover';
   description: string;
   defaultCategory: CorrespondenceCategory;
   defaultLetterType: CorrespondenceLetterType;
   badgeColor: string;
+  isCustom?: boolean;
   build: (ctx: LetterTemplateContext) => {
     recipientName: string;
     recipientAddress: string;
     subject: string;
     body: string;
   };
+}
+
+export interface SavedCustomLetterTemplate {
+  id: string;
+  name: string;
+  description: string;
+  subject: string;
+  body: string;
+  defaultCategory: CorrespondenceCategory;
+  defaultLetterType: CorrespondenceLetterType;
+  createdAt: string;
+  updatedAt: string;
 }
 
 const MONTH_FULL_NAMES = [
@@ -388,7 +429,7 @@ export function stripLegacyAddressPlaceholder(addr?: string | null): string {
   return trimmed;
 }
 
-function getClientAddress(client: ClientRecord | null): string {
+export function getClientAddressForLetter(client: ClientRecord | null): string {
   if (!client) return '';
   return (
     stripLegacyAddressPlaceholder(client.correspondenceAddress) ||
@@ -397,11 +438,289 @@ function getClientAddress(client: ClientRecord | null): string {
   );
 }
 
+export function getDefaultRecipientNameForClient(client: ClientRecord | null): string {
+  if (!client) return '';
+  if (client.category === 'Individual') {
+    return (client.clientName || '').trim();
+  }
+  return `The Board of Directors\n${(client.clientName || '').trim()}`;
+}
+
+function getClientAddress(client: ClientRecord | null): string {
+  return getClientAddressForLetter(client);
+}
+
 function getClientSalutation(client: ClientRecord | null): string {
   const contact = (client?.contactPerson || '').trim();
   if (contact) return `Dear ${contact},`;
   if (client?.category === 'Individual') return `Dear ${client.clientName},`;
   return 'Dear Sir / Madam,';
+}
+
+export const LETTER_PAGE_BREAK_MARKER = '---PAGE BREAK---';
+const LETTER_PAGE_BREAK_LINE_REGEX = /^\s*-{3,}\s*PAGE\s*BREAK\s*-{3,}\s*$/i;
+
+export function isLetterPageBreakLine(line: string): boolean {
+  return LETTER_PAGE_BREAK_LINE_REGEX.test(line);
+}
+
+/**
+ * Splits a letter body into explicit pages wherever "---PAGE BREAK---"
+ * (case-insensitive) appears on its own line.
+ */
+export function splitLetterBodyIntoPages(rawBody?: string | null): string[] {
+  const normalized = (rawBody || '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  const pages: string[][] = [[]];
+
+  for (const line of lines) {
+    if (LETTER_PAGE_BREAK_LINE_REGEX.test(line)) {
+      pages.push([]);
+    } else {
+      pages[pages.length - 1].push(line);
+    }
+  }
+
+  return pages.map((pageLines, idx) => {
+    let start = 0;
+    let end = pageLines.length;
+    // Trim leading blank lines on continuation pages so Page 2+ starts cleanly below the header
+    if (idx > 0) {
+      while (start < end && !pageLines[start].trim()) start += 1;
+    }
+    while (end > start && !pageLines[end - 1].trim()) end -= 1;
+    return pageLines.slice(start, end).join('\n');
+  });
+}
+
+export const LETTER_PLACEHOLDER_TOKENS = [
+  { token: '{{clientName}}', label: 'Client Name' },
+  { token: '{{clientId}}', label: 'Client ID' },
+  { token: '{{tin}}', label: 'TIN' },
+  { token: '{{fye}}', label: 'FYE' },
+  { token: '{{ya}}', label: 'YA' },
+  { token: '{{date}}', label: 'Date' },
+  { token: '{{pic}}', label: 'PIC' },
+] as const;
+
+export interface LetterPlaceholderValues {
+  client: ClientRecord | null;
+  fallbackFye?: string | null;
+  ya?: string | null;
+  letterDateIso?: string | null;
+  pic?: string | null;
+}
+
+function resolveClientTokens(
+  client: ClientRecord | null,
+  fallbackFye?: string | null
+): {
+  clientName: string;
+  clientId: string;
+  tin: string;
+  companyNo: string;
+  fyeDisplay: string;
+} {
+  if (!client) {
+    return {
+      clientName: '[Client Name]',
+      clientId: '[Client ID]',
+      tin: '[TIN / Tax Ref No.]',
+      companyNo: '[SSM / Reg. No.]',
+      fyeDisplay: fallbackFye?.trim() ? formatClientFyeDisplay(fallbackFye) : '[FYE]',
+    };
+  }
+  const fyeRaw = (client.fye || '').trim() || (fallbackFye || '').trim();
+  return {
+    clientName: (client.clientName || '').trim() || 'N/A',
+    clientId: (client.clientId || '').trim() || 'N/A',
+    tin: (client.tin || '').trim() || 'N/A',
+    companyNo: (client.companyNo || '').trim() || 'N/A',
+    fyeDisplay: fyeRaw ? formatClientFyeDisplay(fyeRaw) : 'N/A',
+  };
+}
+
+export function hasLetterPlaceholders(text?: string | null): boolean {
+  if (!text) return false;
+  return (
+    /\{\{\s*(clientName|clientId|tin|companyNo|fye|ya|date|pic)\s*\}\}/i.test(text) ||
+    /\[(Client Name|Client ID|TIN \/ Tax Ref No\.|SSM \/ Reg\. No\.|FYE)\]/i.test(text)
+  );
+}
+
+export function replaceLetterPlaceholdersInText(
+  text: string,
+  values: LetterPlaceholderValues
+): string {
+  if (!text) return text;
+  const { client, fallbackFye, ya, letterDateIso, pic } = values;
+  let result = text;
+
+  if (client) {
+    const tokens = resolveClientTokens(client, fallbackFye);
+    result = result
+      .replace(/\{\{\s*clientName\s*\}\}/gi, tokens.clientName)
+      .replace(/\{\{\s*clientId\s*\}\}/gi, tokens.clientId)
+      .replace(/\{\{\s*tin\s*\}\}/gi, tokens.tin)
+      .replace(/\{\{\s*companyNo\s*\}\}/gi, tokens.companyNo)
+      .replace(/\{\{\s*fye\s*\}\}/gi, tokens.fyeDisplay)
+      .replace(/\[Client Name\]/gi, tokens.clientName)
+      .replace(/\[Client ID\]/gi, tokens.clientId)
+      .replace(/\[TIN \/ Tax Ref No\.\]/gi, tokens.tin)
+      .replace(/\[SSM \/ Reg\. No\.\]/gi, tokens.companyNo)
+      .replace(/\[FYE\]/gi, tokens.fyeDisplay);
+  }
+
+  const yaVal = (ya || '').trim();
+  if (yaVal) {
+    result = result.replace(/\{\{\s*ya\s*\}\}/gi, yaVal);
+  }
+  const dateVal = letterDateIso?.trim() ? formatDateDDMMYYYY(letterDateIso) : '';
+  if (dateVal) {
+    result = result.replace(/\{\{\s*date\s*\}\}/gi, dateVal);
+  }
+  const picVal = (pic || client?.taxPic || '').trim();
+  if (picVal) {
+    result = result.replace(/\{\{\s*pic\s*\}\}/gi, picVal);
+  }
+
+  return result;
+}
+
+export function replaceClientPlaceholdersInText(
+  text: string,
+  client: ClientRecord | null,
+  fallbackFye?: string | null
+): string {
+  return replaceLetterPlaceholdersInText(text, { client, fallbackFye });
+}
+
+function stripRtfToPlainText(rtf: string): string {
+  return rtf
+    .replace(/\r\n?/g, '\n')
+    .replace(/\{\\\*?[^{}]*\}/g, '')
+    .replace(/\\par[d]?/g, '\n')
+    .replace(/\\line\b/g, '\n')
+    .replace(/\\tab\b/g, '\t')
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\[a-z]+-?\d* ?/gi, '')
+    .replace(/[{}]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function stripHtmlToPlainText(html: string): string {
+  const prepared = html
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n');
+  if (typeof DOMParser !== 'undefined') {
+    const parsed = new DOMParser().parseFromString(prepared, 'text/html');
+    const txt = parsed.body?.textContent || '';
+    return txt.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  return prepared
+    .replace(/<[^>]+>/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Extracts plain text locally in the browser from .txt, .md, .csv, .rtf, .html,
+ * or .docx files without uploading anything to cloud storage or Firestore.
+ */
+export async function extractTextFromLocalLetterFile(file: File): Promise<string> {
+  const name = (file.name || '').toLowerCase();
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+
+  if (ext === '.docx') {
+    const buffer = await file.arrayBuffer();
+    const zip = await JSZip.loadAsync(buffer);
+    const docXmlFile = zip.file('word/document.xml');
+    if (!docXmlFile) {
+      throw new Error('Could not read document text from this .docx file.');
+    }
+    const xmlStr = await docXmlFile.async('string');
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
+    const paragraphs = Array.from(xmlDoc.getElementsByTagName('w:p'));
+    const lines: string[] = [];
+
+    for (const p of paragraphs) {
+      let line = '';
+      const walk = (node: Node) => {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const el = node as Element;
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'w:t') {
+            line += el.textContent || '';
+            return;
+          }
+          if (tag === 'w:tab') {
+            line += '  ';
+            return;
+          }
+          if (tag === 'w:br') {
+            const brType = (el.getAttribute('w:type') || el.getAttribute('type') || '').toLowerCase();
+            if (brType === 'page') {
+              line += `\n${LETTER_PAGE_BREAK_MARKER}\n`;
+            } else {
+              line += '\n';
+            }
+            return;
+          }
+          if (tag === 'w:cr') {
+            line += '\n';
+            return;
+          }
+        }
+        node.childNodes.forEach(walk);
+      };
+      walk(p);
+      lines.push(line.replace(/\s+$/g, ''));
+    }
+
+    const extracted = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!extracted) {
+      throw new Error('No extractable text was found in this .docx file.');
+    }
+    return extracted.slice(0, 12000);
+  }
+
+  const rawText = await file.text();
+  if (!rawText || !rawText.trim()) {
+    throw new Error('The selected file appears to be empty.');
+  }
+
+  // Guard against binary files (e.g., PDF/legacy .doc) accidentally chosen
+  const sample = rawText.slice(0, 2000);
+  let nonPrintable = 0;
+  for (let i = 0; i < sample.length; i += 1) {
+    const code = sample.charCodeAt(i);
+    if (code === 0 || (code < 9 && code > 0) || (code > 13 && code < 32)) {
+      nonPrintable += 1;
+    }
+  }
+  if (nonPrintable > 20) {
+    throw new Error(
+      'This file format cannot be read as plain text. Please upload a .txt, .md, .docx, .rtf, or .html file, or paste your text directly.'
+    );
+  }
+
+  let cleaned = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (ext === '.rtf' || cleaned.trimStart().startsWith('{\\rtf')) {
+    cleaned = stripRtfToPlainText(cleaned);
+  } else if (ext === '.html' || ext === '.htm' || /<(html|body|p|div)\b/i.test(cleaned.slice(0, 400))) {
+    cleaned = stripHtmlToPlainText(cleaned);
+  }
+
+  const finalText = cleaned.trim();
+  if (!finalText) {
+    throw new Error('No readable text content found in the selected file.');
+  }
+  return finalText.slice(0, 12000);
 }
 
 export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
@@ -416,10 +735,10 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Reminder',
     badgeColor: '#0F766E',
     build: ({ client, cp204Record, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(
+        client,
+        cp204Record?.fye
+      );
       const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
       const origEst =
@@ -473,10 +792,10 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Reminder',
     badgeColor: '#0D9488',
     build: ({ client, cp204Record, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(
+        client,
+        cp204Record?.fye
+      );
       const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
       const origEst =
@@ -538,10 +857,7 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Reminder',
     badgeColor: '#0369A1',
     build: ({ client, job, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(client, job?.fye);
       const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
       const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
       const periodLine = periodLabel?.trim() ? ` (${periodLabel.trim()})` : '';
@@ -590,10 +906,10 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Reminder',
     badgeColor: '#B45309',
     build: ({ client, cp204Record, ya, pic, letterDateIso, periodLabel, commonRemarks }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(
+        client,
+        cp204Record?.fye
+      );
       const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
       const periodLine = periodLabel?.trim() ? ` (${periodLabel.trim()})` : '';
@@ -639,10 +955,10 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Reminder',
     badgeColor: '#0F766E',
     build: ({ client, cp204Record, ya, pic, letterDateIso, commonRemarks }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || cp204Record?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(
+        client,
+        cp204Record?.fye
+      );
       const yaDisplay = ya || cp204Record?.ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
       const origEst =
@@ -702,11 +1018,10 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Audit',
     badgeColor: '#B91C1C',
     build: ({ client, job, ya, pic, letterDateIso }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const { clientName, clientId, companyNo, tin, fyeDisplay } = resolveClientTokens(
+        client,
+        job?.fye
+      );
       const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
       const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
       const lhdnRef = (job?.letterRefNo || '').trim() || '[LHDN Letter Reference No.]';
@@ -753,11 +1068,10 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Appeal',
     badgeColor: '#C2410C',
     build: ({ client, job, ya, pic, letterDateIso }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const { clientName, clientId, companyNo, tin, fyeDisplay } = resolveClientTokens(
+        client,
+        job?.fye
+      );
       const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
       const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
       const lhdnRef = (job?.letterRefNo || '').trim() || '[Notice of Assessment / Form J / JA Ref No.]';
@@ -798,11 +1112,7 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Notice',
     badgeColor: '#0369A1',
     build: ({ client, ya, pic, letterDateIso }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye);
+      const { clientName, clientId, companyNo, tin, fyeDisplay } = resolveClientTokens(client);
       const yaDisplay = ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
 
@@ -848,10 +1158,7 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Query',
     badgeColor: '#B45309',
     build: ({ client, job, ya, pic, letterDateIso }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye || job?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(client, job?.fye);
       const yaDisplay = ya || job?.ya || String(new Date().getFullYear());
       const picDisplay = pic || job?.taxPic || client?.taxPic || 'Tax Department';
       const origDeadline = job?.finalApplicableDeadline
@@ -895,11 +1202,7 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Other',
     badgeColor: '#64748B',
     build: ({ client, ya, pic, letterDateIso }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const companyNo = (client?.companyNo || '').trim() || '[SSM / Reg. No.]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye);
+      const { clientName, clientId, companyNo, tin, fyeDisplay } = resolveClientTokens(client);
       const yaDisplay = ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
 
@@ -940,10 +1243,7 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
     defaultLetterType: 'Other',
     badgeColor: '#475569',
     build: ({ client, ya, pic, letterDateIso }) => {
-      const clientName = client?.clientName || '[Client Name]';
-      const clientId = client?.clientId || '[Client ID]';
-      const tin = (client?.tin || '').trim() || '[TIN / Tax Ref No.]';
-      const fyeDisplay = formatClientFyeDisplay(client?.fye);
+      const { clientName, clientId, tin, fyeDisplay } = resolveClientTokens(client);
       const yaDisplay = ya || String(new Date().getFullYear());
       const picDisplay = pic || client?.taxPic || 'Tax Department';
 
@@ -969,7 +1269,260 @@ export const LETTER_TEMPLATES: LetterTemplateSpec[] = [
   },
 ];
 
-export function getLetterTemplateByKey(key?: string | null): LetterTemplateSpec | undefined {
+export function isBuiltInLetterTemplateKey(key?: string | null): boolean {
+  if (!key) return false;
+  return LETTER_TEMPLATES.some((t) => t.key === key);
+}
+
+// =============================================================================
+// Reusable Custom / Imported Letter Templates (Local Browser & In-Memory Store)
+// Zero extra Firestore queries; built-in LETTER_TEMPLATES remain protected.
+// =============================================================================
+const CUSTOM_LETTER_TEMPLATES_STORAGE_KEY = 'tpms_custom_letter_templates_v1';
+let inMemoryCustomTemplatesCache: SavedCustomLetterTemplate[] | null = null;
+
+function normalizeSavedCustomTemplate(
+  raw: Partial<SavedCustomLetterTemplate>
+): SavedCustomLetterTemplate | null {
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  const body = typeof raw.body === 'string' ? raw.body : '';
+  if (!id || !name || !body.trim() || isBuiltInLetterTemplateKey(id)) {
+    return null;
+  }
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    name: name.slice(0, 100),
+    description:
+      typeof raw.description === 'string' && raw.description.trim()
+        ? raw.description.trim().slice(0, 220)
+        : 'Reusable custom letter template.',
+    subject:
+      typeof raw.subject === 'string' && raw.subject.trim()
+        ? raw.subject.trim().slice(0, 200)
+        : name.toUpperCase().slice(0, 200),
+    body: body.slice(0, 12000),
+    defaultCategory: raw.defaultCategory || 'Client',
+    defaultLetterType: raw.defaultLetterType || 'Reminder',
+    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : nowIso,
+    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : nowIso,
+  };
+}
+
+function persistCustomTemplatesCache(list: SavedCustomLetterTemplate[]): void {
+  inMemoryCustomTemplatesCache = list;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CUSTOM_LETTER_TEMPLATES_STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // Keep in-memory cache active even if localStorage quota is constrained
+  }
+}
+
+export function loadCustomLetterTemplates(): SavedCustomLetterTemplate[] {
+  if (inMemoryCustomTemplatesCache) {
+    return inMemoryCustomTemplatesCache.map((t) => ({ ...t }));
+  }
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return [];
+    }
+    const raw = window.localStorage.getItem(CUSTOM_LETTER_TEMPLATES_STORAGE_KEY);
+    if (!raw) {
+      inMemoryCustomTemplatesCache = [];
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      inMemoryCustomTemplatesCache = [];
+      return [];
+    }
+    const normalized = parsed
+      .map((item) => normalizeSavedCustomTemplate(item as Partial<SavedCustomLetterTemplate>))
+      .filter((item): item is SavedCustomLetterTemplate => item !== null)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    inMemoryCustomTemplatesCache = normalized;
+    return normalized.map((t) => ({ ...t }));
+  } catch {
+    return [];
+  }
+}
+
+export interface SaveCustomLetterTemplateInput {
+  id?: string;
+  name: string;
+  description?: string;
+  subject: string;
+  body: string;
+  defaultCategory?: CorrespondenceCategory;
+  defaultLetterType?: CorrespondenceLetterType;
+}
+
+export function saveCustomLetterTemplate(input: SaveCustomLetterTemplateInput): {
+  saved: SavedCustomLetterTemplate;
+  all: SavedCustomLetterTemplate[];
+} {
+  const cleanName = input.name.trim();
+  const cleanSubject = input.subject.trim();
+  const cleanBody = input.body.trim();
+  if (!cleanName) {
+    throw new Error('Template Name is required.');
+  }
+  if (!cleanSubject) {
+    throw new Error('Template Subject is required.');
+  }
+  if (!cleanBody) {
+    throw new Error('Template Body cannot be empty.');
+  }
+
+  const existingList = loadCustomLetterTemplates();
+  const nowIso = new Date().toISOString();
+
+  // Protect built-in standard templates: never allow saving under a built-in key
+  const requestedId = (input.id || '').trim();
+  const canUpdateExisting =
+    Boolean(requestedId) &&
+    !isBuiltInLetterTemplateKey(requestedId) &&
+    existingList.some((t) => t.id === requestedId);
+
+  const existingRecord = canUpdateExisting
+    ? existingList.find((t) => t.id === requestedId) || null
+    : null;
+
+  const targetId = existingRecord
+    ? existingRecord.id
+    : `custom_tpl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const saved: SavedCustomLetterTemplate = {
+    id: targetId,
+    name: cleanName.slice(0, 100),
+    description:
+      (input.description || '').trim().slice(0, 220) || 'Reusable custom letter template.',
+    subject: cleanSubject.slice(0, 200),
+    body: input.body.slice(0, 12000),
+    defaultCategory: input.defaultCategory || existingRecord?.defaultCategory || 'Client',
+    defaultLetterType: input.defaultLetterType || existingRecord?.defaultLetterType || 'Reminder',
+    createdAt: existingRecord?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  const nextList = [saved, ...existingList.filter((t) => t.id !== targetId)];
+  persistCustomTemplatesCache(nextList);
+  return {
+    saved: { ...saved },
+    all: nextList.map((t) => ({ ...t })),
+  };
+}
+
+export function deleteCustomLetterTemplate(id: string): SavedCustomLetterTemplate[] {
+  const cleanId = (id || '').trim();
+  const existingList = loadCustomLetterTemplates();
+  // Protect built-in templates from deletion
+  if (!cleanId || isBuiltInLetterTemplateKey(cleanId)) {
+    return existingList;
+  }
+  const nextList = existingList.filter((t) => t.id !== cleanId);
+  persistCustomTemplatesCache(nextList);
+  return nextList.map((t) => ({ ...t }));
+}
+
+export function customTemplateToSpec(tpl: SavedCustomLetterTemplate): LetterTemplateSpec {
+  return {
+    key: tpl.id,
+    name: tpl.name,
+    shortLabel: tpl.name.length > 34 ? `${tpl.name.slice(0, 31)}...` : tpl.name,
+    group: 'Saved Custom Templates',
+    description: tpl.description || 'Saved custom template.',
+    defaultCategory: tpl.defaultCategory || 'Client',
+    defaultLetterType: tpl.defaultLetterType || 'Reminder',
+    badgeColor: '#0F766E',
+    isCustom: true,
+    build: ({ client, job, cp204Record, ya, pic, letterDateIso, commonRemarks }) => {
+      const placeholderValues: LetterPlaceholderValues = {
+        client,
+        fallbackFye: cp204Record?.fye || job?.fye,
+        ya,
+        letterDateIso,
+        pic: pic || job?.taxPic || client?.taxPic || '',
+      };
+
+      const recipientName = client
+        ? getDefaultRecipientNameForClient(client)
+        : 'The Board of Directors\n{{clientName}}';
+      const recipientAddress = getClientAddressForLetter(client);
+      const subject = replaceLetterPlaceholdersInText(tpl.subject, placeholderValues);
+      let body = replaceLetterPlaceholdersInText(tpl.body, placeholderValues);
+
+      if (commonRemarks?.trim()) {
+        const resolvedNote = replaceLetterPlaceholdersInText(
+          commonRemarks.trim(),
+          placeholderValues
+        );
+        body = `${body.trimEnd()}\n\nAdditional Note: ${resolvedNote}`;
+      }
+
+      return {
+        recipientName,
+        recipientAddress,
+        subject,
+        body,
+      };
+    },
+  };
+}
+
+export function extractRawTemplateForCloning(builtIn: LetterTemplateSpec): {
+  name: string;
+  description: string;
+  subject: string;
+  body: string;
+  defaultCategory: CorrespondenceCategory;
+  defaultLetterType: CorrespondenceLetterType;
+} {
+  const sentinelDateIso = '1999-12-31';
+  const rendered = builtIn.build({
+    client: null,
+    job: null,
+    cp204Record: null,
+    ya: '{{ya}}',
+    pic: '{{pic}}',
+    letterDateIso: sentinelDateIso,
+    referenceNo: '',
+  });
+
+  const toReusableTokens = (text: string): string =>
+    text
+      .replace(/\[Client Name\]/gi, '{{clientName}}')
+      .replace(/\[Client ID\]/gi, '{{clientId}}')
+      .replace(/\[TIN \/ Tax Ref No\.\]/gi, '{{tin}}')
+      .replace(/\[SSM \/ Reg\. No\.\]/gi, '{{companyNo}}')
+      .replace(/\[FYE\]/gi, '{{fye}}')
+      .replace(/31\/12\/1999/g, '{{date}}');
+
+  return {
+    name: `${builtIn.shortLabel || builtIn.name} (Custom)`,
+    description: builtIn.description,
+    subject: toReusableTokens(rendered.subject),
+    body: toReusableTokens(rendered.body),
+    defaultCategory: builtIn.defaultCategory,
+    defaultLetterType: builtIn.defaultLetterType,
+  };
+}
+
+export function findLetterTemplateByKey(
+  key?: string | null,
+  customTemplates?: SavedCustomLetterTemplate[]
+): LetterTemplateSpec | undefined {
   if (!key) return undefined;
-  return LETTER_TEMPLATES.find((t) => t.key === key);
+  const builtIn = LETTER_TEMPLATES.find((t) => t.key === key);
+  if (builtIn) return builtIn;
+  const pool = customTemplates ?? loadCustomLetterTemplates();
+  const matchedCustom = pool.find((t) => t.id === key);
+  return matchedCustom ? customTemplateToSpec(matchedCustom) : undefined;
+}
+
+export function getLetterTemplateByKey(key?: string | null): LetterTemplateSpec | undefined {
+  return findLetterTemplateByKey(key);
 }
