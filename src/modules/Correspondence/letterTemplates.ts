@@ -496,7 +496,10 @@ function getClientSalutation(client: ClientRecord | null): string {
 }
 
 export const LETTER_PAGE_BREAK_MARKER = '---PAGE BREAK---';
-const LETTER_PAGE_BREAK_LINE_REGEX = /^\s*-{3,}\s*PAGE\s*BREAK\s*-{3,}\s*$/i;
+const LETTER_PAGE_BREAK_LINE_REGEX =
+  /^\s*(?:[-–—]{2,}|—)\s*PAGE\s*BREAK\s*(?:[-–—]{2,}|—)\s*$/i;
+const LETTER_PAGE_BREAK_INLINE_REGEX =
+  /(?:[-–—]{3,}|—)\s*PAGE\s*BREAK\s*(?:[-–—]{3,}|—)/gi;
 
 export function isLetterPageBreakLine(line: string): boolean {
   return LETTER_PAGE_BREAK_LINE_REGEX.test(line);
@@ -504,10 +507,12 @@ export function isLetterPageBreakLine(line: string): boolean {
 
 /**
  * Splits a letter body into explicit pages wherever "---PAGE BREAK---"
- * (case-insensitive) appears on its own line.
+ * (case-insensitive, including spaced or Word en/em-dash variants) appears.
  */
 export function splitLetterBodyIntoPages(rawBody?: string | null): string[] {
-  const normalized = (rawBody || '').replace(/\r\n?/g, '\n');
+  const normalized = (rawBody || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(LETTER_PAGE_BREAK_INLINE_REGEX, `\n${LETTER_PAGE_BREAK_MARKER}\n`);
   const lines = normalized.split('\n');
   const pages: string[][] = [[]];
 
@@ -522,7 +527,7 @@ export function splitLetterBodyIntoPages(rawBody?: string | null): string[] {
   return pages.map((pageLines, idx) => {
     let start = 0;
     let end = pageLines.length;
-    // Trim leading blank lines on continuation pages so Page 2+ starts cleanly below the header
+    // Trim leading blank lines on continuation pages so Page 2+ starts cleanly at top of page
     if (idx > 0) {
       while (start < end && !pageLines[start].trim()) start += 1;
     }

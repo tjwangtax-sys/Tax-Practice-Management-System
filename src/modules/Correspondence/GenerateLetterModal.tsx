@@ -1756,11 +1756,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                         <span>
                           Page {pageIdx + 1} of {totalPreviewPages}
                         </span>
-                        {pageIdx > 0 && (
-                          <span className="text-teal-700 font-normal">
-                            Split at ---PAGE BREAK---
-                          </span>
-                        )}
+                        <span className="text-teal-700 font-normal">
+                          {pageIdx === 0
+                            ? includeLetterhead
+                              ? 'Page 1 · With Firm Letterhead'
+                              : 'Page 1 · Pre-printed Paper Mode'
+                            : 'Continuation · No Letterhead (Split at ---PAGE BREAK---)'}
+                        </span>
                       </div>
                     )}
 

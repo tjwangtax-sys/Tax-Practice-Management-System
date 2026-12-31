@@ -1689,10 +1689,22 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       );
 
                     return samplePages.map((pageBody, pageIdx) => (
-                      <div
-                        key={pageIdx}
-                        className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5"
-                      >
+                      <div key={pageIdx} className="space-y-1">
+                        {totalSamplePages > 1 && (
+                          <div className="flex items-center justify-between px-1 text-[10px] font-semibold text-slate-500">
+                            <span>
+                              Page {pageIdx + 1} of {totalSamplePages}
+                            </span>
+                            <span className="text-teal-700 font-normal">
+                              {pageIdx === 0
+                                ? includeLetterhead
+                                  ? 'With Firm Letterhead'
+                                  : 'Pre-printed Paper Mode'
+                                : 'Continuation · No Letterhead'}
+                            </span>
+                          </div>
+                        )}
+                        <div className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5">
                         {pageIdx === 0 && (
                           <>
                             {renderBatchSampleHeader()}
@@ -1759,6 +1771,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                             </span>
                           </div>
                         )}
+                        </div>
                       </div>
                     ));
                   })()}

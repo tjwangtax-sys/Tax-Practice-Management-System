@@ -2916,9 +2916,9 @@ function renderFormalTaxLetterToJsPdf(
 
   const drawLetterhead = (isContinuation: boolean) => {
     // Render the full firm letterhead header ONLY on Page 1 of each letter.
-    // On Page 2 and subsequent pages, begin directly with continuation body content at the top.
+    // On Page 2 and subsequent pages, begin directly with continuation body content at the top margin.
     if (isContinuation) {
-      y = marginTop + 2;
+      y = marginTop + 3;
       return;
     }
 
@@ -3450,7 +3450,15 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
             <div class="subject">RE: ${escapeHtml(payload.subject || '')}</div>`
           : '';
 
-      return `<article class="letter-sheet${isLastSheet ? ' letter-sheet-last' : ''}">
+      const sheetClasses = [
+        'letter-sheet',
+        pageIdx > 0 ? 'letter-sheet-continuation' : '',
+        isLastSheet ? 'letter-sheet-last' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      return `<article class="${sheetClasses}">
         <div class="letter-main">
           ${pageTopContent}
           <div class="body">${bodyHtml}</div>
@@ -3486,26 +3494,19 @@ function buildFormalTaxLettersPrintDocument(
       padding: 0;
     }
     .letter-sheet {
-      min-height: 258mm;
+      min-height: 254mm;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       page-break-after: always;
       break-after: page;
     }
+    .letter-sheet-continuation {
+      page-break-before: always;
+      break-before: page;
+    }
     .letter-main {
       flex: 1;
-    }
-    .continuation-bar {
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      font-size: 8.2pt;
-      color: #475569;
-      margin-bottom: 12px;
-    }
-    .continuation-bar span:first-child {
-      font-weight: 600;
     }
     .letter-sheet-last {
       page-break-after: auto;
