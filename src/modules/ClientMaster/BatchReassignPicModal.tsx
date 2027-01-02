@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CheckSquare,
@@ -13,7 +13,21 @@ import {
 import { ClientRecord, StaffMember } from '../../types/tpms';
 import { useData } from '../../context/DataContext';
 import { getStaffOptions } from '../../lib/settingsDropdown';
-import { normalizeClientIdKey } from '../../lib/jobUtils';
+import {
+  buildStaffPicMatchTokens,
+  classifyHandoverJobPic,
+  HANDOVER_JOB_CATEGORIES,
+  HandoverCp204Scope,
+  HandoverJobCategory,
+  HandoverJobStatusScope,
+  isUnassignedPicValue,
+  matchesHandoverCp204Scope,
+  matchesHandoverJobStatus,
+  normalizeClientIdKey,
+  resolveHandoverJobCategory,
+  selectHandoverTargetJobs,
+  splitStaffPicTokens,
+} from '../../lib/jobUtils';
 import { showToast } from '../../lib/toast';
 import { StatusPill } from '../../components/StatusPill';
 
@@ -34,18 +48,8 @@ interface FromStaffBucket {
 
 const UNASSIGNED_KEY = '__UNASSIGNED__';
 
-function splitStaffTokens(val: string): string[] {
-  const trimmed = (val || '').trim();
-  if (!trimmed) return [];
-  const parts = trimmed
-    .split(/\s*[—–-]\s*/)
-    .map((p) => p.trim().toUpperCase())
-    .filter(Boolean);
-  return Array.from(new Set([trimmed.toUpperCase(), ...parts]));
-}
-
 function matchStaffDirectoryMember(rawPic: string, staffList: StaffMember[]): StaffMember | undefined {
-  const tokens = splitStaffTokens(rawPic);
+  const tokens = splitStaffPicTokens(rawPic);
   if (tokens.length === 0) return undefined;
   return staffList.find((s) => {
     const id = (s.staffId || '').trim().toUpperCase();
@@ -54,10 +58,24 @@ function matchStaffDirectoryMember(rawPic: string, staffList: StaffMember[]): St
   });
 }
 
-function isJobOpenStatus(status?: string): boolean {
-  const s = (status || '').trim().toLowerCase();
-  return s !== 'completed' && s !== 'cancelled' && s !== 'closed' && s !== 'n/a';
-}
+const JOB_STATUS_OPTIONS: Array<{
+  value: HandoverJobStatusScope;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'open', label: 'Open / Incomplete Only', shortLabel: 'open' },
+  { value: 'completed', label: 'Completed Only', shortLabel: 'completed' },
+  { value: 'all', label: 'All Jobs (Open + Completed)', shortLabel: 'open & completed' },
+];
+
+const CP204_SCOPE_OPTIONS: Array<{
+  value: HandoverCp204Scope;
+  label: string;
+}> = [
+  { value: 'active', label: 'Active CP204 only' },
+  { value: 'all', label: 'All CP204' },
+  { value: 'none', label: 'Do not update CP204' },
+];
 
 export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
   open,
@@ -72,6 +90,13 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
   const [clientSearch, setClientSearch] = useState<string>('');
   const [selectedClientIds, setSelectedClientIds] = useState<Set<string>>(new Set());
   const [cascadeToJobsAndCp204, setCascadeToJobsAndCp204] = useState<boolean>(true);
+  const [jobStatusScope, setJobStatusScope] = useState<HandoverJobStatusScope>('open');
+  const [selectedJobCategories, setSelectedJobCategories] = useState<Set<HandoverJobCategory>>(
+    () => new Set(HANDOVER_JOB_CATEGORIES)
+  );
+  const [includeUnassignedJobs, setIncludeUnassignedJobs] = useState<boolean>(false);
+  const [cp204Scope, setCp204Scope] = useState<HandoverCp204Scope>('active');
+  const [lastEnabledCp204Scope, setLastEnabledCp204Scope] = useState<'active' | 'all'>('active');
   const [handoverNote, setHandoverNote] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -156,20 +181,35 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
     return getStaffOptions(staff).filter((opt) => opt.value !== '');
   }, [staff]);
 
-  // Sync modal state on open / initialFromPic change
+  const initializedOpenRef = useRef(false);
+  const fromBucketsRef = useRef(fromBuckets);
+  fromBucketsRef.current = fromBuckets;
+
+  // Sync modal state only on open / initialFromPic change (never clobber user selections on background snapshots)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedOpenRef.current = false;
+      return;
+    }
+    initializedOpenRef.current = true;
+    const currentBuckets = fromBucketsRef.current;
+
     setError(null);
     setClientSearch('');
     setHandoverNote('');
     setCascadeToJobsAndCp204(true);
+    setJobStatusScope('open');
+    setSelectedJobCategories(new Set(HANDOVER_JOB_CATEGORIES));
+    setIncludeUnassignedJobs(false);
+    setCp204Scope('active');
+    setLastEnabledCp204Scope('active');
     setToPic('');
 
     if (initialFromPic && initialFromPic.trim()) {
-      const targetTokens = splitStaffTokens(initialFromPic);
-      const matchedBucket = fromBuckets.find((b) => {
+      const targetTokens = splitStaffPicTokens(initialFromPic);
+      const matchedBucket = currentBuckets.find((b) => {
         if (b.key === UNASSIGNED_KEY) return false;
-        const bTokens = splitStaffTokens(b.rawValue);
+        const bTokens = splitStaffPicTokens(b.rawValue);
         if (bTokens.some((t) => targetTokens.includes(t))) return true;
         if (b.matchedStaff) {
           const mId = (b.matchedStaff.staffId || '').trim().toUpperCase();
@@ -189,7 +229,7 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
     }
 
     // Default to first inactive staff bucket if any exist, else empty
-    const firstInactive = fromBuckets.find((b) => b.isInactive);
+    const firstInactive = currentBuckets.find((b) => b.isInactive);
     if (firstInactive) {
       setFromKey(firstInactive.key);
       setSelectedClientIds(new Set(firstInactive.clients.map((c) => c.id)));
@@ -197,7 +237,7 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
       setFromKey('');
       setSelectedClientIds(new Set());
     }
-  }, [open, initialFromPic, fromBuckets]);
+  }, [open, initialFromPic]);
 
   const activeBucket = useMemo(
     () => fromBuckets.find((b) => b.key === fromKey) ?? null,
@@ -216,42 +256,138 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
     );
   }, [activeBucket, clientSearch]);
 
-  // Live impact preview: how many open Jobs and active CP204 records will be cascaded
+  const fromIsUnassigned =
+    !activeBucket || activeBucket.key === UNASSIGNED_KEY || isUnassignedPicValue(activeBucket.rawValue);
+
+  // Live impact preview: uses the exact same selectHandoverTargetJobs predicate as DataContext
   const cascadeImpact = useMemo(() => {
-    if (selectedClientIds.size === 0) return { jobsCount: 0, cp204Count: 0 };
+    const availableByCategory: Record<HandoverJobCategory, number> = {
+      Corporate: 0,
+      Individual: 0,
+      'Ad Hoc': 0,
+      'Form E': 0,
+    };
+    const selectedByCategory: Record<HandoverJobCategory, number> = {
+      Corporate: 0,
+      Individual: 0,
+      'Ad Hoc': 0,
+      'Form E': 0,
+    };
+
+    if (selectedClientIds.size === 0 || !activeBucket) {
+      return {
+        jobsCount: 0,
+        fromStaffJobsCount: 0,
+        unassignedJobsCount: 0,
+        otherStaffJobsCount: 0,
+        cp204Count: 0,
+        availableByCategory,
+        selectedByCategory,
+        activeCp204Available: 0,
+        allCp204Available: 0,
+      };
+    }
+
     const selectedClients = clients.filter((c) => selectedClientIds.has(c.id));
     const normIds = new Set(
       selectedClients.map((c) => normalizeClientIdKey(c.clientId)).filter(Boolean)
     );
+    const fromPicRaw = activeBucket.rawValue;
+    const effectiveIncludeUnassigned = !fromIsUnassigned && includeUnassignedJobs;
+    const fromTokens = buildStaffPicMatchTokens(fromPicRaw, staff);
 
-    let jobsCount = 0;
+    // Exact target jobs matching the final DataContext execution predicate
+    const targetJobs = cascadeToJobsAndCp204
+      ? selectHandoverTargetJobs(jobs, {
+          selectedClientDocIds: selectedClientIds,
+          selectedNormClientIds: normIds,
+          fromPic: fromPicRaw,
+          staff,
+          jobStatusScope,
+          selectedCategories: selectedJobCategories,
+          includeUnassignedJobs: effectiveIncludeUnassigned,
+        })
+      : [];
+
+    for (const j of targetJobs) {
+      const cat = resolveHandoverJobCategory(j);
+      if (cat) selectedByCategory[cat] += 1;
+    }
+
+    // Per-category available counts + separate unassigned & other-staff transparency counts
+    let fromStaffJobsCount = 0;
+    let unassignedJobsCount = 0;
+    let otherStaffJobsCount = 0;
     for (const j of jobs) {
-      if (
-        isJobOpenStatus(j.status) &&
-        ((j.clientDocId && selectedClientIds.has(j.clientDocId)) ||
-          normIds.has(normalizeClientIdKey(j.clientId)))
-      ) {
-        jobsCount += 1;
+      const belongsToSelected =
+        (Boolean(j.clientDocId) && selectedClientIds.has(j.clientDocId!)) ||
+        normIds.has(normalizeClientIdKey(j.clientId));
+      if (!belongsToSelected) continue;
+      if (!matchesHandoverJobStatus(j, jobStatusScope)) continue;
+      const cat = resolveHandoverJobCategory(j);
+      if (!cat) continue;
+
+      const picMatch = classifyHandoverJobPic(j.taxPic, fromPicRaw, fromTokens);
+      if (picMatch === 'from_staff' || (effectiveIncludeUnassigned && picMatch === 'unassigned')) {
+        availableByCategory[cat] += 1;
+      }
+
+      if (selectedJobCategories.has(cat)) {
+        if (picMatch === 'from_staff') {
+          fromStaffJobsCount += 1;
+        } else if (picMatch === 'unassigned') {
+          unassignedJobsCount += 1;
+        } else {
+          otherStaffJobsCount += 1;
+        }
       }
     }
 
+    let activeCp204Available = 0;
+    let allCp204Available = 0;
     let cp204Count = 0;
     for (const r of cp204Records) {
-      if (
-        (r.status || '').trim().toLowerCase() !== 'completed' &&
-        normIds.has(normalizeClientIdKey(r.clientId))
-      ) {
+      if (!normIds.has(normalizeClientIdKey(r.clientId))) continue;
+      allCp204Available += 1;
+      if (matchesHandoverCp204Scope(r, 'active')) {
+        activeCp204Available += 1;
+      }
+      if (cascadeToJobsAndCp204 && matchesHandoverCp204Scope(r, cp204Scope)) {
         cp204Count += 1;
       }
     }
 
-    return { jobsCount, cp204Count };
-  }, [selectedClientIds, clients, jobs, cp204Records]);
+    return {
+      jobsCount: targetJobs.length,
+      fromStaffJobsCount,
+      unassignedJobsCount,
+      otherStaffJobsCount,
+      cp204Count,
+      availableByCategory,
+      selectedByCategory,
+      activeCp204Available,
+      allCp204Available,
+    };
+  }, [
+    selectedClientIds,
+    activeBucket,
+    fromIsUnassigned,
+    clients,
+    jobs,
+    cp204Records,
+    staff,
+    cascadeToJobsAndCp204,
+    jobStatusScope,
+    selectedJobCategories,
+    includeUnassignedJobs,
+    cp204Scope,
+  ]);
 
   if (!open) return null;
 
   const handleChangeFromStaff = (nextKey: string) => {
     setFromKey(nextKey);
+    setIncludeUnassignedJobs(false);
     setError(null);
     const bucket = fromBuckets.find((b) => b.key === nextKey);
     if (bucket) {
@@ -289,6 +425,41 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
     });
   };
 
+  const toggleJobCategory = (cat: HandoverJobCategory) => {
+    setSelectedJobCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(cat)) {
+        next.delete(cat);
+      } else {
+        next.add(cat);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllCategories = () => {
+    setSelectedJobCategories(new Set(HANDOVER_JOB_CATEGORIES));
+  };
+
+  const handleClearCategories = () => {
+    setSelectedJobCategories(new Set());
+  };
+
+  const handleToggleCp204Checkbox = (checked: boolean) => {
+    if (checked) {
+      setCp204Scope(lastEnabledCp204Scope);
+    } else {
+      setCp204Scope('none');
+    }
+  };
+
+  const handleSelectCp204Scope = (scope: HandoverCp204Scope) => {
+    setCp204Scope(scope);
+    if (scope !== 'none') {
+      setLastEnabledCp204Scope(scope);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBucket) {
@@ -316,17 +487,34 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
         toPic,
         clientDocIds: Array.from(selectedClientIds),
         cascadeToJobsAndCp204,
+        jobStatusScope,
+        jobCategories: Array.from(selectedJobCategories),
+        includeUnassignedJobs: !fromIsUnassigned && includeUnassignedJobs,
+        cp204Scope,
         note: handoverNote.trim() || undefined,
       });
 
-      const cascadePart = cascadeToJobsAndCp204
-        ? ` (+ ${res.jobsUpdated} open job${res.jobsUpdated === 1 ? '' : 's'}, ${res.cp204Updated} active CP204)`
-        : '';
+      const statusWord =
+        jobStatusScope === 'open'
+          ? 'open'
+          : jobStatusScope === 'completed'
+            ? 'completed'
+            : 'all';
+      const cp204Word = cp204Scope === 'active' ? 'active ' : '';
+
+      const detailParts: string[] = [];
+      if (cascadeToJobsAndCp204 && selectedJobCategories.size > 0) {
+        detailParts.push(`${res.jobsUpdated} ${statusWord} job${res.jobsUpdated === 1 ? '' : 's'}`);
+      }
+      if (cascadeToJobsAndCp204 && cp204Scope !== 'none') {
+        detailParts.push(`${res.cp204Updated} ${cp204Word}CP204`);
+      }
+      const cascadePart = detailParts.length > 0 ? ` (+ ${detailParts.join(', ')})` : '';
 
       showToast(
         `Reassigned ${res.clientsUpdated} client${res.clientsUpdated === 1 ? '' : 's'} from ${activeBucket.rawValue} to ${toPic}${cascadePart}.`,
         'success',
-        5200
+        5400
       );
       onClose();
     } catch (err) {
@@ -530,8 +718,9 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
             />
           </div>
 
-          {/* Cascade Option */}
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+          {/* Granular Jobs & CP204 Handover Controls */}
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+            {/* Master Toggle */}
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -541,41 +730,275 @@ export const BatchReassignPicModal: React.FC<BatchReassignPicModalProps> = ({
               />
               <div>
                 <div className="font-semibold text-slate-800">
-                  Also update PIC on all open (non-completed) Jobs and active CP204 records for
-                  selected clients
+                  Also update PIC on Jobs &amp; CP204 records for selected clients
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
-                  Completed historical jobs and completed CP204 filings are preserved unchanged for
-                  audit integrity.
+                  Choose which Job statuses, Job categories, and CP204 records to hand over alongside
+                  Client Master records.
                 </div>
               </div>
             </label>
 
+            {cascadeToJobsAndCp204 && (
+              <div className="pl-6 space-y-3 pt-1 border-t border-slate-200/80">
+                {/* 1. Job Status Selector */}
+                <div className="space-y-1.5 pt-2">
+                  <div className="text-[11px] font-semibold text-slate-700">Job Status</div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Job Status Scope"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-1.5"
+                  >
+                    {JOB_STATUS_OPTIONS.map((opt) => {
+                      const active = jobStatusScope === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setJobStatusScope(opt.value)}
+                          className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold border text-left sm:text-center transition-colors ${
+                            active
+                              ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-teal-400 hover:bg-teal-50/40'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {jobStatusScope !== 'open' && (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                      Completed historical jobs will also have their PIC updated. Previous PIC and
+                      immutable handover history entries are preserved for audit trail.
+                    </p>
+                  )}
+                </div>
+
+                {/* 2. Job Category Multi-Select */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700">Job Categories</span>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={handleSelectAllCategories}
+                        disabled={selectedJobCategories.size === HANDOVER_JOB_CATEGORIES.length}
+                        className="font-semibold text-teal-700 hover:text-teal-800 disabled:opacity-40"
+                      >
+                        Select All
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={handleClearCategories}
+                        disabled={selectedJobCategories.size === 0}
+                        className="font-semibold text-slate-600 hover:text-slate-800 disabled:opacity-40"
+                      >
+                        None
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {HANDOVER_JOB_CATEGORIES.map((cat) => {
+                      const checked = selectedJobCategories.has(cat);
+                      const countForCat = cascadeImpact.availableByCategory[cat];
+                      return (
+                        <label
+                          key={cat}
+                          className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md border cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-teal-50/70 border-teal-300 text-teal-900'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleJobCategory(cat)}
+                              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                            />
+                            <span className="font-medium text-[11px] truncate">{cat}</span>
+                          </span>
+                          {selectedClientIds.size > 0 && (
+                            <span
+                              className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                checked
+                                  ? 'bg-teal-100 text-teal-800'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {countForCat}
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {/* Opt-in for Unassigned Jobs on Selected Clients (only when From Staff is a named PIC) */}
+                  {activeBucket && !fromIsUnassigned && (
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={includeUnassignedJobs}
+                          onChange={(e) => setIncludeUnassignedJobs(e.target.checked)}
+                          className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                        />
+                        <span>Also include unassigned (blank PIC) jobs on selected clients</span>
+                      </label>
+                      {selectedClientIds.size > 0 && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                          {cascadeImpact.unassignedJobsCount} unassigned
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. CP204 Records Checkbox & Status Option */}
+                <div className="space-y-1.5 pt-1 border-t border-slate-200/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cp204Scope !== 'none'}
+                        onChange={(e) => handleToggleCp204Checkbox(e.target.checked)}
+                        className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                      />
+                      <span className="text-[11px] font-semibold text-slate-700">
+                        Update CP204 records
+                      </span>
+                    </label>
+                    {selectedClientIds.size > 0 && (
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {cascadeImpact.activeCp204Available} active · {cascadeImpact.allCp204Available}{' '}
+                        total
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="CP204 Status Scope"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-1.5"
+                  >
+                    {CP204_SCOPE_OPTIONS.map((opt) => {
+                      const active = cp204Scope === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => handleSelectCp204Scope(opt.value)}
+                          className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold border text-left sm:text-center transition-colors ${
+                            active
+                              ? opt.value === 'none'
+                                ? 'bg-slate-700 text-white border-slate-700'
+                                : 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-teal-400 hover:bg-teal-50/40'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+                {/* Dynamic Live Handover Summary Counter */}
             {selectedClientIds.size > 0 && (
-              <div className="flex flex-wrap items-center gap-3 pl-6 pt-1 text-[11px] text-slate-600">
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <Briefcase className="w-3.5 h-3.5 text-teal-700" />
-                  {cascadeToJobsAndCp204 ? (
-                    <>
-                      <strong className="text-slate-900">{cascadeImpact.jobsCount}</strong> open job
-                      {cascadeImpact.jobsCount === 1 ? '' : 's'} will be updated
-                    </>
-                  ) : (
-                    <span>Jobs untouched</span>
+              <div className="mt-2 p-2.5 rounded-md bg-white border border-slate-200 space-y-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Briefcase className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    {!cascadeToJobsAndCp204 ? (
+                      <span className="text-slate-500">Jobs untouched</span>
+                    ) : selectedJobCategories.size === 0 ? (
+                      <span className="text-slate-500">0 jobs (no category selected)</span>
+                    ) : (
+                      <>
+                        <strong className="text-slate-900 font-mono">
+                          {cascadeImpact.jobsCount}
+                        </strong>{' '}
+                        {JOB_STATUS_OPTIONS.find((o) => o.value === jobStatusScope)?.shortLabel}{' '}
+                        job{cascadeImpact.jobsCount === 1 ? '' : 's'}
+                        {activeBucket && !fromIsUnassigned && (
+                          <span className="text-slate-500">
+                            {' '}
+                            for{' '}
+                            <span className="font-semibold text-slate-700">
+                              {activeBucket.rawValue}
+                            </span>
+                            {includeUnassignedJobs && cascadeImpact.unassignedJobsCount > 0
+                              ? ` (${cascadeImpact.fromStaffJobsCount} ${activeBucket.rawValue} + ${cascadeImpact.unassignedJobsCount} unassigned)`
+                              : ''}
+                          </span>
+                        )}{' '}
+                        will be reassigned
+                      </>
+                    )}
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    {!cascadeToJobsAndCp204 || cp204Scope === 'none' ? (
+                      <span className="text-slate-500">CP204 untouched</span>
+                    ) : (
+                      <>
+                        <strong className="text-slate-900 font-mono">
+                          {cascadeImpact.cp204Count}
+                        </strong>{' '}
+                        {cp204Scope === 'active' ? 'active ' : ''}CP204 record
+                        {cascadeImpact.cp204Count === 1 ? '' : 's'}
+                        {cp204Scope === 'all' ? ' (all)' : ''} will be reassigned
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                {cascadeToJobsAndCp204 && selectedJobCategories.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 pl-5">
+                    {HANDOVER_JOB_CATEGORIES.filter((cat) => selectedJobCategories.has(cat)).map(
+                      (cat) => (
+                        <span
+                          key={cat}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-medium"
+                        >
+                          <span>{cat}:</span>
+                          <span className="font-mono font-semibold text-slate-900">
+                            {cascadeImpact.selectedByCategory[cat]}
+                          </span>
+                        </span>
+                      )
+                    )}
+                  </div>
+                )}
+
+                {cascadeToJobsAndCp204 &&
+                  selectedJobCategories.size > 0 &&
+                  ((!fromIsUnassigned && !includeUnassignedJobs && cascadeImpact.unassignedJobsCount > 0) ||
+                    cascadeImpact.otherStaffJobsCount > 0) && (
+                    <div className="pl-5 text-[10px] text-slate-500">
+                      Excluded on selected clients:{' '}
+                      {[
+                        !fromIsUnassigned && !includeUnassignedJobs && cascadeImpact.unassignedJobsCount > 0
+                          ? `${cascadeImpact.unassignedJobsCount} unassigned`
+                          : null,
+                        cascadeImpact.otherStaffJobsCount > 0
+                          ? `${cascadeImpact.otherStaffJobsCount} assigned to other staff`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
                   )}
-                </span>
-                <span className="text-slate-300">·</span>
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700" />
-                  {cascadeToJobsAndCp204 ? (
-                    <>
-                      <strong className="text-slate-900">{cascadeImpact.cp204Count}</strong> active
-                      CP204 record{cascadeImpact.cp204Count === 1 ? '' : 's'} will be updated
-                    </>
-                  ) : (
-                    <span>CP204 untouched</span>
-                  )}
-                </span>
               </div>
             )}
           </div>

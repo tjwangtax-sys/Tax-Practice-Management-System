@@ -1,10 +1,12 @@
 import {
   ClientNameHighlightColor,
   ClientRecord,
+  Cp204Record,
   DocumentProvidedItem,
   JobModule,
   JobType,
   SettingValue,
+  StaffMember,
   TaxJob,
   findClientStatusSetting,
   isClientInactive,
@@ -1119,6 +1121,207 @@ export const CLOSED_JOB_WORK_STATUSES = new Set([
 export function isJobOpenForWork(job: Pick<TaxJob, 'status'>): boolean {
   const s = (job.status || '').trim().toLowerCase();
   return !CLOSED_JOB_WORK_STATUSES.has(s);
+}
+
+export const HANDOVER_JOB_CATEGORIES = ['Corporate', 'Individual', 'Ad Hoc', 'Form E'] as const;
+export type HandoverJobCategory = (typeof HANDOVER_JOB_CATEGORIES)[number];
+
+export type HandoverJobStatusScope = 'open' | 'completed' | 'all';
+export type HandoverCp204Scope = 'active' | 'all' | 'none';
+
+/**
+ * Classifies a TaxJob into one of the 4 standard Jobs module categories
+ * matching JobsModuleView / DataContext conventions.
+ */
+export function resolveHandoverJobCategory(
+  job: Pick<TaxJob, 'module' | 'jobType'>
+): HandoverJobCategory | null {
+  if (
+    job.module === 'Corporate' ||
+    job.module === 'Individual' ||
+    job.module === 'Ad Hoc' ||
+    job.module === 'Form E'
+  ) {
+    return job.module;
+  }
+  if (job.jobType === 'Form E') return 'Form E';
+  if (job.jobType === 'Form C' || job.jobType === 'MITRS') return 'Corporate';
+  if (
+    [
+      'Form B',
+      'Form BE',
+      'Form M',
+      'Form MT',
+      'Form TP',
+      'Form TF',
+      'Form P',
+      'CP500',
+      'CP502',
+    ].includes(job.jobType || '')
+  ) {
+    return 'Individual';
+  }
+  if (
+    [
+      'ROS',
+      'Tax Audit',
+      'RPGT / CKHT',
+      'Tax Appeal',
+      'Tax Refund',
+      'Tax Residency',
+      'Other',
+    ].includes(job.jobType || '')
+  ) {
+    return 'Ad Hoc';
+  }
+  return null;
+}
+
+export function isJobCompletedForHandover(job: Pick<TaxJob, 'status'>): boolean {
+  const s = (job.status || '').trim().toLowerCase();
+  if (!s) return false;
+  return s === 'completed' || s.startsWith('completed') || !isJobOpenForWork(job);
+}
+
+export function matchesHandoverJobStatus(
+  job: Pick<TaxJob, 'status'>,
+  scope: HandoverJobStatusScope
+): boolean {
+  if (scope === 'all') return true;
+  const completedOrClosed = isJobCompletedForHandover(job);
+  return scope === 'open' ? !completedOrClosed : completedOrClosed;
+}
+
+export function splitStaffPicTokens(val?: string | null): string[] {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return [];
+  const parts = trimmed
+    .split(/\s*[—–]\s*|\s+-\s+/)
+    .map((p) => p.trim().toUpperCase())
+    .filter(Boolean);
+  return Array.from(new Set([trimmed.toUpperCase(), ...parts]));
+}
+
+export function isUnassignedPicValue(pic?: string | null): boolean {
+  const clean = (pic || '').trim().toUpperCase();
+  return !clean || clean === 'UNASSIGNED' || clean === '-' || clean === '—';
+}
+
+export function buildStaffPicMatchTokens(
+  fromPic: string,
+  staff: ReadonlyArray<Pick<StaffMember, 'staffId' | 'staffName'>>
+): Set<string> {
+  const tokens = new Set<string>();
+  if (isUnassignedPicValue(fromPic)) return tokens;
+  const baseTokens = splitStaffPicTokens(fromPic);
+  for (const t of baseTokens) tokens.add(t);
+
+  const matched = staff.find((s) => {
+    const id = (s.staffId || '').trim().toUpperCase();
+    const name = (s.staffName || '').trim().toUpperCase();
+    return (id && tokens.has(id)) || (name && tokens.has(name));
+  });
+  if (matched) {
+    const id = (matched.staffId || '').trim().toUpperCase();
+    const name = (matched.staffName || '').trim().toUpperCase();
+    if (id) tokens.add(id);
+    if (name) tokens.add(name);
+    if (id && name) {
+      tokens.add(`${id} — ${name}`);
+      tokens.add(`${id} - ${name}`);
+    }
+  }
+  return tokens;
+}
+
+export type HandoverJobPicMatch = 'from_staff' | 'unassigned' | 'other';
+
+/**
+ * Classifies a job's taxPic relative to the selected departing From Staff.
+ * - If From Staff itself is Unassigned, blank/unassigned job PICs classify as 'from_staff'.
+ * - Otherwise, job PICs matching From Staff tokens classify as 'from_staff',
+ *   blank/unassigned job PICs classify as 'unassigned', and other staff classify as 'other'.
+ */
+export function classifyHandoverJobPic(
+  jobPic: string | undefined | null,
+  fromPic: string,
+  fromTokens: ReadonlySet<string>
+): HandoverJobPicMatch {
+  const jobIsUnassigned = isUnassignedPicValue(jobPic);
+  if (isUnassignedPicValue(fromPic)) {
+    return jobIsUnassigned ? 'from_staff' : 'other';
+  }
+  if (jobIsUnassigned) {
+    return 'unassigned';
+  }
+  const jobTokens = splitStaffPicTokens(jobPic);
+  if (jobTokens.some((tok) => fromTokens.has(tok))) {
+    return 'from_staff';
+  }
+  return 'other';
+}
+
+export interface HandoverJobFilterParams {
+  selectedClientDocIds: ReadonlySet<string>;
+  selectedNormClientIds: ReadonlySet<string>;
+  fromPic: string;
+  staff: ReadonlyArray<Pick<StaffMember, 'staffId' | 'staffName'>>;
+  jobStatusScope: HandoverJobStatusScope;
+  selectedCategories: ReadonlySet<HandoverJobCategory>;
+  includeUnassignedJobs?: boolean;
+}
+
+/**
+ * Single canonical predicate used by both BatchReassignPicModal (preview counter)
+ * and DataContext.batchReassignClientPic (actual Firestore batch update).
+ */
+export function selectHandoverTargetJobs(
+  jobs: ReadonlyArray<TaxJob>,
+  params: HandoverJobFilterParams
+): TaxJob[] {
+  if (params.selectedClientDocIds.size === 0 || params.selectedCategories.size === 0) {
+    return [];
+  }
+  const fromTokens = buildStaffPicMatchTokens(params.fromPic, params.staff);
+  const fromIsUnassigned = isUnassignedPicValue(params.fromPic);
+
+  return jobs.filter((j) => {
+    const belongsToSelectedClient =
+      (Boolean(j.clientDocId) && params.selectedClientDocIds.has(j.clientDocId!)) ||
+      params.selectedNormClientIds.has(normalizeClientIdKey(j.clientId));
+    if (!belongsToSelectedClient) return false;
+    if (!matchesHandoverJobStatus(j, params.jobStatusScope)) return false;
+    const cat = resolveHandoverJobCategory(j);
+    if (!cat || !params.selectedCategories.has(cat)) return false;
+
+    const picMatch = classifyHandoverJobPic(j.taxPic, params.fromPic, fromTokens);
+    if (picMatch === 'from_staff') return true;
+    if (!fromIsUnassigned && params.includeUnassignedJobs && picMatch === 'unassigned') return true;
+    return false;
+  });
+}
+
+const INACTIVE_CP204_HANDOVER_STATUSES = new Set([
+  'completed',
+  'closed',
+  'cancelled',
+  'resigned',
+  'nsme -inactive',
+  'nsme-inactive',
+]);
+
+export function isCp204ActiveForHandover(rec: Pick<Cp204Record, 'status'>): boolean {
+  const s = (rec.status || '').trim().toLowerCase();
+  return !INACTIVE_CP204_HANDOVER_STATUSES.has(s);
+}
+
+export function matchesHandoverCp204Scope(
+  rec: Pick<Cp204Record, 'status'>,
+  scope: HandoverCp204Scope
+): boolean {
+  if (scope === 'none') return false;
+  if (scope === 'all') return true;
+  return isCp204ActiveForHandover(rec);
 }
 
 /**

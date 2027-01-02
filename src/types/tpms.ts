@@ -697,6 +697,7 @@ export interface Cp204Record {
   revision11thDueDate?: string;
   linkedJobId?: string;
   pic: string;
+  previousPic?: string;
   reviewer: string;
   status: Cp204Status;
   acknowledgementUrl: string;
@@ -822,6 +823,12 @@ export type CorrespondenceActionStatus = (typeof CORRESPONDENCE_ACTION_STATUSES)
 export const LETTER_DIRECTIONS = ['Generated', 'Logged'] as const;
 export type LetterDirection = (typeof LETTER_DIRECTIONS)[number];
 
+export const CORRESPONDENCE_SOURCES = ['correspondence', 'generated'] as const;
+export type CorrespondenceSource = (typeof CORRESPONDENCE_SOURCES)[number];
+
+export const LETTER_GENERATION_MODES = ['single', 'batch'] as const;
+export type LetterGenerationMode = (typeof LETTER_GENERATION_MODES)[number];
+
 export interface CorrespondenceRecord {
   id: string;
   correspondenceId: string;
@@ -843,6 +850,9 @@ export interface CorrespondenceRecord {
   actionDate: string;
   remarks: string;
   attachmentUrl: string;
+  // Origin tag: 'correspondence' (register entries) vs 'generated' (single/batch generated letters)
+  source?: CorrespondenceSource;
+  generationMode?: LetterGenerationMode;
   // Standardized Letters module metadata (optional, backward-compatible)
   letterDirection?: LetterDirection;
   letterTemplateKey?: string;
@@ -854,6 +864,27 @@ export interface CorrespondenceRecord {
   updatedBy?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+/**
+ * Identifies whether a correspondence collection record originated from
+ * the Letter Generator (single or batch) rather than the Correspondence Register.
+ * Backward-compatible with legacy records written before `source` was introduced.
+ */
+export function isGeneratedLetterRecord(
+  record: Partial<CorrespondenceRecord> | null | undefined
+): boolean {
+  if (!record) return false;
+  if (record.source === 'generated') return true;
+  if (record.source === 'correspondence') return false;
+  if (record.letterDirection === 'Generated') return true;
+  if (typeof record.letterTemplateKey === 'string' && record.letterTemplateKey.trim().length > 0) {
+    return true;
+  }
+  if (typeof record.letterBody === 'string' && record.letterBody.trim().length > 0) {
+    return true;
+  }
+  return false;
 }
 
 // =============================================================================

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -6,23 +6,25 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  Save,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
+  areFirmLetterheadsEqual,
   clampLetterheadLogoHeightPx,
   convertLogoFileToBase64DataUrl,
+  DEFAULT_FIRM_LETTERHEAD,
   FirmLetterheadConfig,
   getEffectiveLetterheadLogoSrc,
   getFirmMonogram,
   isBase64DataImageUrl,
   LETTERHEAD_LOGO_SIZE_PRESETS,
-  loadFirmLetterheadConfig,
   MAX_LETTERHEAD_LOGO_HEIGHT_PX,
   MIN_LETTERHEAD_LOGO_HEIGHT_PX,
-  resetFirmLetterheadConfig,
-  saveFirmLetterheadConfig,
+  sanitizeLetterheadWebsite,
 } from './letterTemplates';
+import { useData } from '../../context/DataContext';
 import { resolveLogoAssetForPdf } from '../../lib/exportUtils';
 import { showToast } from '../../lib/toast';
 
@@ -91,7 +93,7 @@ interface LetterheadControlBarProps {
   disabled?: boolean;
 }
 
-const MAX_LOGO_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB raw upload; auto-resized to compact PNG/JPEG base64
+const MAX_LOGO_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB raw upload; auto-resized & compressed under ~200 KB
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|svg|gif)$/i;
 
 const inputCls =
@@ -105,11 +107,21 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
   onChangeConfig,
   disabled = false,
 }) => {
+  const {
+    firmLetterhead,
+    canManageFirmLetterhead,
+    saveSharedFirmLetterhead,
+    resetSharedFirmLetterhead,
+  } = useData();
   const [expanded, setExpanded] = useState(false);
   const [logoLoadError, setLogoLoadError] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [savingShared, setSavingShared] = useState(false);
   const [remoteCorsStatus, setRemoteCorsStatus] = useState<'idle' | 'ok' | 'blocked'>('idle');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const latestConfigRef = useRef<FirmLetterheadConfig>(config);
+
+  latestConfigRef.current = config;
 
   const logoSrc = getEffectiveLetterheadLogoSrc(config);
   const hasEmbeddedDataLogo = isBase64DataImageUrl(logoSrc);
@@ -120,11 +132,19 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
     setSizeInput(String(logoHeightPx));
   }, [logoHeightPx]);
 
-  // Silently check whether a remote logo URL can be converted to base64 for PDF embedding.
-  // If CORS blocks canvas/fetch, display a clear 1-click prompt to upload a local PNG/JPG.
   useEffect(() => {
-    if (!includeLetterhead || !logoSrc || hasEmbeddedDataLogo) {
+    setLogoLoadError(false);
+  }, [logoSrc]);
+
+  // Warm embedded base64 logo PDF cache immediately; for remote URLs check CORS accessibility
+  useEffect(() => {
+    if (!includeLetterhead || !logoSrc) {
       setRemoteCorsStatus('idle');
+      return;
+    }
+    if (hasEmbeddedDataLogo) {
+      setRemoteCorsStatus('idle');
+      void resolveLogoAssetForPdf(logoSrc);
       return;
     }
     let cancelled = false;
@@ -137,6 +157,58 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
     };
   }, [includeLetterhead, logoSrc, hasEmbeddedDataLogo]);
 
+  const buildCommitConfig = (override?: Partial<FirmLetterheadConfig>): FirmLetterheadConfig => {
+    const parsedSize = Number(sizeInput.trim());
+    const resolvedSizePx =
+      sizeInput.trim() !== '' && Number.isFinite(parsedSize)
+        ? clampLetterheadLogoHeightPx(parsedSize)
+        : clampLetterheadLogoHeightPx(latestConfigRef.current.logoHeightPx);
+    return {
+      ...latestConfigRef.current,
+      logoHeightPx: resolvedSizePx,
+      ...override,
+    };
+  };
+
+  const hasUnsavedChanges = useMemo(() => {
+    const parsedSize = Number(sizeInput.trim());
+    const resolvedSizePx =
+      sizeInput.trim() !== '' && Number.isFinite(parsedSize)
+        ? clampLetterheadLogoHeightPx(parsedSize)
+        : logoHeightPx;
+    return !areFirmLetterheadsEqual({ ...config, logoHeightPx: resolvedSizePx }, firmLetterhead);
+  }, [config, sizeInput, logoHeightPx, firmLetterhead]);
+
+  const persistSharedConfig = async (
+    next: FirmLetterheadConfig,
+    toastSuccessMessage: string
+  ) => {
+    if (!canManageFirmLetterhead) {
+      showToast(
+        'Only Admin or Manager-HOD users can save shared firm letterhead settings.',
+        'warning',
+        3200
+      );
+      return;
+    }
+    setSavingShared(true);
+    try {
+      const saved = await saveSharedFirmLetterhead(next);
+      latestConfigRef.current = saved;
+      setSizeInput(String(clampLetterheadLogoHeightPx(saved.logoHeightPx)));
+      onChangeConfig(saved);
+      showToast(toastSuccessMessage, 'success', 3000);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not save shared firm letterhead settings.',
+        'error',
+        4200
+      );
+    } finally {
+      setSavingShared(false);
+    }
+  };
+
   const updateField = <K extends keyof FirmLetterheadConfig>(
     key: K,
     value: FirmLetterheadConfig[K]
@@ -144,8 +216,8 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
     if (key === 'logoUrl' || key === 'uploadedLogoDataUrl') {
       setLogoLoadError(false);
     }
-    const next: FirmLetterheadConfig = { ...config, [key]: value };
-    saveFirmLetterheadConfig(next);
+    const next: FirmLetterheadConfig = { ...latestConfigRef.current, [key]: value };
+    latestConfigRef.current = next;
     onChangeConfig(next);
   };
 
@@ -166,34 +238,66 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
     setUploadingLogo(true);
     try {
       const base64DataUrl = await convertLogoFileToBase64DataUrl(file);
-      const latestBase = { ...loadFirmLetterheadConfig(), ...config };
-      const next: FirmLetterheadConfig = {
-        ...latestBase,
-        uploadedLogoDataUrl: base64DataUrl,
-      };
+      const sizeKb = Math.max(1, Math.round(base64DataUrl.length / 1024));
+      const next = buildCommitConfig({ uploadedLogoDataUrl: base64DataUrl });
+      latestConfigRef.current = next;
       setLogoLoadError(false);
-      saveFirmLetterheadConfig(next);
       onChangeConfig(next);
       // Warm PDF logo asset cache immediately so export draws the real logo with zero delay
       void resolveLogoAssetForPdf(base64DataUrl);
-      showToast('Firm logo saved and ready to embed directly in exported PDFs.', 'success', 2800);
+      if (canManageFirmLetterhead) {
+        await persistSharedConfig(
+          next,
+          `Firm logo optimized (${sizeKb} KB) and saved for all users.`
+        );
+      } else {
+        showToast(
+          `Logo embedded (${sizeKb} KB) for this letter (Admin / Manager-HOD can save it firm-wide).`,
+          'success',
+          3400
+        );
+      }
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Could not load the selected logo image.',
+        err instanceof Error ? err.message : 'Could not load or compress the selected logo image.',
         'error',
-        3200
+        4200
       );
     } finally {
       setUploadingLogo(false);
     }
   };
 
-  const handleResetDefaults = () => {
+  const handleResetDefaults = async () => {
     setLogoLoadError(false);
-    const fresh = resetFirmLetterheadConfig();
-    onChangeConfig(fresh);
-    showToast('Firm letterhead reset to WANG & PARTNERS PLT defaults.', 'info', 2200);
+    if (canManageFirmLetterhead) {
+      setSavingShared(true);
+      try {
+        const fresh = await resetSharedFirmLetterhead();
+        latestConfigRef.current = fresh;
+        setSizeInput(String(clampLetterheadLogoHeightPx(fresh.logoHeightPx)));
+        onChangeConfig(fresh);
+        showToast('Shared firm letterhead reset to WANG & PARTNERS PLT defaults.', 'success', 2800);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not reset shared letterhead.',
+          'error',
+          3800
+        );
+      } finally {
+        setSavingShared(false);
+      }
+    } else {
+      const fresh = { ...DEFAULT_FIRM_LETTERHEAD };
+      latestConfigRef.current = fresh;
+      setSizeInput(String(clampLetterheadLogoHeightPx(fresh.logoHeightPx)));
+      onChangeConfig(fresh);
+      showToast('Letterhead preview reset to WANG & PARTNERS PLT defaults.', 'info', 2400);
+    }
   };
+
+  const previewWebsite = sanitizeLetterheadWebsite(config.website);
+  const previewEmail = (config.email || '').trim().replace(/^(?:e|email)\s*:\s*/i, '').trim();
 
   return (
     <div className="border border-slate-200 rounded-lg bg-white overflow-hidden">
@@ -248,6 +352,12 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                   {uploadingLogo ? 'Processing...' : 'Remote Logo Blocked for PDF — Upload PNG/JPG'}
                 </button>
               ) : null}
+
+              {canManageFirmLetterhead && hasUnsavedChanges && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                  Unsaved changes
+                </span>
+              )}
             </>
           ) : (
             <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
@@ -256,15 +366,33 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded hover:bg-slate-50"
-        >
-          <Building2 className="w-3 h-3 text-slate-500" />
-          <span>Letterhead Settings</span>
-          {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-        </button>
+        <div className="flex items-center gap-1.5">
+          {includeLetterhead && canManageFirmLetterhead && hasUnsavedChanges && !expanded && (
+            <button
+              type="button"
+              disabled={disabled || savingShared || uploadingLogo}
+              onClick={() =>
+                void persistSharedConfig(
+                  buildCommitConfig(),
+                  'Firm letterhead settings saved for all users.'
+                )
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 border border-teal-700 rounded hover:bg-teal-800 disabled:opacity-50"
+            >
+              <Save className="w-3 h-3" />
+              {savingShared ? 'Saving...' : 'Save for All Users'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded hover:bg-slate-50"
+          >
+            <Building2 className="w-3 h-3 text-slate-500" />
+            <span>Letterhead Settings</span>
+            {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+          </button>
+        </div>
       </div>
 
       {/* Compact Logo Size Control (always accessible when letterhead is enabled) */}
@@ -387,9 +515,9 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                       .join(' · ')}
                   </div>
                 )}
-                {(config.email?.trim() || config.website?.trim()) && (
+                {(previewEmail || previewWebsite) && (
                   <div className="text-[10px] text-slate-500">
-                    {[config.email?.trim(), config.website?.trim()].filter(Boolean).join(' · ')}
+                    {[previewEmail, previewWebsite].filter(Boolean).join(' · ')}
                   </div>
                 )}
               </div>
@@ -412,17 +540,17 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={disabled || uploadingLogo}
+                    disabled={disabled || uploadingLogo || savingShared}
                     onClick={() => fileInputRef.current?.click()}
                     className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 disabled:opacity-50"
                   >
                     <Upload className="w-3 h-3" />
-                    {uploadingLogo ? 'Processing Logo...' : 'Upload Logo Image'}
+                    {uploadingLogo ? 'Optimizing Logo...' : 'Upload Logo Image'}
                   </button>
                   {config.uploadedLogoDataUrl && (
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={disabled || savingShared}
                       onClick={() => updateField('uploadedLogoDataUrl', '')}
                       className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 disabled:opacity-50"
                     >
@@ -432,19 +560,39 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                   )}
                 </div>
                 <p className="text-[10px] text-slate-500 leading-snug max-w-xl">
-                  Uploaded PNG/JPG/WEBP/SVG logos (or pasted data URLs) are converted to base64 and embedded directly into exported PDFs. Remote logo URLs blocked by browser CORS fall back to the firm monogram badge unless a local PNG/JPG is uploaded here.
+                  {canManageFirmLetterhead
+                    ? 'Uploaded logos are auto-compressed under 200 KB. Click "Save for All Users" to persist letterhead details & logo size to shared firm settings for every logged-in user.'
+                    : 'Shared firm letterhead settings are managed by Admin / Manager-HOD. Any adjustments here apply to your current letter only.'}
                 </p>
               </div>
 
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={handleResetDefaults}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Reset Defaults
-              </button>
+              <div className="flex items-center gap-1.5">
+                {canManageFirmLetterhead && (
+                  <button
+                    type="button"
+                    disabled={disabled || savingShared || uploadingLogo}
+                    onClick={() =>
+                      void persistSharedConfig(
+                        buildCommitConfig(),
+                        'Firm letterhead settings saved for all users.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 border border-teal-700 rounded hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    <Save className="w-3 h-3" />
+                    {savingShared ? 'Saving...' : 'Save for All Users'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={disabled || savingShared || uploadingLogo}
+                  onClick={() => void handleResetDefaults()}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset Defaults
+                </button>
+              </div>
             </div>
           </div>
 
@@ -460,13 +608,13 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
               />
             </div>
             <div className="lg:col-span-3">
-              <label className={labelCls}>Department / Subtitle (Optional)</label>
+              <label className={labelCls}>Company No. / Subtitle</label>
               <input
                 disabled={disabled}
                 maxLength={80}
                 value={config.department}
                 onChange={(e) => updateField('department', e.target.value)}
-                placeholder="Optional"
+                placeholder="Company No: 202106000027 (LLP0029631-LCA)"
                 className={inputCls}
               />
             </div>
@@ -551,6 +699,7 @@ export const LetterheadControlBar: React.FC<LetterheadControlBarProps> = ({
                 maxLength={100}
                 value={config.website}
                 onChange={(e) => updateField('website', e.target.value)}
+                placeholder="www.tjwang.com.my"
                 className={inputCls}
               />
             </div>

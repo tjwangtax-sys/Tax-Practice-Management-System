@@ -10,6 +10,7 @@ import {
   Pencil,
   MailOpen,
   FileText,
+  History,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -280,6 +281,8 @@ const CorrespondenceModal: React.FC<CorrespondenceModalProps> = ({ open, editing
           actionDate,
           remarks,
           attachmentUrl,
+          source: editing?.source ?? 'correspondence',
+          letterDirection: editing?.letterDirection ?? 'Logged',
         },
         editing?.id
       );
@@ -659,6 +662,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
   const [internalSubView, setInternalSubView] = useState<CorrespondenceSubView>(
     activeSubView ?? initialSubView
   );
+  const [lettersSection, setLettersSection] = useState<'templates' | 'history'>('templates');
 
   // When controlled by App routing (`activeSubView`), use it as the single source of truth
   // so sidebar highlights and in-page sub-tabs can never drift out of sync.
@@ -670,7 +674,8 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
   };
   const {
     clients,
-    correspondenceRecords,
+    loggedCorrespondenceRecords,
+    generatedLetterRecords,
     settings,
     customLetterTemplates,
     deleteCorrespondence,
@@ -730,7 +735,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
     let overdue = 0;
     let due7 = 0;
     let due14 = 0;
-    for (const r of correspondenceRecords) {
+    for (const r of loggedCorrespondenceRecords) {
       if (CLOSED_STATUSES.has(r.actionStatus)) {
         closed += 1;
         continue;
@@ -744,18 +749,18 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
       }
     }
     return {
-      total: correspondenceRecords.length,
+      total: loggedCorrespondenceRecords.length,
       open,
       closed,
       overdue,
       due7,
       due14,
     };
-  }, [correspondenceRecords, todayStr, in7DaysStr, in14DaysStr]);
+  }, [loggedCorrespondenceRecords, todayStr, in7DaysStr, in14DaysStr]);
 
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return correspondenceRecords.filter((r) => {
+    return loggedCorrespondenceRecords.filter((r) => {
       const isClosed = CLOSED_STATUSES.has(r.actionStatus);
       if (quickFilter === 'open' && isClosed) return false;
       if (quickFilter === 'closed' && !isClosed) return false;
@@ -784,7 +789,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
       return true;
     });
   }, [
-    correspondenceRecords,
+    loggedCorrespondenceRecords,
     quickFilter,
     statusFilter,
     categoryFilter,
@@ -1005,11 +1010,17 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display font-bold text-lg text-slate-900 tracking-tight">
-            {subView === 'letters' ? 'Letters — Template Generator' : 'Correspondence'}
+            {subView === 'letters'
+              ? lettersSection === 'history'
+                ? 'Letters — Generated History'
+                : 'Letters — Template Generator'
+              : 'Correspondence'}
           </h1>
           <p className="text-xs text-slate-500">
             {subView === 'letters'
-              ? 'Generate standardized Malaysian tax letters (single or batch) from templates with Print & PDF export'
+              ? lettersSection === 'history'
+                ? 'History of previously generated single and batch letters (kept separate from the Correspondence Register)'
+                : 'Generate standardized Malaysian tax letters (single or batch) from templates with Print & PDF export'
               : 'Central register for LHDN notices, queries, assessments, audits, appeals, SSM letters, and response deadlines'}
           </p>
         </div>
@@ -1024,7 +1035,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
         </button>
       </div>
 
-      {/* Sub-View Switcher: Correspondence Register | Letters */}
+      {/* Sub-View Switcher: Correspondence Register | Letters (Templates) | Generated History */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2 no-print">
         <button
           type="button"
@@ -1042,15 +1053,18 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
               subView === 'register' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
             }`}
           >
-            {correspondenceRecords.length}
+            {loggedCorrespondenceRecords.length}
           </span>
         </button>
 
         <button
           type="button"
-          onClick={() => handleSelectSubView('letters')}
+          onClick={() => {
+            setLettersSection('templates');
+            handleSelectSubView('letters');
+          }}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
-            subView === 'letters'
+            subView === 'letters' && lettersSection === 'templates'
               ? 'bg-teal-700 text-white border-teal-700'
               : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
           }`}
@@ -1059,16 +1073,46 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
           <span>Letters (Generate)</span>
           <span
             className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
-              subView === 'letters' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+              subView === 'letters' && lettersSection === 'templates'
+                ? 'bg-white/20 text-white'
+                : 'bg-slate-100 text-slate-600'
             }`}
           >
             {templateCount}
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setLettersSection('history');
+            handleSelectSubView('letters');
+          }}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+            subView === 'letters' && lettersSection === 'history'
+              ? 'bg-teal-700 text-white border-teal-700'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <History className="w-3.5 h-3.5" />
+          <span>Generated History</span>
+          <span
+            className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
+              subView === 'letters' && lettersSection === 'history'
+                ? 'bg-white/20 text-white'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {generatedLetterRecords.length}
+          </span>
+        </button>
       </div>
 
       {subView === 'letters' ? (
-        <LettersSubView />
+        <LettersSubView
+          activeSection={lettersSection}
+          onSectionChange={setLettersSection}
+        />
       ) : (
         <>
 
@@ -1194,7 +1238,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
         onPrint={handlePrint}
         onSavePdf={handleSavePdf}
         recordCount={displayedRecords.length}
-        totalCount={correspondenceRecords.length}
+        totalCount={loggedCorrespondenceRecords.length}
         primaryAction={
           !isReadOnly ? (
             <button
@@ -1293,7 +1337,7 @@ export const CorrespondenceView: React.FC<CorrespondenceViewProps> = ({
               {displayedRecords.length === 0 ? (
                 <tr>
                   <td colSpan={activeColumns.length + 1} className="px-4 py-12 text-center text-slate-500">
-                    {correspondenceRecords.length === 0
+                    {loggedCorrespondenceRecords.length === 0
                       ? 'No correspondence logged yet. Click "+ Add Correspondence" to record a letter or notice.'
                       : 'No correspondence records match the current filters.'}
                   </td>

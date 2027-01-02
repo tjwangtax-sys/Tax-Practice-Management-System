@@ -10,7 +10,9 @@ import {
   getFirmMonogram,
   hexToRgbTuple,
   loadFirmLetterheadConfig,
-  splitLetterBodyIntoPages,
+  normalizeFirmLetterheadConfig,
+  prepareSvgDataUrlForRasterization,
+  sanitizeLetterheadWebsite,
 } from '../modules/Correspondence/letterTemplates';
 
 export interface ExportColumn {
@@ -2719,6 +2721,74 @@ export function formalLetterContainsCjkOrNonLatin(payload: FormalTaxLetterPayloa
   return fields.some((field) => containsCjkOrNonLatinText(field));
 }
 
+export type LetterSpacingPreset = 'compact' | 'standard' | 'relaxed';
+
+export const DEFAULT_LETTER_SPACING_PRESET: LetterSpacingPreset = 'standard';
+
+export const LETTER_SPACING_OPTIONS: Array<{
+  value: LetterSpacingPreset;
+  label: string;
+}> = [
+  { value: 'compact', label: 'Compact' },
+  { value: 'standard', label: 'Standard' },
+  { value: 'relaxed', label: 'Relaxed' },
+];
+
+export interface LetterSpacingMetrics {
+  value: LetterSpacingPreset;
+  label: string;
+  cssLineHeight: number;
+  cssParaGapPx: number;
+  cssBlankLineEm: number;
+  pdfLineHeightFactor: number;
+  pdfBlankLineFactor: number;
+}
+
+const LETTER_SPACING_METRICS_MAP: Record<LetterSpacingPreset, LetterSpacingMetrics> = {
+  compact: {
+    value: 'compact',
+    label: 'Compact',
+    cssLineHeight: 1.38,
+    cssParaGapPx: 2,
+    cssBlankLineEm: 0.52,
+    pdfLineHeightFactor: 0.43,
+    pdfBlankLineFactor: 0.25,
+  },
+  standard: {
+    value: 'standard',
+    label: 'Standard',
+    cssLineHeight: 1.52,
+    cssParaGapPx: 4,
+    cssBlankLineEm: 0.68,
+    pdfLineHeightFactor: 0.48,
+    pdfBlankLineFactor: 0.32,
+  },
+  relaxed: {
+    value: 'relaxed',
+    label: 'Relaxed',
+    cssLineHeight: 1.72,
+    cssParaGapPx: 6,
+    cssBlankLineEm: 0.9,
+    pdfLineHeightFactor: 0.55,
+    pdfBlankLineFactor: 0.42,
+  },
+};
+
+export function resolveLetterSpacingPreset(
+  preset?: LetterSpacingPreset | string | null
+): LetterSpacingPreset {
+  if (preset === 'compact' || preset === 'standard' || preset === 'relaxed') {
+    return preset;
+  }
+  return DEFAULT_LETTER_SPACING_PRESET;
+}
+
+export function resolveLetterSpacingMetrics(
+  preset?: LetterSpacingPreset | string | null
+): LetterSpacingMetrics {
+  return LETTER_SPACING_METRICS_MAP[resolveLetterSpacingPreset(preset)];
+}
+
 export const LETTER_FONT_SIZE_OPTIONS: Array<{
   value: LetterFontSizePt;
   label: string;
@@ -2748,6 +2818,7 @@ export function resolveLetterFontSizePt(sizePt?: number | null): LetterFontSizeP
 export function loadLetterTypographyPreference(): {
   fontFamily: LetterFontFamily;
   fontSizePt: LetterFontSizePt;
+  spacingPreset: LetterSpacingPreset;
 } {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -2756,10 +2827,12 @@ export function loadLetterTypographyPreference(): {
         const parsed = JSON.parse(raw) as Partial<{
           fontFamily: LetterFontFamily;
           fontSizePt: number;
+          spacingPreset: LetterSpacingPreset;
         }>;
         return {
           fontFamily: resolveLetterFontMeta(parsed.fontFamily).value,
           fontSizePt: resolveLetterFontSizePt(parsed.fontSizePt),
+          spacingPreset: resolveLetterSpacingPreset(parsed.spacingPreset),
         };
       }
     }
@@ -2769,20 +2842,24 @@ export function loadLetterTypographyPreference(): {
   return {
     fontFamily: DEFAULT_LETTER_FONT_FAMILY,
     fontSizePt: DEFAULT_LETTER_FONT_SIZE_PT,
+    spacingPreset: DEFAULT_LETTER_SPACING_PRESET,
   };
 }
 
 export function saveLetterTypographyPreference(
   fontFamily: LetterFontFamily,
-  fontSizePt: LetterFontSizePt
+  fontSizePt: LetterFontSizePt,
+  spacingPreset?: LetterSpacingPreset
 ): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
+      const prev = loadLetterTypographyPreference();
       window.localStorage.setItem(
         LETTER_TYPOGRAPHY_STORAGE_KEY,
         JSON.stringify({
           fontFamily: resolveLetterFontMeta(fontFamily).value,
           fontSizePt: resolveLetterFontSizePt(fontSizePt),
+          spacingPreset: resolveLetterSpacingPreset(spacingPreset ?? prev.spacingPreset),
         })
       );
     }
@@ -3043,6 +3120,205 @@ function wrapFormattedRunsForJsPdf(
 // =============================================================================
 // Formal Standardized Tax Letter PDF & Print Export (A4 Portrait)
 // =============================================================================
+export type LetterheadPagesMode = 'first' | 'all' | 'custom';
+
+export interface LetterBodyPageSection {
+  content: string;
+  suppressLetterhead: boolean;
+}
+
+export const LETTER_PAGE_BREAK_NO_LETTERHEAD_MARKER = '---PAGE BREAK (NO LETTERHEAD)---';
+
+const PAGE_BREAK_NO_LH_LINE_REGEX =
+  /^\s*(?:[-–—]{2,}|—)\s*PAGE\s*BREAK\s*\(\s*NO[\s-]+LETTERHEAD\s*\)\s*(?:[-–—]{2,}|—)\s*$/i;
+const PAGE_BREAK_STD_LINE_REGEX =
+  /^\s*(?:[-–—]{2,}|—)\s*PAGE\s*BREAK\s*(?:[-–—]{2,}|—)\s*$/i;
+const PAGE_BREAK_STD_INLINE_REGEX =
+  /(?:[-–—]{3,}|—)\s*PAGE\s*BREAK(?!\s*\(\s*NO[\s-]+LETTERHEAD\s*\))\s*(?:[-–—]{3,}|—)/gi;
+
+/**
+ * Parses a human-friendly custom page specification such as "1, 2", "1, 3-5", or "2"
+ * into a Set of 1-based page numbers.
+ */
+export function parseLetterheadCustomPages(raw?: string | null): Set<number> {
+  const result = new Set<number>();
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return result;
+  const tokens = trimmed.split(/[,;\s]+/).filter(Boolean);
+  for (const token of tokens) {
+    const rangeMatch = token.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
+    if (rangeMatch) {
+      const a = Math.max(1, Math.min(999, Number.parseInt(rangeMatch[1], 10)));
+      const b = Math.max(1, Math.min(999, Number.parseInt(rangeMatch[2], 10)));
+      if (!Number.isNaN(a) && !Number.isNaN(b)) {
+        const start = Math.min(a, b);
+        const end = Math.max(a, b);
+        for (let p = start; p <= end; p += 1) {
+          result.add(p);
+        }
+      }
+      continue;
+    }
+    const singleMatch = token.match(/^(\d+)$/);
+    if (singleMatch) {
+      const n = Number.parseInt(singleMatch[1], 10);
+      if (!Number.isNaN(n) && n >= 1 && n <= 999) {
+        result.add(n);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Splits a letter body into explicit page sections on both "---PAGE BREAK---"
+ * and "---PAGE BREAK (NO LETTERHEAD)---" (case-insensitive, on its own line).
+ */
+export function splitLetterBodyIntoPageSections(rawBody?: string | null): LetterBodyPageSection[] {
+  const normalized = (rawBody || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(PAGE_BREAK_STD_INLINE_REGEX, '\n---PAGE BREAK---\n');
+  const lines = normalized.split('\n');
+  const sections: Array<{ lines: string[]; suppressLetterhead: boolean }> = [
+    { lines: [], suppressLetterhead: false },
+  ];
+
+  for (const line of lines) {
+    const plainLine = line.replace(/<\/?(?:b|i|u)>/gi, '');
+    if (PAGE_BREAK_NO_LH_LINE_REGEX.test(plainLine)) {
+      sections.push({ lines: [], suppressLetterhead: true });
+    } else if (PAGE_BREAK_STD_LINE_REGEX.test(plainLine)) {
+      sections.push({ lines: [], suppressLetterhead: false });
+    } else {
+      sections[sections.length - 1].lines.push(line);
+    }
+  }
+
+  return sections.map((sec, idx) => {
+    let start = 0;
+    let end = sec.lines.length;
+    if (idx > 0) {
+      while (start < end && !sec.lines[start].trim()) start += 1;
+    }
+    while (end > start && !sec.lines[end - 1].trim()) end -= 1;
+    return {
+      content: sec.lines.slice(start, end).join('\n'),
+      suppressLetterhead: sec.suppressLetterhead,
+    };
+  });
+}
+
+export interface LetterheadPageRuleInput {
+  include: boolean;
+  pagesMode: LetterheadPagesMode;
+  customPages: Set<number>;
+}
+
+export function shouldRenderLetterheadOnPage(
+  rule: LetterheadPageRuleInput,
+  pageNumber: number,
+  suppressLetterhead = false
+): boolean {
+  if (!rule.include) return false;
+  if (suppressLetterhead) return false;
+  if (rule.pagesMode === 'all') return true;
+  if (rule.pagesMode === 'custom') return rule.customPages.has(pageNumber);
+  return pageNumber === 1;
+}
+
+const COMPLIMENTARY_CLOSE_LINE_REGEX =
+  /^(?:yours\s+(?:faithfully|sincerely|truly)|(?:faithfully|sincerely)\s+yours|(?:best|warm|kind|with)\s+regards|regards|sincerely|for\s+and\s+on\s+behalf\s+of|此致|顺颂商祺|谨启|敬礼|谨上)\s*[,，.:：]?\s*$/i;
+
+const CLOSING_COURTESY_LINE_REGEX =
+  /^(?:please\s+(?:contact|reach\s+out|feel\s+free|do\s+not\s+hesitate|forward|let\s+us\s+know|revert|inform)|should\s+you\s+(?:have|require|need|wish)|if\s+you\s+(?:have|require|need|wish)|thank\s+you\s+for|we\s+thank\s+you|kindly\s+(?:contact|reach\s+out|let\s+us\s+know|revert)|如有任何|如蒙|谢谢|感谢)/i;
+
+/**
+ * Splits a single page section into its main body and trailing sign-off group
+ * (optional closing courtesy sentence + "Yours faithfully," + signature lines)
+ * so the sign-off stays grouped together (break-inside: avoid) and can optionally
+ * be pinned near the bottom of the page above the footer.
+ */
+export function splitLetterSectionIntoMainAndSignOff(sectionText?: string | null): {
+  mainText: string;
+  signOffText: string;
+} {
+  const normalized = (sectionText || '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  const totalLines = lines.length;
+  if (totalLines < 2) {
+    return { mainText: normalized, signOffText: '' };
+  }
+
+  const scanStart = Math.max(0, totalLines - 20);
+  let closeIdx = -1;
+  for (let i = totalLines - 1; i >= scanStart; i -= 1) {
+    const plain = lines[i].replace(/<\/?(?:b|i|u)>/gi, '').trim();
+    if (!plain) continue;
+    if (COMPLIMENTARY_CLOSE_LINE_REGEX.test(plain)) {
+      closeIdx = i;
+      break;
+    }
+  }
+
+  if (closeIdx <= 0) {
+    return { mainText: normalized, signOffText: '' };
+  }
+
+  // Ensure there is substantive body content above the close line
+  const hasMainBeforeClose = lines
+    .slice(0, closeIdx)
+    .some((line) => line.replace(/<\/?(?:b|i|u)>/gi, '').trim().length > 0);
+  if (!hasMainBeforeClose) {
+    return { mainText: normalized, signOffText: '' };
+  }
+
+  // Optionally include a single preceding closing courtesy paragraph ("Please contact us...", etc.)
+  let signOffStartIdx = closeIdx;
+  let prevNonEmptyIdx = closeIdx - 1;
+  let blankGapCount = 0;
+  while (
+    prevNonEmptyIdx >= 0 &&
+    !lines[prevNonEmptyIdx].replace(/<\/?(?:b|i|u)>/gi, '').trim()
+  ) {
+    prevNonEmptyIdx -= 1;
+    blankGapCount += 1;
+  }
+
+  if (prevNonEmptyIdx > 0 && blankGapCount <= 2) {
+    const prevPlain = lines[prevNonEmptyIdx].replace(/<\/?(?:b|i|u)>/gi, '').trim();
+    if (CLOSING_COURTESY_LINE_REGEX.test(prevPlain)) {
+      const hasBodyAboveCourtesy = lines
+        .slice(0, prevNonEmptyIdx)
+        .some((line) => line.replace(/<\/?(?:b|i|u)>/gi, '').trim().length > 0);
+      if (hasBodyAboveCourtesy) {
+        signOffStartIdx = prevNonEmptyIdx;
+      }
+    }
+  }
+
+  const mainLines = lines.slice(0, signOffStartIdx);
+  while (mainLines.length > 0 && !mainLines[mainLines.length - 1].trim()) {
+    mainLines.pop();
+  }
+
+  const signOffLines = lines.slice(signOffStartIdx);
+  while (signOffLines.length > 0 && !signOffLines[0].trim()) {
+    signOffLines.shift();
+  }
+  while (signOffLines.length > 0 && !signOffLines[signOffLines.length - 1].trim()) {
+    signOffLines.pop();
+  }
+
+  if (mainLines.length === 0 || signOffLines.length === 0) {
+    return { mainText: normalized, signOffText: '' };
+  }
+
+  return {
+    mainText: mainLines.join('\n'),
+    signOffText: signOffLines.join('\n'),
+  };
+}
+
 export interface FormalTaxLetterPayload {
   referenceNo: string;
   correspondenceId?: string;
@@ -3061,9 +3337,16 @@ export interface FormalTaxLetterPayload {
   body: string;
   filename?: string;
   includeLetterhead?: boolean;
+  includeLetterheadOnSubsequentPages?: boolean;
+  letterheadPagesMode?: LetterheadPagesMode;
+  letterheadCustomPages?: string;
+  includeReference?: boolean;
+  bodyOnly?: boolean;
   letterhead?: FirmLetterheadConfig;
   fontFamily?: LetterFontFamily;
   fontSizePt?: LetterFontSizePt;
+  letterSpacing?: LetterSpacingPreset;
+  pinSignOffToBottom?: boolean;
 }
 
 interface ResolvedPdfLogoAsset {
@@ -3115,6 +3398,9 @@ async function decodeDataUrlToPdfLogoAsset(dataUrl: string): Promise<ResolvedPdf
   const clean = dataUrl.trim();
   if (!clean.startsWith('data:image/')) return null;
   const nativeFormat = detectDataUrlPdfFormat(clean);
+  const loadSrc = clean.startsWith('data:image/svg+xml')
+    ? prepareSvgDataUrlForRasterization(clean)
+    : clean;
 
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
     return nativeFormat
@@ -3158,7 +3444,7 @@ async function decodeDataUrlToPdfLogoAsset(dataUrl: string): Promise<ResolvedPdf
       finish(null);
     };
     img.onerror = () => finish(null);
-    img.src = clean;
+    img.src = loadSrc;
   });
 
   if (decoded) return decoded;
@@ -3279,26 +3565,45 @@ export async function resolveLogoAssetForPdf(
 
 function resolveEffectiveLetterhead(payload: FormalTaxLetterPayload): {
   include: boolean;
+  pagesMode: LetterheadPagesMode;
+  customPages: Set<number>;
   config: FirmLetterheadConfig;
 } {
-  const include = payload.includeLetterhead !== false;
-  const config = payload.letterhead || loadFirmLetterheadConfig() || DEFAULT_FIRM_LETTERHEAD;
-  return { include, config };
+  const include = !payload.bodyOnly && payload.includeLetterhead !== false;
+  let pagesMode: LetterheadPagesMode = 'first';
+  if (
+    payload.letterheadPagesMode === 'first' ||
+    payload.letterheadPagesMode === 'all' ||
+    payload.letterheadPagesMode === 'custom'
+  ) {
+    pagesMode = payload.letterheadPagesMode;
+  } else if (payload.includeLetterheadOnSubsequentPages) {
+    pagesMode = 'all';
+  }
+  const customPages = parseLetterheadCustomPages(payload.letterheadCustomPages);
+  const config = normalizeFirmLetterheadConfig(
+    payload.letterhead || loadFirmLetterheadConfig() || DEFAULT_FIRM_LETTERHEAD
+  );
+  return { include, pagesMode, customPages, config };
 }
 
 function buildLetterheadContactLines(cfg: FirmLetterheadConfig): {
   phoneLine: string;
   webLine: string;
   compactFooterLine: string;
+  footerParts: string[];
 } {
   const telParts: string[] = [];
   if (cfg.phone?.trim()) telParts.push(`Tel: ${cfg.phone.trim()}`);
   if (cfg.whatsapp?.trim()) telParts.push(`WhatsApp: ${cfg.whatsapp.trim()}`);
   const phoneLine = telParts.join('  |  ');
 
+  const cleanEmail = (cfg.email || '').trim().replace(/^(?:e|email)\s*:\s*/i, '').trim();
+  const cleanWebsite = sanitizeLetterheadWebsite(cfg.website);
+
   const webParts: string[] = [];
-  if (cfg.email?.trim()) webParts.push(cfg.email.trim());
-  if (cfg.website?.trim()) webParts.push(cfg.website.trim());
+  if (cleanEmail) webParts.push(cleanEmail);
+  if (cleanWebsite) webParts.push(cleanWebsite);
   const webLine = webParts.join('  |  ');
 
   const footerParts: string[] = [];
@@ -3306,14 +3611,69 @@ function buildLetterheadContactLines(cfg: FirmLetterheadConfig): {
   if (cfg.department?.trim()) footerParts.push(cfg.department.trim());
   if (cfg.phone?.trim()) footerParts.push(`Tel: ${cfg.phone.trim()}`);
   if (cfg.whatsapp?.trim()) footerParts.push(`WhatsApp: ${cfg.whatsapp.trim()}`);
-  if (cfg.email?.trim()) footerParts.push(cfg.email.trim());
-  if (cfg.website?.trim()) footerParts.push(cfg.website.trim());
+  if (cleanEmail) footerParts.push(cleanEmail);
+  if (cleanWebsite) footerParts.push(cleanWebsite);
 
   return {
     phoneLine,
     webLine,
-    compactFooterLine: footerParts.join('  |  '),
+    compactFooterLine: footerParts.join(' | '),
+    footerParts,
   };
+}
+
+/**
+ * Packs footer contact segments into lines separated by " | " that strictly fit
+ * within maxWidth so domains/emails/phone numbers never clip past the right edge.
+ */
+function packFooterPartsToWidth(
+  parts: string[],
+  measureWidth: (text: string) => number,
+  maxWidth: number
+): string[] {
+  const cleanParts = parts.map((p) => p.trim()).filter(Boolean);
+  if (cleanParts.length === 0) return [];
+  const joinedAll = cleanParts.join(' | ');
+  if (measureWidth(joinedAll) <= maxWidth) return [joinedAll];
+
+  const lines: string[] = [];
+  let current = '';
+  for (const part of cleanParts) {
+    if (!current) {
+      current = part;
+    } else {
+      const candidate = `${current} | ${part}`;
+      if (measureWidth(candidate) <= maxWidth) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = part;
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function clampSingleLineTextToWidth(
+  text: string,
+  measureWidth: (t: string) => number,
+  maxWidth: number
+): string {
+  if (!text || measureWidth(text) <= maxWidth) return text;
+  const ellipsis = '...';
+  if (measureWidth(ellipsis) >= maxWidth) return '';
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (measureWidth(`${text.slice(0, mid).trimEnd()}${ellipsis}`) <= maxWidth) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return `${text.slice(0, lo).trimEnd()}${ellipsis}`;
 }
 
 /**
@@ -3332,7 +3692,9 @@ function renderFormalTaxLetterToJsPdf(
   }
   const startPage = doc.getNumberOfPages();
 
-  const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
+  const bodyOnly = Boolean(payload.bodyOnly);
+  const effectiveLh = resolveEffectiveLetterhead(payload);
+  const { include: includeLetterhead, config: lh } = effectiveLh;
   const [accentR, accentG, accentB] = hexToRgbTuple(lh.accentColor);
   const contactLines = buildLetterheadContactLines(lh);
   const letterFontMeta = resolveLetterFontMeta(payload.fontFamily);
@@ -3343,11 +3705,12 @@ function renderFormalTaxLetterToJsPdf(
   const pageHeight = 297;
   const marginX = 20;
   const marginTop = 16;
-  const footerReserve = includeLetterhead ? 21 : 17;
+  const footerReserve = includeLetterhead ? 21 : bodyOnly ? 14 : 17;
   const contentWidth = pageWidth - marginX * 2; // 170mm
   const maxY = pageHeight - footerReserve;
 
-  const refNo = sanitizePdfText(payload.referenceNo) || '-';
+  const refNo =
+    payload.includeReference === false ? '' : sanitizePdfText(payload.referenceNo).trim();
   const dateLabel = sanitizePdfText(payload.letterDateLabel) || '-';
   const clientName = sanitizePdfText(payload.clientName) || '-';
   const clientId = sanitizePdfText(payload.clientId) || '-';
@@ -3357,7 +3720,7 @@ function renderFormalTaxLetterToJsPdf(
   const ya = sanitizePdfText(payload.ya) || '-';
   const rawPic = sanitizePdfText(payload.pic).trim();
   const pic = rawPic && rawPic !== '-' ? rawPic : '';
-  const subject = sanitizePdfText(payload.subject) || 'OFFICIAL TAX CORRESPONDENCE';
+  const subject = sanitizePdfText(payload.subject).trim();
   doc.setFont(bodyPdfFont, 'bold');
   doc.setFontSize(Math.max(9.5, bodyFontSize - 0.5));
   const recipientNameLines = wrapPdfTextStrict(doc, payload.recipientName || clientName, 78);
@@ -3367,17 +3730,15 @@ function renderFormalTaxLetterToJsPdf(
 
   let y = marginTop;
 
-  const drawLetterhead = (isContinuation: boolean) => {
-    // Render the full firm letterhead header ONLY on Page 1 of each letter.
-    // On Page 2 and subsequent pages, begin directly with continuation body content at the top margin.
-    if (isContinuation) {
-      y = marginTop + 3;
-      return;
-    }
-
-    if (!includeLetterhead) {
-      // Reserve clean top space on Page 1 for physical pre-printed firm letterhead stationery
-      y = marginTop + 26;
+  const drawLetterhead = (pageNumber: number, suppressLetterhead = false) => {
+    const showLh = shouldRenderLetterheadOnPage(effectiveLh, pageNumber, suppressLetterhead);
+    if (!showLh) {
+      if (pageNumber === 1 && !includeLetterhead && !bodyOnly) {
+        // Reserve clean top space on Page 1 for physical pre-printed firm letterhead stationery
+        y = marginTop + 26;
+      } else {
+        y = marginTop + 3;
+      }
       return;
     }
 
@@ -3521,109 +3882,141 @@ function renderFormalTaxLetterToJsPdf(
     y += 6.2;
   };
 
-  drawLetterhead(false);
+  if (bodyOnly) {
+    // Body Only mode: start Page 1 directly with the Letter Body at clean standard top/side margins
+    // (no letterhead, no pre-printed spacer, no recipient block, no metadata block, no RE: subject)
+    y = marginTop + 3;
+  } else {
+    drawLetterhead(1, false);
 
-  // Reference / Date & Recipient block
-  const topBlockY = y;
-  let leftY = topBlockY;
-  doc.setFont(bodyPdfFont, 'bold');
-  doc.setFontSize(Math.max(9.5, bodyFontSize - 0.5));
-  doc.setTextColor(15, 23, 42);
-  for (const line of recipientNameLines) {
-    doc.text(line, marginX, leftY);
-    leftY += 4.3;
-  }
-  doc.setFont(bodyPdfFont, 'normal');
-  doc.setFontSize(Math.max(9, bodyFontSize - 1));
-  doc.setTextColor(51, 65, 85);
-  for (const line of recipientAddrLines) {
-    doc.text(line, marginX, leftY);
-    leftY += 4.1;
-  }
-
-  let rightY = topBlockY;
-  const metaRightX = pageWidth - marginX; // 190mm
-  const metaLabelX = 106; // leaves 8mm gutter after 78mm recipient block (20..98mm)
-  const metaValX = 124; // 18mm dedicated label column (widest label "Client ID:" is ~13.5mm -> guaranteed 4.5mm+ gap)
-  const metaValMaxW = metaRightX - metaValX; // 66mm dedicated left-aligned value column
-  const metaRows: Array<{ label: string; value: string; boldValue?: boolean }> = [
-    { label: 'Our Ref:', value: refNo, boldValue: true },
-    { label: 'Date:', value: dateLabel },
-    { label: 'Client ID:', value: clientId },
-    { label: 'TIN:', value: tin },
-  ];
-  if (companyNo) metaRows.push({ label: 'Reg. No.:', value: companyNo });
-  metaRows.push({ label: 'FYE / YA:', value: `${fye} / YA ${ya}` });
-
-  for (const row of metaRows) {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.0);
-    doc.setTextColor(71, 85, 105);
-    doc.text(row.label, metaLabelX, rightY);
-
-    // Monospace left-aligned value at fixed metaValX:
-    // 1) Mathematically prevents value from ever colliding with "Our Ref:" label
-    // 2) Keeps "I" vs "1" (e.g. CP204I) visually unmistakable and matches Print Preview
-    doc.setFont('courier', row.boldValue ? 'bold' : 'normal');
-    doc.setFontSize(7.8);
+    // Reference / Date & Recipient block
+    const topBlockY = y;
+    let leftY = topBlockY;
+    doc.setFont(bodyPdfFont, 'bold');
+    doc.setFontSize(Math.max(9.5, bodyFontSize - 0.5));
     doc.setTextColor(15, 23, 42);
-    const valLines = wrapPdfTextStrict(doc, row.value, metaValMaxW);
-    const safeLines = valLines.length > 0 ? valLines : ['-'];
-    safeLines.forEach((vLine, lIdx) => {
-      doc.text(vLine, metaValX, rightY + lIdx * 3.6);
-    });
-    rightY += Math.max(1, safeLines.length) * 3.6 + 0.6;
+    for (const line of recipientNameLines) {
+      doc.text(line, marginX, leftY);
+      leftY += 4.3;
+    }
+    doc.setFont(bodyPdfFont, 'normal');
+    doc.setFontSize(Math.max(9, bodyFontSize - 1));
+    doc.setTextColor(51, 65, 85);
+    for (const line of recipientAddrLines) {
+      doc.text(line, marginX, leftY);
+      leftY += 4.1;
+    }
+
+    let rightY = topBlockY;
+    const metaRightX = pageWidth - marginX; // 190mm
+    const metaLabelX = 106; // leaves 8mm gutter after 78mm recipient block (20..98mm)
+    const metaValX = 124; // 18mm dedicated label column (widest label "Client ID:" is ~13.5mm -> guaranteed 4.5mm+ gap)
+    const metaValMaxW = metaRightX - metaValX; // 66mm dedicated left-aligned value column
+    const metaRows: Array<{ label: string; value: string; boldValue?: boolean }> = [];
+    if (refNo) metaRows.push({ label: 'Our Ref:', value: refNo, boldValue: true });
+    metaRows.push(
+      { label: 'Date:', value: dateLabel },
+      { label: 'Client ID:', value: clientId },
+      { label: 'TIN:', value: tin }
+    );
+    if (companyNo) metaRows.push({ label: 'Reg. No.:', value: companyNo });
+    metaRows.push({ label: 'FYE / YA:', value: `${fye} / YA ${ya}` });
+
+    for (const row of metaRows) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.0);
+      doc.setTextColor(71, 85, 105);
+      doc.text(row.label, metaLabelX, rightY);
+
+      // Monospace left-aligned value at fixed metaValX:
+      // 1) Mathematically prevents value from ever colliding with "Our Ref:" label
+      // 2) Keeps "I" vs "1" (e.g. CP204I) visually unmistakable and matches Print Preview
+      doc.setFont('courier', row.boldValue ? 'bold' : 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(15, 23, 42);
+      const valLines = wrapPdfTextStrict(doc, row.value, metaValMaxW);
+      const safeLines = valLines.length > 0 ? valLines : ['-'];
+      safeLines.forEach((vLine, lIdx) => {
+        doc.text(vLine, metaValX, rightY + lIdx * 3.6);
+      });
+      rightY += Math.max(1, safeLines.length) * 3.6 + 0.6;
+    }
+
+    y = Math.max(leftY, rightY) + 5;
+
+    // Bold Subject Line with bottom border (omitted completely when subject is blank)
+    if (subject) {
+      doc.setFont(bodyPdfFont, 'bold');
+      doc.setFontSize(bodyFontSize + 0.3);
+      doc.setTextColor(15, 23, 42);
+      const subjectLines = wrapPdfTextStrict(doc, `RE: ${subject}`, contentWidth);
+      for (const sLine of subjectLines) {
+        doc.text(sLine, marginX, y);
+        y += Math.max(4.6, bodyFontSize * 0.47);
+      }
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.35);
+      doc.line(marginX, y - 1.4, pageWidth - marginX, y - 1.4);
+      y += 5.5;
+    }
   }
 
-  y = Math.max(leftY, rightY) + 5;
-
-  // Bold Subject Line with bottom border
-  doc.setFont(bodyPdfFont, 'bold');
-  doc.setFontSize(bodyFontSize + 0.3);
-  doc.setTextColor(15, 23, 42);
-  const subjectLines = wrapPdfTextStrict(doc, `RE: ${subject}`, contentWidth);
-  for (const sLine of subjectLines) {
-    doc.text(sLine, marginX, y);
-    y += Math.max(4.6, bodyFontSize * 0.47);
-  }
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.35);
-  doc.line(marginX, y - 1.4, pageWidth - marginX, y - 1.4);
-  y += 5.5;
-
-  // Body paragraphs (supports explicit "---PAGE BREAK---" markers, inline bold/italic/underline, font family/size, plus automatic overflow pagination)
-  const bodyLineH = Number((bodyFontSize * 0.48).toFixed(2));
-  const blankLineH = Number((bodyFontSize * 0.33).toFixed(2));
+  // Body paragraphs (supports explicit "---PAGE BREAK---" & "---PAGE BREAK (NO LETTERHEAD)---", inline bold/italic/underline, font family/size, spacing preset, sign-off grouping, and optional bottom pinning)
+  const spacingMetrics = resolveLetterSpacingMetrics(payload.letterSpacing);
+  const pinSignOffToBottom = Boolean(payload.pinSignOffToBottom);
+  const bodyLineH = Number((bodyFontSize * spacingMetrics.pdfLineHeightFactor).toFixed(2));
+  const blankLineH = Number((bodyFontSize * spacingMetrics.pdfBlankLineFactor).toFixed(2));
   const underlineWidthMm = Math.max(0.18, bodyFontSize * 0.022);
   const underlineOffsetMm = Number((bodyFontSize * 0.095).toFixed(2));
 
-  const startContinuationPage = () => {
+  const startContinuationPage = (suppressLetterhead: boolean) => {
     doc.addPage();
     y = marginTop;
-    drawLetterhead(true);
+    const nextLetterPageNo = doc.getNumberOfPages() - startPage + 1;
+    drawLetterhead(nextLetterPageNo, suppressLetterhead);
     doc.setFont(bodyPdfFont, 'normal');
     doc.setFontSize(bodyFontSize);
     doc.setTextColor(30, 41, 59);
+  };
+
+  const drawWrappedLineJsPdf = (wrappedLine: FormattedTextRun[]) => {
+    let cursorX = marginX;
+    for (const seg of wrappedLine) {
+      doc.setFont(bodyPdfFont, getJsPdfFontStyle(seg));
+      doc.setFontSize(bodyFontSize);
+      doc.setTextColor(30, 41, 59);
+      doc.text(seg.text, cursorX, y);
+      const segW = doc.getTextWidth(seg.text);
+      if (seg.underline && seg.text.trim().length > 0) {
+        doc.setDrawColor(30, 41, 59);
+        doc.setLineWidth(underlineWidthMm);
+        doc.line(cursorX, y + underlineOffsetMm, cursorX + segW, y + underlineOffsetMm);
+      }
+      cursorX += segW;
+    }
+    y += bodyLineH;
   };
 
   doc.setFont(bodyPdfFont, 'normal');
   doc.setFontSize(bodyFontSize);
   doc.setTextColor(30, 41, 59);
 
-  const explicitPages = splitLetterBodyIntoPages(payload.body);
+  const explicitSections = splitLetterBodyIntoPageSections(payload.body);
 
-  explicitPages.forEach((pageContent, pageIdx) => {
-    if (pageIdx > 0) {
-      startContinuationPage();
+  explicitSections.forEach((section, sectionIdx) => {
+    if (sectionIdx > 0) {
+      startContinuationPage(section.suppressLetterhead);
     }
-    const parsedParagraphLines = parseFormattedLetterLines(pageContent);
 
-    for (const paraRuns of parsedParagraphLines) {
+    const { mainText, signOffText } = splitLetterSectionIntoMainAndSignOff(section.content);
+    const parsedMainLines = parseFormattedLetterLines(mainText);
+
+    for (const paraRuns of parsedMainLines) {
       const hasVisibleText = paraRuns.some((r) => sanitizePdfInlineRun(r.text).trim().length > 0);
       if (!hasVisibleText) {
         y += blankLineH;
         if (y > maxY) {
-          startContinuationPage();
+          startContinuationPage(section.suppressLetterhead);
         }
         continue;
       }
@@ -3638,23 +4031,71 @@ function renderFormalTaxLetterToJsPdf(
 
       for (const wrappedLine of wrappedLines) {
         if (y + bodyLineH > maxY) {
-          startContinuationPage();
+          startContinuationPage(section.suppressLetterhead);
         }
-        let cursorX = marginX;
-        for (const seg of wrappedLine) {
-          doc.setFont(bodyPdfFont, getJsPdfFontStyle(seg));
-          doc.setFontSize(bodyFontSize);
-          doc.setTextColor(30, 41, 59);
-          doc.text(seg.text, cursorX, y);
-          const segW = doc.getTextWidth(seg.text);
-          if (seg.underline && seg.text.trim().length > 0) {
-            doc.setDrawColor(30, 41, 59);
-            doc.setLineWidth(underlineWidthMm);
-            doc.line(cursorX, y + underlineOffsetMm, cursorX + segW, y + underlineOffsetMm);
+        drawWrappedLineJsPdf(wrappedLine);
+      }
+    }
+
+    if (signOffText) {
+      const parsedSignOffLines = parseFormattedLetterLines(signOffText);
+      const signOffItems: Array<
+        { kind: 'blank' } | { kind: 'line'; runs: FormattedTextRun[] }
+      > = [];
+      let signOffHeightMm = 0;
+
+      for (const paraRuns of parsedSignOffLines) {
+        const hasVisibleText = paraRuns.some(
+          (r) => sanitizePdfInlineRun(r.text).trim().length > 0
+        );
+        if (!hasVisibleText) {
+          signOffItems.push({ kind: 'blank' });
+          signOffHeightMm += blankLineH;
+          continue;
+        }
+        const wrappedLines = wrapFormattedRunsForJsPdf(
+          doc,
+          paraRuns,
+          bodyPdfFont,
+          bodyFontSize,
+          contentWidth
+        );
+        for (const wl of wrappedLines) {
+          signOffItems.push({ kind: 'line', runs: wl });
+          signOffHeightMm += bodyLineH;
+        }
+      }
+
+      const gapBeforeSignOff = mainText.trim() ? blankLineH : 0;
+      const naturalStartY = y + gapBeforeSignOff;
+
+      // Keep the closing + sign-off grouped together (break-inside: avoid)
+      if (naturalStartY + signOffHeightMm > maxY && signOffHeightMm <= maxY - (marginTop + 6)) {
+        startContinuationPage(section.suppressLetterhead);
+      } else {
+        y = naturalStartY;
+      }
+
+      // Optionally pin the sign-off block near the bottom of the page above the footer without overlapping body text
+      if (pinSignOffToBottom) {
+        const pinnedStartY = maxY - signOffHeightMm - 1.5;
+        if (pinnedStartY > y) {
+          y = pinnedStartY;
+        }
+      }
+
+      for (const item of signOffItems) {
+        if (item.kind === 'blank') {
+          y += blankLineH;
+          if (y > maxY) {
+            startContinuationPage(section.suppressLetterhead);
           }
-          cursorX += segW;
+        } else {
+          if (y + bodyLineH > maxY) {
+            startContinuationPage(section.suppressLetterhead);
+          }
+          drawWrappedLineJsPdf(item.runs);
         }
-        y += bodyLineH;
       }
     }
   });
@@ -3664,44 +4105,108 @@ function renderFormalTaxLetterToJsPdf(
 
   for (let p = startPage; p <= endPage; p += 1) {
     doc.setPage(p);
-    if (includeLetterhead) {
+    const pageNumText = `Page ${p - startPage + 1} of ${letterPageCount}`;
+    const rightEdgeX = pageWidth - marginX;
+
+    if (bodyOnly) {
+      // Body Only mode: omit letterhead footer & reference; show subtle pagination only on multi-page output
+      if (letterPageCount > 1) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        doc.setTextColor(148, 163, 184);
+        doc.text(pageNumText, rightEdgeX, pageHeight - 9, { align: 'right' });
+      }
+    } else if (includeLetterhead) {
+      const sanitizedFooterParts = contactLines.footerParts
+        .map((part) => sanitizePdfText(part).trim())
+        .filter(Boolean);
+      const compactFooter = sanitizedFooterParts.join(' | ');
+
+      // Fit firm footer strictly within contentWidth (shrink slightly first, then wrap cleanly at " | " boundaries)
+      let firmFontSize = 7.1;
+      let firmLines: string[] = [];
+      if (compactFooter) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(firmFontSize);
+        const rawWidth = doc.getTextWidth(compactFooter);
+        if (rawWidth <= contentWidth) {
+          firmLines = [compactFooter];
+        } else {
+          const scaledSize = Math.max(
+            6.1,
+            Math.floor(((firmFontSize * contentWidth) / rawWidth) * 10) / 10
+          );
+          firmFontSize = scaledSize;
+          doc.setFontSize(firmFontSize);
+          if (doc.getTextWidth(compactFooter) <= contentWidth) {
+            firmLines = [compactFooter];
+          } else {
+            firmFontSize = 6.6;
+            doc.setFontSize(firmFontSize);
+            const packed = packFooterPartsToWidth(
+              sanitizedFooterParts,
+              (t) => doc.getTextWidth(t),
+              contentWidth
+            );
+            firmLines = packed
+              .flatMap((line) => wrapPdfTextStrict(doc, line, contentWidth))
+              .slice(0, 2);
+          }
+        }
+      }
+
+      const isWrappedFirmFooter = firmLines.length > 1;
+      const ruleY = isWrappedFirmFooter ? pageHeight - 17.8 : pageHeight - 15.2;
+      const firmStartY = isWrappedFirmFooter ? pageHeight - 14.3 : pageHeight - 11.5;
+      const bottomRowY = pageHeight - 7.6;
+
       doc.setDrawColor(accentR, accentG, accentB);
       doc.setLineWidth(0.32);
-      doc.line(marginX, pageHeight - 15.5, pageWidth - marginX, pageHeight - 15.5);
+      doc.line(marginX, ruleY, rightEdgeX, ruleY);
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.2);
-      doc.setTextColor(accentR, accentG, accentB);
-      const compactFooter = sanitizePdfText(contactLines.compactFooterLine);
-      if (compactFooter) {
-        doc.text(compactFooter, marginX, pageHeight - 11.6);
+      if (firmLines.length > 0) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(firmFontSize);
+        doc.setTextColor(accentR, accentG, accentB);
+        firmLines.forEach((line, lIdx) => {
+          doc.text(line, marginX, firmStartY + lIdx * 3.1);
+        });
       }
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.1);
       doc.setTextColor(100, 116, 139);
-      const footerLeftParts = [`Ref: ${refNo}`];
-      if (pic) footerLeftParts.push(`PIC: ${pic}`);
-      footerLeftParts.push('Private & Confidential');
-      doc.text(footerLeftParts.join('  |  '), marginX, pageHeight - 7.8);
-      doc.text(
-        `Page ${p - startPage + 1} of ${letterPageCount}`,
-        pageWidth - marginX,
-        pageHeight - 7.8,
-        { align: 'right' }
+      const pageNumW = doc.getTextWidth(pageNumText);
+      const maxLeftW = Math.max(20, contentWidth - pageNumW - 5);
+      const rawFooterLeft = refNo
+        ? `Ref: ${refNo} | Private & Confidential`
+        : 'Private & Confidential';
+      const safeFooterLeft = clampSingleLineTextToWidth(
+        rawFooterLeft,
+        (t) => doc.getTextWidth(t),
+        maxLeftW
       );
+      if (safeFooterLeft) {
+        doc.text(safeFooterLeft, marginX, bottomRowY);
+      }
+      doc.text(pageNumText, rightEdgeX, bottomRowY, { align: 'right' });
     } else {
       // Minimal reference / pagination line only so pre-printed paper footers stay unobstructed
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.2);
       doc.setTextColor(148, 163, 184);
-      doc.text(`Ref: ${refNo}`, marginX, pageHeight - 9);
-      doc.text(
-        `Page ${p - startPage + 1} of ${letterPageCount}`,
-        pageWidth - marginX,
-        pageHeight - 9,
-        { align: 'right' }
-      );
+      const pageNumW = doc.getTextWidth(pageNumText);
+      if (refNo) {
+        const safeRefText = clampSingleLineTextToWidth(
+          `Ref: ${refNo}`,
+          (t) => doc.getTextWidth(t),
+          Math.max(20, contentWidth - pageNumW - 5)
+        );
+        if (safeRefText) {
+          doc.text(safeRefText, marginX, pageHeight - 9);
+        }
+      }
+      doc.text(pageNumText, rightEdgeX, pageHeight - 9, { align: 'right' });
     }
   }
 
@@ -3918,7 +4423,9 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
     let totalPdfPagesAdded = 0;
 
     for (const payload of payloads) {
-      const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
+      const bodyOnly = Boolean(payload.bodyOnly);
+      const effectiveLh = resolveEffectiveLetterhead(payload);
+      const { include: includeLetterhead, config: lh } = effectiveLh;
       const accent = /^#[0-9A-Fa-f]{6}$/.test(lh.accentColor || '') ? lh.accentColor : '#790D16';
       const contactLines = buildLetterheadContactLines(lh);
       const letterFontMeta = resolveLetterFontMeta(payload.fontFamily);
@@ -3930,10 +4437,10 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
       const marginX = mm(20);
       const marginTop = mm(16);
       const contentWidth = canvasW - marginX * 2;
-      const footerReserve = mm(includeLetterhead ? 21 : 17);
+      const footerReserve = mm(includeLetterhead ? 21 : bodyOnly ? 14 : 17);
       const maxY = canvasH - footerReserve;
 
-      const refNo = (payload.referenceNo || '-').trim() || '-';
+      const refNo = payload.includeReference === false ? '' : (payload.referenceNo || '').trim();
       const dateLabel = (payload.letterDateLabel || '-').trim() || '-';
       const clientName = (payload.clientName || '-').trim() || '-';
       const clientId = (payload.clientId || '-').trim() || '-';
@@ -3943,7 +4450,7 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
       const ya = (payload.ya || '-').trim() || '-';
       const rawPic = (payload.pic || '').trim();
       const pic = rawPic && rawPic !== '-' ? rawPic : '';
-      const subject = (payload.subject || 'OFFICIAL TAX CORRESPONDENCE').trim();
+      const subject = (payload.subject || '').trim();
 
       const letterCanvases: HTMLCanvasElement[] = [];
 
@@ -3965,8 +4472,7 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
       let current = createBlankPageCanvas();
       let y = marginTop;
 
-      // Page 1 Letterhead ONLY
-      if (includeLetterhead) {
+      const drawCanvasLetterhead = () => {
         const headerStartY = y;
         const rightEdgeX = canvasW - marginX;
         const logoHeightPx = clampLetterheadLogoHeightPx(lh.logoHeightPx);
@@ -4113,129 +4619,173 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
         current.ctx.lineTo(rightEdgeX, y);
         current.ctx.stroke();
         y += mm(6.2);
+      };
+
+      if (bodyOnly) {
+        // Body Only mode: start Page 1 directly with the Letter Body at clean standard top/side margins
+        y = marginTop + mm(3);
       } else {
-        y = marginTop + mm(26);
-      }
+        // Page 1 Letterhead (follows Letterhead Pages setting)
+        if (shouldRenderLetterheadOnPage(effectiveLh, 1, false)) {
+          drawCanvasLetterhead();
+        } else if (!includeLetterhead) {
+          y = marginTop + mm(26);
+        } else {
+          y = marginTop + mm(3);
+        }
 
-      // Page 1 Recipient & Meta block
-      const topBlockY = y;
-      let leftY = topBlockY;
-      const recipientNameSizePx = pt(Math.max(9.5, bodyFontSizePt - 0.5));
-      const recipientAddrSizePx = pt(Math.max(9, bodyFontSizePt - 1));
-      const recipientNameLines = wrapPlainTextForCanvas(
-        current.ctx,
-        payload.recipientName || clientName,
-        mm(78),
-        recipientNameSizePx,
-        bodyCssStack,
-        true
-      );
-      current.ctx.fillStyle = '#0f172a';
-      current.ctx.font = buildCanvasFontString(recipientNameSizePx, bodyCssStack, true);
-      for (const line of recipientNameLines) {
-        current.ctx.fillText(line, marginX, leftY);
-        leftY += mm(4.3);
-      }
-
-      const recipientAddrLines = wrapPlainTextForCanvas(
-        current.ctx,
-        payload.recipientAddress || '',
-        mm(78),
-        recipientAddrSizePx,
-        bodyCssStack
-      );
-      current.ctx.fillStyle = '#334155';
-      current.ctx.font = buildCanvasFontString(recipientAddrSizePx, bodyCssStack);
-      for (const line of recipientAddrLines) {
-        current.ctx.fillText(line, marginX, leftY);
-        leftY += mm(4.1);
-      }
-
-      let rightY = topBlockY;
-      const metaLabelX = mm(106);
-      const metaValX = mm(124);
-      const metaValMaxW = canvasW - marginX - metaValX;
-      const metaRows: Array<{ label: string; value: string; boldValue?: boolean }> = [
-        { label: 'Our Ref:', value: refNo, boldValue: true },
-        { label: 'Date:', value: dateLabel },
-        { label: 'Client ID:', value: clientId },
-        { label: 'TIN:', value: tin },
-      ];
-      if (companyNo) metaRows.push({ label: 'Reg. No.:', value: companyNo });
-      metaRows.push({ label: 'FYE / YA:', value: `${fye} / YA ${ya}` });
-
-      for (const row of metaRows) {
-        current.ctx.fillStyle = '#475569';
-        current.ctx.font = buildCanvasFontString(pt(8.0), LETTER_CJK_FONT_STACK, true);
-        current.ctx.fillText(row.label, metaLabelX, rightY);
-
-        const monoStack = `ui-monospace, monospace, ${LETTER_CJK_FONT_STACK}`;
-        const valLines = wrapPlainTextForCanvas(
+        // Page 1 Recipient & Meta block
+        const topBlockY = y;
+        let leftY = topBlockY;
+        const recipientNameSizePx = pt(Math.max(9.5, bodyFontSizePt - 0.5));
+        const recipientAddrSizePx = pt(Math.max(9, bodyFontSizePt - 1));
+        const recipientNameLines = wrapPlainTextForCanvas(
           current.ctx,
-          row.value,
-          metaValMaxW,
-          pt(7.8),
-          monoStack,
-          Boolean(row.boldValue)
+          payload.recipientName || clientName,
+          mm(78),
+          recipientNameSizePx,
+          bodyCssStack,
+          true
         );
-        const safeLines = valLines.length > 0 ? valLines : ['-'];
         current.ctx.fillStyle = '#0f172a';
-        current.ctx.font = buildCanvasFontString(pt(7.8), monoStack, Boolean(row.boldValue));
-        safeLines.forEach((vLine, idx) => {
-          current.ctx.fillText(vLine, metaValX, rightY + idx * mm(3.6));
-        });
-        rightY += Math.max(1, safeLines.length) * mm(3.6) + mm(0.6);
+        current.ctx.font = buildCanvasFontString(recipientNameSizePx, bodyCssStack, true);
+        for (const line of recipientNameLines) {
+          current.ctx.fillText(line, marginX, leftY);
+          leftY += mm(4.3);
+        }
+
+        const recipientAddrLines = wrapPlainTextForCanvas(
+          current.ctx,
+          payload.recipientAddress || '',
+          mm(78),
+          recipientAddrSizePx,
+          bodyCssStack
+        );
+        current.ctx.fillStyle = '#334155';
+        current.ctx.font = buildCanvasFontString(recipientAddrSizePx, bodyCssStack);
+        for (const line of recipientAddrLines) {
+          current.ctx.fillText(line, marginX, leftY);
+          leftY += mm(4.1);
+        }
+
+        let rightY = topBlockY;
+        const metaLabelX = mm(106);
+        const metaValX = mm(124);
+        const metaValMaxW = canvasW - marginX - metaValX;
+        const metaRows: Array<{ label: string; value: string; boldValue?: boolean }> = [];
+        if (refNo) metaRows.push({ label: 'Our Ref:', value: refNo, boldValue: true });
+        metaRows.push(
+          { label: 'Date:', value: dateLabel },
+          { label: 'Client ID:', value: clientId },
+          { label: 'TIN:', value: tin }
+        );
+        if (companyNo) metaRows.push({ label: 'Reg. No.:', value: companyNo });
+        metaRows.push({ label: 'FYE / YA:', value: `${fye} / YA ${ya}` });
+
+        for (const row of metaRows) {
+          current.ctx.fillStyle = '#475569';
+          current.ctx.font = buildCanvasFontString(pt(8.0), LETTER_CJK_FONT_STACK, true);
+          current.ctx.fillText(row.label, metaLabelX, rightY);
+
+          const monoStack = `ui-monospace, monospace, ${LETTER_CJK_FONT_STACK}`;
+          const valLines = wrapPlainTextForCanvas(
+            current.ctx,
+            row.value,
+            metaValMaxW,
+            pt(7.8),
+            monoStack,
+            Boolean(row.boldValue)
+          );
+          const safeLines = valLines.length > 0 ? valLines : ['-'];
+          current.ctx.fillStyle = '#0f172a';
+          current.ctx.font = buildCanvasFontString(pt(7.8), monoStack, Boolean(row.boldValue));
+          safeLines.forEach((vLine, idx) => {
+            current.ctx.fillText(vLine, metaValX, rightY + idx * mm(3.6));
+          });
+          rightY += Math.max(1, safeLines.length) * mm(3.6) + mm(0.6);
+        }
+
+        y = Math.max(leftY, rightY) + mm(5);
+
+        // Page 1 Subject line (omitted completely when subject is blank)
+        if (subject) {
+          const subjectSizePx = pt(bodyFontSizePt + 0.3);
+          const subjectLines = wrapPlainTextForCanvas(
+            current.ctx,
+            `RE: ${subject}`,
+            contentWidth,
+            subjectSizePx,
+            bodyCssStack,
+            true
+          );
+          current.ctx.fillStyle = '#0f172a';
+          current.ctx.font = buildCanvasFontString(subjectSizePx, bodyCssStack, true);
+          for (const sLine of subjectLines) {
+            current.ctx.fillText(sLine, marginX, y);
+            y += mm(Math.max(4.6, bodyFontSizePt * 0.47));
+          }
+          current.ctx.strokeStyle = '#0f172a';
+          current.ctx.lineWidth = mm(0.35);
+          current.ctx.beginPath();
+          current.ctx.moveTo(marginX, y - mm(1.4));
+          current.ctx.lineTo(canvasW - marginX, y - mm(1.4));
+          current.ctx.stroke();
+          y += mm(5.5);
+        }
       }
 
-      y = Math.max(leftY, rightY) + mm(5);
-
-      // Page 1 Subject line
-      const subjectSizePx = pt(bodyFontSizePt + 0.3);
-      const subjectLines = wrapPlainTextForCanvas(
-        current.ctx,
-        `RE: ${subject}`,
-        contentWidth,
-        subjectSizePx,
-        bodyCssStack,
-        true
-      );
-      current.ctx.fillStyle = '#0f172a';
-      current.ctx.font = buildCanvasFontString(subjectSizePx, bodyCssStack, true);
-      for (const sLine of subjectLines) {
-        current.ctx.fillText(sLine, marginX, y);
-        y += mm(Math.max(4.6, bodyFontSizePt * 0.47));
-      }
-      current.ctx.strokeStyle = '#0f172a';
-      current.ctx.lineWidth = mm(0.35);
-      current.ctx.beginPath();
-      current.ctx.moveTo(marginX, y - mm(1.4));
-      current.ctx.lineTo(canvasW - marginX, y - mm(1.4));
-      current.ctx.stroke();
-      y += mm(5.5);
-
-      // Body paragraphs with explicit "---PAGE BREAK---" splits and automatic overflow
+      // Body paragraphs with explicit "---PAGE BREAK---" / "---PAGE BREAK (NO LETTERHEAD)---" splits, spacing presets, sign-off grouping, and optional bottom pinning
+      const spacingMetrics = resolveLetterSpacingMetrics(payload.letterSpacing);
+      const pinSignOffToBottom = Boolean(payload.pinSignOffToBottom);
       const bodySizePx = pt(bodyFontSizePt);
-      const bodyLineH = mm(Number((bodyFontSizePt * 0.48).toFixed(2)));
-      const blankLineH = mm(Number((bodyFontSizePt * 0.33).toFixed(2)));
+      const bodyLineH = mm(Number((bodyFontSizePt * spacingMetrics.pdfLineHeightFactor).toFixed(2)));
+      const blankLineH = mm(Number((bodyFontSizePt * spacingMetrics.pdfBlankLineFactor).toFixed(2)));
       const underlineH = Math.max(1.2, mm(Math.max(0.18, bodyFontSizePt * 0.022)));
       const underlineOffset = mm(Number((bodyFontSizePt * 0.095).toFixed(2)));
 
-      const startContinuationPage = () => {
+      const startContinuationPage = (suppressLetterhead: boolean) => {
         current = createBlankPageCanvas();
-        y = marginTop + mm(3);
+        const nextLetterPageNo = letterCanvases.length;
+        if (!bodyOnly && shouldRenderLetterheadOnPage(effectiveLh, nextLetterPageNo, suppressLetterhead)) {
+          y = marginTop;
+          drawCanvasLetterhead();
+        } else {
+          y = marginTop + mm(3);
+        }
       };
 
-      const explicitPages = splitLetterBodyIntoPages(payload.body);
-      explicitPages.forEach((pageContent, pageIdx) => {
-        if (pageIdx > 0) {
-          startContinuationPage();
+      const drawWrappedLineCanvas = (wrappedLine: FormattedTextRun[]) => {
+        let cursorX = marginX;
+        for (const seg of wrappedLine) {
+          current.ctx.fillStyle = '#1e293b';
+          current.ctx.font = buildCanvasFontString(
+            bodySizePx,
+            bodyCssStack,
+            seg.bold,
+            seg.italic
+          );
+          current.ctx.fillText(seg.text, cursorX, y);
+          const segW = current.ctx.measureText(seg.text).width;
+          if (seg.underline && seg.text.trim().length > 0) {
+            current.ctx.fillRect(cursorX, y + underlineOffset, segW, underlineH);
+          }
+          cursorX += segW;
         }
-        const parsedParagraphLines = parseFormattedLetterLines(pageContent);
-        for (const paraRuns of parsedParagraphLines) {
+        y += bodyLineH;
+      };
+
+      const explicitSections = splitLetterBodyIntoPageSections(payload.body);
+      explicitSections.forEach((section, sectionIdx) => {
+        if (sectionIdx > 0) {
+          startContinuationPage(section.suppressLetterhead);
+        }
+        const { mainText, signOffText } = splitLetterSectionIntoMainAndSignOff(section.content);
+        const parsedMainLines = parseFormattedLetterLines(mainText);
+        for (const paraRuns of parsedMainLines) {
           const hasVisible = paraRuns.some((r) => r.text.trim().length > 0);
           if (!hasVisible) {
             y += blankLineH;
-            if (y > maxY) startContinuationPage();
+            if (y > maxY) startContinuationPage(section.suppressLetterhead);
             continue;
           }
           const wrappedLines = wrapFormattedRunsForCanvas(
@@ -4247,63 +4797,183 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
           );
           for (const wrappedLine of wrappedLines) {
             if (y + bodyLineH > maxY) {
-              startContinuationPage();
+              startContinuationPage(section.suppressLetterhead);
             }
-            let cursorX = marginX;
-            for (const seg of wrappedLine) {
-              current.ctx.fillStyle = '#1e293b';
-              current.ctx.font = buildCanvasFontString(
-                bodySizePx,
-                bodyCssStack,
-                seg.bold,
-                seg.italic
-              );
-              current.ctx.fillText(seg.text, cursorX, y);
-              const segW = current.ctx.measureText(seg.text).width;
-              if (seg.underline && seg.text.trim().length > 0) {
-                current.ctx.fillRect(cursorX, y + underlineOffset, segW, underlineH);
-              }
-              cursorX += segW;
+            drawWrappedLineCanvas(wrappedLine);
+          }
+        }
+
+        if (signOffText) {
+          const parsedSignOffLines = parseFormattedLetterLines(signOffText);
+          const signOffItems: Array<
+            { kind: 'blank' } | { kind: 'line'; runs: FormattedTextRun[] }
+          > = [];
+          let signOffHeightPx = 0;
+
+          for (const paraRuns of parsedSignOffLines) {
+            const hasVisible = paraRuns.some((r) => r.text.trim().length > 0);
+            if (!hasVisible) {
+              signOffItems.push({ kind: 'blank' });
+              signOffHeightPx += blankLineH;
+              continue;
             }
-            y += bodyLineH;
+            const wrappedLines = wrapFormattedRunsForCanvas(
+              current.ctx,
+              paraRuns,
+              bodySizePx,
+              bodyCssStack,
+              contentWidth
+            );
+            for (const wl of wrappedLines) {
+              signOffItems.push({ kind: 'line', runs: wl });
+              signOffHeightPx += bodyLineH;
+            }
+          }
+
+          const gapBeforeSignOff = mainText.trim() ? blankLineH : 0;
+          const naturalStartY = y + gapBeforeSignOff;
+
+          if (
+            naturalStartY + signOffHeightPx > maxY &&
+            signOffHeightPx <= maxY - (marginTop + mm(6))
+          ) {
+            startContinuationPage(section.suppressLetterhead);
+          } else {
+            y = naturalStartY;
+          }
+
+          if (pinSignOffToBottom) {
+            const pinnedStartY = maxY - signOffHeightPx - mm(1.5);
+            if (pinnedStartY > y) {
+              y = pinnedStartY;
+            }
+          }
+
+          for (const item of signOffItems) {
+            if (item.kind === 'blank') {
+              y += blankLineH;
+              if (y > maxY) startContinuationPage(section.suppressLetterhead);
+            } else {
+              if (y + bodyLineH > maxY) startContinuationPage(section.suppressLetterhead);
+              drawWrappedLineCanvas(item.runs);
+            }
           }
         }
       });
 
       // Draw per-letter footer on every page of this letter and append to jsPDF
       const letterPageCount = letterCanvases.length;
+      const rightEdgeX = canvasW - marginX;
       letterCanvases.forEach((canvas, idx) => {
         const ctx = canvas.getContext('2d')!;
         const pageNumLabel = `Page ${idx + 1} of ${letterPageCount}`;
-        if (includeLetterhead) {
+        if (bodyOnly) {
+          if (letterPageCount > 1) {
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = buildCanvasFontString(pt(7.2), LETTER_CJK_FONT_STACK);
+            ctx.textAlign = 'right';
+            ctx.fillText(pageNumLabel, rightEdgeX, canvasH - mm(9));
+            ctx.textAlign = 'left';
+          }
+        } else if (includeLetterhead) {
+          const compactFooter = contactLines.compactFooterLine;
+          let firmFontPt = 7.1;
+          let firmLines: string[] = [];
+          if (compactFooter) {
+            ctx.font = buildCanvasFontString(pt(firmFontPt), LETTER_CJK_FONT_STACK, true);
+            const rawWidth = ctx.measureText(compactFooter).width;
+            if (rawWidth <= contentWidth) {
+              firmLines = [compactFooter];
+            } else {
+              const scaledPt = Math.max(
+                6.1,
+                Math.floor(((firmFontPt * contentWidth) / rawWidth) * 10) / 10
+              );
+              firmFontPt = scaledPt;
+              ctx.font = buildCanvasFontString(pt(firmFontPt), LETTER_CJK_FONT_STACK, true);
+              if (ctx.measureText(compactFooter).width <= contentWidth) {
+                firmLines = [compactFooter];
+              } else {
+                firmFontPt = 6.6;
+                ctx.font = buildCanvasFontString(pt(firmFontPt), LETTER_CJK_FONT_STACK, true);
+                const packed = packFooterPartsToWidth(
+                  contactLines.footerParts,
+                  (t) => ctx.measureText(t).width,
+                  contentWidth
+                );
+                firmLines = packed
+                  .flatMap((line) =>
+                    wrapPlainTextForCanvas(
+                      ctx,
+                      line,
+                      contentWidth,
+                      pt(firmFontPt),
+                      LETTER_CJK_FONT_STACK,
+                      true
+                    )
+                  )
+                  .slice(0, 2);
+              }
+            }
+          }
+
+          const isWrappedFirmFooter = firmLines.length > 1;
+          const ruleY = canvasH - mm(isWrappedFirmFooter ? 17.8 : 15.2);
+          const firmStartY = canvasH - mm(isWrappedFirmFooter ? 14.3 : 11.5);
+          const bottomRowY = canvasH - mm(7.6);
+
           ctx.strokeStyle = accent;
           ctx.lineWidth = mm(0.32);
           ctx.beginPath();
-          ctx.moveTo(marginX, canvasH - mm(15.5));
-          ctx.lineTo(canvasW - marginX, canvasH - mm(15.5));
+          ctx.moveTo(marginX, ruleY);
+          ctx.lineTo(rightEdgeX, ruleY);
           ctx.stroke();
 
-          if (contactLines.compactFooterLine) {
+          if (firmLines.length > 0) {
             ctx.fillStyle = accent;
-            ctx.font = buildCanvasFontString(pt(7.2), LETTER_CJK_FONT_STACK, true);
-            ctx.fillText(contactLines.compactFooterLine, marginX, canvasH - mm(11.6));
+            ctx.font = buildCanvasFontString(pt(firmFontPt), LETTER_CJK_FONT_STACK, true);
+            ctx.textAlign = 'left';
+            firmLines.forEach((line, lIdx) => {
+              ctx.fillText(line, marginX, firmStartY + lIdx * mm(3.1));
+            });
           }
 
           ctx.fillStyle = '#64748b';
           ctx.font = buildCanvasFontString(pt(7.1), LETTER_CJK_FONT_STACK);
-          const footerLeftParts = [`Ref: ${refNo}`];
-          if (pic) footerLeftParts.push(`PIC: ${pic}`);
-          footerLeftParts.push('Private & Confidential');
-          ctx.fillText(footerLeftParts.join('  |  '), marginX, canvasH - mm(7.8));
+          const pageNumW = ctx.measureText(pageNumLabel).width;
+          const maxLeftW = Math.max(mm(20), contentWidth - pageNumW - mm(5));
+          const rawFooterLeft = refNo
+            ? `Ref: ${refNo} | Private & Confidential`
+            : 'Private & Confidential';
+          const safeFooterLeft = clampSingleLineTextToWidth(
+            rawFooterLeft,
+            (t) => ctx.measureText(t).width,
+            maxLeftW
+          );
+          if (safeFooterLeft) {
+            ctx.textAlign = 'left';
+            ctx.fillText(safeFooterLeft, marginX, bottomRowY);
+          }
           ctx.textAlign = 'right';
-          ctx.fillText(pageNumLabel, canvasW - marginX, canvasH - mm(7.8));
+          ctx.fillText(pageNumLabel, rightEdgeX, bottomRowY);
           ctx.textAlign = 'left';
         } else {
           ctx.fillStyle = '#94a3b8';
           ctx.font = buildCanvasFontString(pt(7.2), LETTER_CJK_FONT_STACK);
-          ctx.fillText(`Ref: ${refNo}`, marginX, canvasH - mm(9));
+          const pageNumW = ctx.measureText(pageNumLabel).width;
+          if (refNo) {
+            const safeRef = clampSingleLineTextToWidth(
+              `Ref: ${refNo}`,
+              (t) => ctx.measureText(t).width,
+              Math.max(mm(20), contentWidth - pageNumW - mm(5))
+            );
+            if (safeRef) {
+              ctx.textAlign = 'left';
+              ctx.fillText(safeRef, marginX, canvasH - mm(9));
+            }
+          }
           ctx.textAlign = 'right';
-          ctx.fillText(pageNumLabel, canvasW - marginX, canvasH - mm(9));
+          ctx.fillText(pageNumLabel, rightEdgeX, canvasH - mm(9));
           ctx.textAlign = 'left';
         }
 
@@ -4338,11 +5008,15 @@ async function exportFormalTaxLettersCjkCanvasPdfFallback(
  */
 export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload): Promise<void> {
   try {
+    const fileRefToken =
+      payload.includeReference === false
+        ? payload.clientId || 'Letter'
+        : payload.referenceNo?.trim() || payload.clientId || 'Letter';
     const safeFile =
       payload.filename && payload.filename.endsWith('.pdf')
         ? payload.filename
         : `Letter_${sanitizeFilenameBase(payload.clientName)}_${sanitizeFilenameBase(
-            payload.referenceNo
+            fileRefToken
           )}.pdf`;
 
     if (formalLetterContainsCjkOrNonLatin(payload)) {
@@ -4384,7 +5058,7 @@ export async function exportFormalTaxLetterPdf(payload: FormalTaxLetterPayload):
       payload.filename && payload.filename.endsWith('.pdf')
         ? payload.filename
         : `Letter_${sanitizeFilenameBase(rendered.clientName)}_${sanitizeFilenameBase(
-            rendered.refNo
+            rendered.refNo || payload.clientId || 'Letter'
           )}.pdf`;
 
     const blob = doc.output('blob');
@@ -4509,7 +5183,9 @@ export async function exportBatchFormalTaxLettersPdf(
 }
 
 function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLastLetter: boolean): string {
-  const { include: includeLetterhead, config: lh } = resolveEffectiveLetterhead(payload);
+  const bodyOnly = Boolean(payload.bodyOnly);
+  const effectiveLh = resolveEffectiveLetterhead(payload);
+  const { include: includeLetterhead, pagesMode, config: lh } = effectiveLh;
   const accent = /^#[0-9A-Fa-f]{6}$/.test(lh.accentColor || '') ? lh.accentColor : '#790D16';
   const logoSrc = getEffectiveLetterheadLogoSrc(lh);
   const logoHeightPx = clampLetterheadLogoHeightPx(lh.logoHeightPx);
@@ -4524,11 +5200,10 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
     '<br />'
   );
   const addressHtml = escapeHtml(payload.recipientAddress || '').replace(/\n/g, '<br />');
-  const explicitPages = splitLetterBodyIntoPages(payload.body);
-  const totalPages = explicitPages.length;
+  const explicitSections = splitLetterBodyIntoPageSections(payload.body);
+  const totalPages = explicitSections.length;
 
-  const letterheadHtml = includeLetterhead
-    ? `<div class="letterhead" style="border-bottom-color: ${accent};">
+  const fullLetterheadHtml = `<div class="letterhead" style="border-bottom-color: ${accent};">
         <div class="lh-details">
           <p class="firm-title" style="color: ${accent};">${escapeHtml(lh.firmName || 'WANG & PARTNERS PLT')}</p>
           ${lh.department?.trim() ? `<p class="firm-dept">${escapeHtml(lh.department)}</p>` : ''}
@@ -4546,82 +5221,146 @@ function buildFormalTaxLetterArticleHtml(payload: FormalTaxLetterPayload, isLast
                 )}</div>`
           }
         </div>
-      </div>`
-    : `<div class="preprinted-spacer"></div>`;
+      </div>`;
+  const preprintedSpacerHtml = `<div class="preprinted-spacer"></div>`;
 
-  const rawPrintPic = (payload.pic || '').trim();
-  const cleanPrintPic = rawPrintPic && rawPrintPic !== '-' ? rawPrintPic : '';
-  const printFooterLeft = [
-    `Ref: ${payload.referenceNo || '-'}`,
-    cleanPrintPic ? `PIC: ${cleanPrintPic}` : '',
-    'Private & Confidential',
-  ]
-    .filter(Boolean)
-    .join('  |  ');
+  const effectiveRef = payload.includeReference === false ? '' : (payload.referenceNo || '').trim();
+  const effectiveSubject = (payload.subject || '').trim();
+  const printFooterLeft = effectiveRef
+    ? `Ref: ${effectiveRef} | Private & Confidential`
+    : 'Private & Confidential';
 
-  const bodyTypographyStyle = `font-family: ${letterFontMeta.cssStack}; font-size: ${letterFontSizePt}pt;`;
+  const spacingMetrics = resolveLetterSpacingMetrics(payload.letterSpacing);
+  const pinSignOffToBottom = Boolean(payload.pinSignOffToBottom);
+  const bodyTypographyStyle = [
+    `font-family: ${letterFontMeta.cssStack};`,
+    `font-size: ${letterFontSizePt}pt;`,
+    `line-height: ${spacingMetrics.cssLineHeight};`,
+    `--letter-para-gap: ${spacingMetrics.cssParaGapPx}px;`,
+    `--letter-blank-h: ${spacingMetrics.cssBlankLineEm}em;`,
+  ].join(' ');
 
-  return explicitPages
-    .map((pageBody, pageIdx) => {
+  const renderTextLinesToHtml = (text: string): string =>
+    parseFormattedLetterLines(text || '')
+      .map((lineRuns) => {
+        const hasContent = lineRuns.some((r) => r.text.trim().length > 0);
+        return hasContent
+          ? `<p>${renderFormattedRunsToSafeHtml(lineRuns)}</p>`
+          : '<div class="spacer"></div>';
+      })
+      .join('');
+
+  return explicitSections
+    .map((section, pageIdx) => {
+      const pageNumber = pageIdx + 1;
       const isLastSheet = isLastLetter && pageIdx === totalPages - 1;
-      const pageLabel = `Page ${pageIdx + 1} of ${totalPages}`;
-      const bodyHtml = parseFormattedLetterLines(pageBody || '')
-        .map((lineRuns) => {
-          const hasContent = lineRuns.some((r) => r.text.trim().length > 0);
-          return hasContent
-            ? `<p>${renderFormattedRunsToSafeHtml(lineRuns)}</p>`
-            : '<div class="spacer"></div>';
-        })
-        .join('');
+      const pageLabel = `Page ${pageNumber} of ${totalPages}`;
+      const { mainText, signOffText } = splitLetterSectionIntoMainAndSignOff(section.content || '');
+      const mainHtml = renderTextLinesToHtml(mainText);
+      const signOffHtml = signOffText ? renderTextLinesToHtml(signOffText) : '';
+      const hasPinnedSignOff = Boolean(pinSignOffToBottom && signOffHtml);
+      const bodyInnerHtml = signOffHtml
+        ? `<div class="body-main">${mainHtml}</div><div class="signoff-block${
+            hasPinnedSignOff ? ' signoff-pinned' : ''
+          }">${signOffHtml}</div>`
+        : mainHtml;
 
-      const footerHtml = includeLetterhead
+      const footerHtml = bodyOnly
+        ? totalPages > 1
+          ? `<div class="footer footer-minimal">
+              <div class="footer-meta">
+                <span class="footer-meta-left"></span>
+                <span class="footer-meta-right">${escapeHtml(pageLabel)}</span>
+              </div>
+            </div>`
+          : ''
+        : includeLetterhead
         ? `<div class="footer" style="border-top-color: ${accent};">
             <div class="footer-firm" style="color: ${accent};">${escapeHtml(
               contactLines.compactFooterLine
             )}</div>
             <div class="footer-meta">
-              <span>${escapeHtml(printFooterLeft)}</span>
-              <span>${escapeHtml(pageLabel)}</span>
+              <span class="footer-meta-left">${escapeHtml(printFooterLeft)}</span>
+              <span class="footer-meta-right">${escapeHtml(pageLabel)}</span>
             </div>
           </div>`
         : `<div class="footer footer-minimal">
             <div class="footer-meta">
-              <span>Ref: ${escapeHtml(payload.referenceNo || '-')}</span>
-              <span>${escapeHtml(pageLabel)}</span>
+              <span class="footer-meta-left">${effectiveRef ? `Ref: ${escapeHtml(effectiveRef)}` : ''}</span>
+              <span class="footer-meta-right">${escapeHtml(pageLabel)}</span>
             </div>
           </div>`;
 
-      const pageTopContent =
-        pageIdx === 0
-          ? `${letterheadHtml}
-            <div class="meta-grid" style="font-family: ${letterFontMeta.cssStack};">
+      const page1HeaderBlockHtml = `<div class="meta-grid" style="font-family: ${letterFontMeta.cssStack};">
               <div class="recipient" style="font-size: ${Math.max(9.5, letterFontSizePt - 0.5)}pt;">
                 <div class="recipient-name">${recipientHtml}</div>
                 ${addressHtml ? `<div>${addressHtml}</div>` : ''}
               </div>
               <div class="meta-box">
-                <div class="meta-row"><span class="meta-k">Our Ref:</span><span class="meta-v">${escapeHtml(payload.referenceNo || '-')}</span></div>
+                ${effectiveRef ? `<div class="meta-row"><span class="meta-k">Our Ref:</span><span class="meta-v">${escapeHtml(effectiveRef)}</span></div>` : ''}
                 <div class="meta-row"><span class="meta-k">Date:</span><span class="meta-v">${escapeHtml(payload.letterDateLabel || '-')}</span></div>
                 <div class="meta-row"><span class="meta-k">Client ID:</span><span class="meta-v">${escapeHtml(payload.clientId || '-')}</span></div>
                 <div class="meta-row"><span class="meta-k">TIN:</span><span class="meta-v">${escapeHtml(payload.tin || '-')}</span></div>
                 <div class="meta-row"><span class="meta-k">FYE / YA:</span><span class="meta-v">${escapeHtml(payload.fye || '-')} / YA ${escapeHtml(payload.ya || '-')}</span></div>
               </div>
             </div>
-            <div class="subject" style="font-family: ${letterFontMeta.cssStack}; font-size: ${letterFontSizePt + 0.3}pt;">RE: ${escapeHtml(payload.subject || '')}</div>`
-          : '';
+            ${effectiveSubject ? `<div class="subject" style="font-family: ${letterFontMeta.cssStack}; font-size: ${letterFontSizePt + 0.3}pt;">RE: ${escapeHtml(effectiveSubject)}</div>` : ''}`;
+
+      const showLhOnThisSheet =
+        !bodyOnly && shouldRenderLetterheadOnPage(effectiveLh, pageNumber, section.suppressLetterhead);
+      const showPreprintedSpacer = !bodyOnly && !includeLetterhead && pageIdx === 0;
+      const shouldRepeatHeaderAcrossNaturalOverflow =
+        showLhOnThisSheet && pagesMode === 'all' && !section.suppressLetterhead;
 
       const sheetClasses = [
         'letter-sheet',
         pageIdx > 0 ? 'letter-sheet-continuation' : '',
+        shouldRepeatHeaderAcrossNaturalOverflow ? 'letter-sheet-repeat-lh' : '',
         isLastSheet ? 'letter-sheet-last' : '',
       ]
         .filter(Boolean)
         .join(' ');
 
+      if (shouldRepeatHeaderAcrossNaturalOverflow) {
+        return `<article class="${sheetClasses}">
+          <table class="repeat-lh-table">
+            <thead>
+              <tr>
+                <td class="repeat-lh-cell">${fullLetterheadHtml}</td>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="repeat-lh-cell">
+                  ${pageIdx === 0 ? page1HeaderBlockHtml : ''}
+                  <div class="body${hasPinnedSignOff ? ' body-flex-fill' : ''}" style="${bodyTypographyStyle}">${bodyInnerHtml}</div>
+                </td>
+              </tr>
+            </tbody>
+            ${
+              footerHtml
+                ? `<tfoot>
+                    <tr>
+                      <td class="repeat-lh-cell">${footerHtml}</td>
+                    </tr>
+                  </tfoot>`
+                : ''
+            }
+          </table>
+        </article>`;
+      }
+
+      const sheetTopHtml = [
+        showLhOnThisSheet ? fullLetterheadHtml : showPreprintedSpacer ? preprintedSpacerHtml : '',
+        !bodyOnly && pageIdx === 0 ? page1HeaderBlockHtml : '',
+      ]
+        .filter(Boolean)
+        .join('');
+
       return `<article class="${sheetClasses}">
         <div class="letter-main">
-          ${pageTopContent}
-          <div class="body" style="${bodyTypographyStyle}">${bodyHtml}</div>
+          ${sheetTopHtml}
+          <div class="body${hasPinnedSignOff ? ' body-flex-fill' : ''}" style="${bodyTypographyStyle}">${bodyInnerHtml}</div>
         </div>
         ${footerHtml}
       </article>`;
@@ -4673,10 +5412,32 @@ function buildFormalTaxLettersPrintDocument(
     }
     .letter-main {
       flex: 1;
+      display: flex;
+      flex-direction: column;
     }
     .letter-sheet-last {
       page-break-after: auto;
       break-after: auto;
+    }
+    .letter-sheet-repeat-lh {
+      display: block;
+      min-height: 0;
+    }
+    .repeat-lh-table {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+    }
+    .repeat-lh-table thead {
+      display: table-header-group;
+    }
+    .repeat-lh-table tfoot {
+      display: table-footer-group;
+    }
+    .repeat-lh-cell {
+      padding: 0;
+      border: none;
+      vertical-align: top;
     }
     .letterhead {
       display: flex;
@@ -4779,27 +5540,64 @@ function buildFormalTaxLettersPrintDocument(
       overflow-wrap: break-word;
     }
     .body p {
-      margin: 0 0 4px 0;
+      margin: 0 0 var(--letter-para-gap, 4px) 0;
       white-space: pre-wrap;
       overflow-wrap: break-word;
     }
     .body .spacer {
-      height: 9px;
+      height: var(--letter-blank-h, 0.68em);
+    }
+    .body-flex-fill {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+    .signoff-block {
+      break-inside: avoid;
+      page-break-inside: avoid;
+      margin-top: var(--letter-blank-h, 0.68em);
+    }
+    .signoff-block.signoff-pinned {
+      margin-top: auto;
+      padding-top: 14px;
     }
     .footer {
-      margin-top: 24px;
+      width: 100%;
+      max-width: 100%;
+      margin-top: 20px;
       border-top: 1.2px solid #790D16;
-      padding-top: 6px;
-      font-size: 7.6pt;
+      padding-top: 5px;
+      font-size: 7.2pt;
       color: #64748b;
     }
     .footer-firm {
+      font-size: 7.1pt;
       font-weight: 600;
-      margin-bottom: 2px;
+      line-height: 1.32;
+      margin-bottom: 3px;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: break-word;
+      word-break: break-word;
     }
     .footer-meta {
       display: flex;
+      align-items: baseline;
       justify-content: space-between;
+      gap: 12px;
+      width: 100%;
+      font-size: 7.2pt;
+      line-height: 1.3;
+    }
+    .footer-meta-left {
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow-wrap: break-word;
+    }
+    .footer-meta-right {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      text-align: right;
     }
     .footer-minimal {
       border-top: none;

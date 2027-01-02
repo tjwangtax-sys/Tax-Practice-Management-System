@@ -23,6 +23,7 @@ import {
   Bold,
   Italic,
   Underline,
+  Loader2,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -39,7 +40,6 @@ import { useData } from '../../context/DataContext';
 import { ClientSelectorField } from '../../components/ClientSelectorField';
 import { useStaffOptions } from '../../hooks/useStaffOptions';
 import { buildDynamicSelectOptions } from '../../lib/settingsDropdown';
-import { formatDateDDMMYYYY } from '../../lib/deadlineUtils';
 import {
   exportFormalTaxLetterPdf,
   FormalTaxLetterPayload,
@@ -47,14 +47,24 @@ import {
   LETTER_CJK_FONT_STACK,
   LETTER_FONT_FAMILY_OPTIONS,
   LETTER_FONT_SIZE_OPTIONS,
+  LETTER_PAGE_BREAK_NO_LETTERHEAD_MARKER,
+  LETTER_SPACING_OPTIONS,
   LetterFontFamily,
   LetterFontSizePt,
+  LetterSpacingPreset,
+  LetterheadPagesMode,
   loadLetterTypographyPreference,
   parseFormattedLetterLines,
+  parseLetterheadCustomPages,
   printFormalTaxLetter,
   resolveLetterFontMeta,
   resolveLetterFontSizePt,
+  resolveLetterSpacingMetrics,
+  resolveLetterSpacingPreset,
   saveLetterTypographyPreference,
+  shouldRenderLetterheadOnPage,
+  splitLetterBodyIntoPageSections,
+  splitLetterSectionIntoMainAndSignOff,
   stripLetterFormattingTags,
 } from '../../lib/exportUtils';
 import {
@@ -66,12 +76,13 @@ import { showToast } from '../../lib/toast';
 import {
   buildSuggestedLetterRefNo,
   clampLetterheadLogoHeightPx,
+  cleanStrayMarkdownAsterisks,
   extractRawTemplateForCloning,
   extractTextFromLocalLetterFile,
   findLetterTemplateByKey,
   FirmLetterheadConfig,
   formatClientFyeDisplay,
-  formatRmAmount,
+  formatLetterDateOrTodayDDMMYYYY,
   getClientAddressForLetter,
   getDefaultRecipientNameForClient,
   getEffectiveLetterheadLogoSrc,
@@ -79,11 +90,13 @@ import {
   isBuiltInLetterTemplateKey,
   LETTER_PAGE_BREAK_MARKER,
   LETTER_PLACEHOLDER_TOKENS,
+  LETTER_TEMPLATE_CATEGORIES,
   LETTER_TEMPLATES,
-  loadFirmLetterheadConfig,
   replaceLetterPlaceholdersInText,
+  resolveClientBasisPeriodDates,
+  resolveClientCp204PlaceholderData,
+  sanitizeLetterheadWebsite,
   SavedCustomLetterTemplate,
-  splitLetterBodyIntoPages,
   stripLegacyAddressPlaceholder,
 } from './letterTemplates';
 import { LetterheadControlBar, LetterheadLogoImage } from './LetterheadControlBar';
@@ -328,52 +341,99 @@ export const FormattedLetterBodyPreview: React.FC<{
   text: string;
   fontFamily: LetterFontFamily;
   fontSizePt: LetterFontSizePt;
+  spacingPreset?: LetterSpacingPreset;
+  pinSignOffToBottom?: boolean;
+  fillAvailableHeight?: boolean;
   className?: string;
-}> = ({ text, fontFamily, fontSizePt, className = '' }) => {
+}> = ({
+  text,
+  fontFamily,
+  fontSizePt,
+  spacingPreset = 'standard',
+  pinSignOffToBottom = false,
+  fillAvailableHeight = false,
+  className = '',
+}) => {
   const fontMeta = resolveLetterFontMeta(fontFamily);
   const resolvedSizePt = resolveLetterFontSizePt(fontSizePt);
-  const lines = useMemo(() => parseFormattedLetterLines(text), [text]);
+  const spacingMetrics = resolveLetterSpacingMetrics(spacingPreset);
+
+  const { mainLines, signOffLines } = useMemo(() => {
+    const split = splitLetterSectionIntoMainAndSignOff(text);
+    return {
+      mainLines: split.mainText ? parseFormattedLetterLines(split.mainText) : [],
+      signOffLines: split.signOffText ? parseFormattedLetterLines(split.signOffText) : [],
+    };
+  }, [text]);
+
+  const renderLineList = (linesToRender: FormattedTextRun[][], keyPrefix: string) =>
+    linesToRender.map((lineRuns, lineIdx) => {
+      const hasContent = lineRuns.some((r) => r.text.trim().length > 0);
+      if (!hasContent) {
+        return (
+          <div
+            key={`${keyPrefix}-b-${lineIdx}`}
+            style={{ height: `${spacingMetrics.cssBlankLineEm}em` }}
+            aria-hidden="true"
+          />
+        );
+      }
+      const isLast = lineIdx === linesToRender.length - 1;
+      return (
+        <p
+          key={`${keyPrefix}-p-${lineIdx}`}
+          className="whitespace-pre-wrap"
+          style={{ marginBottom: isLast ? 0 : `${spacingMetrics.cssParaGapPx}px` }}
+        >
+          {lineRuns.map((run, runIdx) => {
+            const cls = [
+              run.bold ? 'font-bold' : '',
+              run.italic ? 'italic' : '',
+              run.underline ? 'underline' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            return cls ? (
+              <span key={runIdx} className={cls}>
+                {run.text}
+              </span>
+            ) : (
+              <React.Fragment key={runIdx}>{run.text}</React.Fragment>
+            );
+          })}
+        </p>
+      );
+    });
 
   return (
     <div
-      className={`leading-relaxed text-slate-800 ${className}`}
+      className={`text-slate-800 ${fillAvailableHeight ? 'flex-1 flex flex-col' : ''} ${className}`}
       style={{
         fontFamily: fontMeta.cssStack,
         fontSize: `${resolvedSizePt}pt`,
+        lineHeight: spacingMetrics.cssLineHeight,
       }}
     >
-      {lines.map((lineRuns, lineIdx) => {
-        const hasContent = lineRuns.some((r) => r.text.trim().length > 0);
-        if (!hasContent) {
-          return <div key={lineIdx} className="h-[0.72em]" aria-hidden="true" />;
-        }
-        return (
-          <p key={lineIdx} className="whitespace-pre-wrap mb-1 last:mb-0">
-            {lineRuns.map((run, runIdx) => {
-              const cls = [
-                run.bold ? 'font-bold' : '',
-                run.italic ? 'italic' : '',
-                run.underline ? 'underline' : '',
-              ]
-                .filter(Boolean)
-                .join(' ');
-              return cls ? (
-                <span key={runIdx} className={cls}>
-                  {run.text}
-                </span>
-              ) : (
-                <React.Fragment key={runIdx}>{run.text}</React.Fragment>
-              );
-            })}
-          </p>
-        );
-      })}
+      {mainLines.length > 0 && <div>{renderLineList(mainLines, 'main')}</div>}
+      {signOffLines.length > 0 && (
+        <div
+          className={`break-inside-avoid ${pinSignOffToBottom ? 'mt-auto pt-4' : ''}`}
+          style={
+            !pinSignOffToBottom && mainLines.length > 0
+              ? { marginTop: `${spacingMetrics.cssBlankLineEm}em` }
+              : undefined
+          }
+        >
+          {renderLineList(signOffLines, 'signoff')}
+        </div>
+      )}
     </div>
   );
 };
 
 export interface RichLetterBodyEditorHandle {
   insertTextAtCursor: (token: string) => void;
+  getCurrentValue: () => string;
 }
 
 interface RichLetterBodyEditorProps {
@@ -383,6 +443,7 @@ interface RichLetterBodyEditorProps {
   onFontFamilyChange: (nextFamily: LetterFontFamily) => void;
   fontSizePt: LetterFontSizePt;
   onFontSizePtChange: (nextSize: LetterFontSizePt) => void;
+  spacingPreset?: LetterSpacingPreset;
   disabled?: boolean;
   placeholder?: string;
   minHeightClass?: string;
@@ -401,6 +462,7 @@ export const RichLetterBodyEditor = React.forwardRef<
       onFontFamilyChange,
       fontSizePt,
       onFontSizePtChange,
+      spacingPreset = 'standard',
       disabled = false,
       placeholder = 'Write, paste, or load your letter body here...',
       minHeightClass = 'min-h-[240px]',
@@ -420,6 +482,7 @@ export const RichLetterBodyEditor = React.forwardRef<
 
     const fontMeta = resolveLetterFontMeta(fontFamily);
     const resolvedSizePt = resolveLetterFontSizePt(fontSizePt);
+    const spacingMetrics = resolveLetterSpacingMetrics(spacingPreset);
     const isEmpty = !stripLetterFormattingTags(value).trim();
 
     const saveSelectionIfInside = () => {
@@ -513,6 +576,15 @@ export const RichLetterBodyEditor = React.forwardRef<
     useImperativeHandle(
       ref,
       () => ({
+        getCurrentValue: () => {
+          const el = editorRef.current;
+          if (!el) return value;
+          let serialized = serializeRichDomToCanonicalMarkup(el);
+          if (serialized.length > maxLength) {
+            serialized = serialized.slice(0, maxLength);
+          }
+          return serialized;
+        },
         insertTextAtCursor: (token: string) => {
           if (disabled) return;
           const el = editorRef.current;
@@ -791,6 +863,7 @@ export const RichLetterBodyEditor = React.forwardRef<
               style={{
                 fontFamily: fontMeta.cssStack,
                 fontSize: `${resolvedSizePt}pt`,
+                lineHeight: spacingMetrics.cssLineHeight,
               }}
             >
               {placeholder}
@@ -816,13 +889,18 @@ export const RichLetterBodyEditor = React.forwardRef<
             onKeyDown={handleKeyDown}
             onKeyUp={refreshActiveFormats}
             onMouseUp={refreshActiveFormats}
-            onBlur={saveSelectionIfInside}
-            className={`w-full px-3 py-2.5 ${minHeightClass} max-h-[420px] overflow-y-auto focus:outline-none leading-relaxed text-slate-900 whitespace-pre-wrap break-words ${
+            onBlur={() => {
+              isComposingRef.current = false;
+              syncFromDom();
+              saveSelectionIfInside();
+            }}
+            className={`w-full px-3 py-2.5 ${minHeightClass} max-h-[420px] overflow-y-auto focus:outline-none text-slate-900 whitespace-pre-wrap break-words ${
               disabled ? 'bg-slate-50 text-slate-500 cursor-not-allowed' : 'bg-white'
             }`}
             style={{
               fontFamily: fontMeta.cssStack,
               fontSize: `${resolvedSizePt}pt`,
+              lineHeight: spacingMetrics.cssLineHeight,
             }}
           />
         </div>
@@ -852,6 +930,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     customLetterTemplates,
     saveSharedCustomLetterTemplate,
     deleteSharedCustomLetterTemplate,
+    firmLetterhead,
     saveCorrespondence,
     getSettingsByGroup,
   } = useData();
@@ -874,16 +953,19 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     body: string;
   } | null>(null);
 
-  // Reusable custom template inline editor & confirmation states
+  // Reusable custom template save/edit dialog & confirmation states
   const [templateEditorOpen, setTemplateEditorOpen] = useState<boolean>(false);
   const [editingCustomTemplateId, setEditingCustomTemplateId] = useState<string | null>(null);
   const [templateEditorOriginNote, setTemplateEditorOriginNote] = useState<string>('');
   const [tplDraftName, setTplDraftName] = useState<string>('');
+  const [tplDraftGroup, setTplDraftGroup] = useState<string>('Custom / General');
   const [tplDraftDescription, setTplDraftDescription] = useState<string>('');
   const [tplDraftSubject, setTplDraftSubject] = useState<string>('');
   const [tplDraftBody, setTplDraftBody] = useState<string>('');
   const [tplEditorError, setTplEditorError] = useState<string | null>(null);
-  const [confirmOverwriteTemplate, setConfirmOverwriteTemplate] = useState<boolean>(false);
+  const [savingTemplateAction, setSavingTemplateAction] = useState<'update' | 'create' | null>(
+    null
+  );
   const [confirmReplaceFromDraft, setConfirmReplaceFromDraft] = useState<boolean>(false);
   const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
 
@@ -894,6 +976,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const [pic, setPic] = useState('');
   const [letterDate, setLetterDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [referenceNo, setReferenceNo] = useState('');
+  const [includeReference, setIncludeReference] = useState<boolean>(true);
   const [category, setCategory] = useState<CorrespondenceCategory>('Client');
   const [letterType, setLetterType] = useState<CorrespondenceLetterType>('Reminder');
   const [actionStatus, setActionStatus] = useState<CorrespondenceActionStatus>('Completed');
@@ -905,8 +988,11 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const [showRegisterDetails, setShowRegisterDetails] = useState(false);
 
   const [includeLetterhead, setIncludeLetterhead] = useState<boolean>(true);
-  const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(() =>
-    loadFirmLetterheadConfig()
+  const [letterheadPagesMode, setLetterheadPagesMode] = useState<LetterheadPagesMode>('first');
+  const [letterheadCustomPages, setLetterheadCustomPages] = useState<string>('1, 2');
+  const [bodyOnly, setBodyOnly] = useState<boolean>(false);
+  const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(
+    () => ({ ...firmLetterhead })
   );
   const [letterFontFamily, setLetterFontFamily] = useState<LetterFontFamily>(
     () => loadLetterTypographyPreference().fontFamily
@@ -914,7 +1000,16 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const [letterFontSizePt, setLetterFontSizePt] = useState<LetterFontSizePt>(
     () => loadLetterTypographyPreference().fontSizePt
   );
+  const [letterSpacing, setLetterSpacing] = useState<LetterSpacingPreset>(
+    () => loadLetterTypographyPreference().spacingPreset
+  );
+  const [pinSignOffToBottom, setPinSignOffToBottom] = useState<boolean>(false);
   const [previewLogoError, setPreviewLogoError] = useState<boolean>(false);
+
+  useEffect(() => {
+    setLetterheadConfig({ ...firmLetterhead });
+    setPreviewLogoError(false);
+  }, [firmLetterhead]);
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -922,15 +1017,32 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const bodyEditorRef = useRef<RichLetterBodyEditorHandle | null>(null);
   const tplBodyEditorRef = useRef<RichLetterBodyEditorHandle | null>(null);
+  const tplNameInputRef = useRef<HTMLInputElement | null>(null);
+  const tplSubjectInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (templateEditorOpen && canManageTemplates) {
+      const timer = window.setTimeout(() => {
+        tplNameInputRef.current?.focus();
+      }, 30);
+      return () => window.clearTimeout(timer);
+    }
+  }, [templateEditorOpen, canManageTemplates]);
 
   const handleLetterFontFamilyChange = (nextFamily: LetterFontFamily) => {
     setLetterFontFamily(nextFamily);
-    saveLetterTypographyPreference(nextFamily, letterFontSizePt);
+    saveLetterTypographyPreference(nextFamily, letterFontSizePt, letterSpacing);
   };
 
   const handleLetterFontSizePtChange = (nextSize: LetterFontSizePt) => {
     setLetterFontSizePt(nextSize);
-    saveLetterTypographyPreference(letterFontFamily, nextSize);
+    saveLetterTypographyPreference(letterFontFamily, nextSize, letterSpacing);
+  };
+
+  const handleLetterSpacingChange = (nextSpacing: LetterSpacingPreset) => {
+    const resolved = resolveLetterSpacingPreset(nextSpacing);
+    setLetterSpacing(resolved);
+    saveLetterTypographyPreference(letterFontFamily, letterFontSizePt, resolved);
   };
 
   // Precompute searchable text (name, description, subject, body) for built-in templates once
@@ -979,14 +1091,35 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     return clientJobs.find((j) => j.jobCode === jobId || j.id === jobId) ?? null;
   }, [clientJobs, jobId]);
 
-  const matchedCp204 = useMemo(() => {
+  const cp204PlaceholderData = useMemo(
+    () =>
+      resolveClientCp204PlaceholderData({
+        client: selectedClient,
+        ya,
+        cp204Records,
+      }),
+    [selectedClient, ya, cp204Records]
+  );
+
+  const matchedCp204 = cp204PlaceholderData.currentCp204Record;
+  const priorCp204 = cp204PlaceholderData.priorCp204Record;
+
+  const fallbackCp204Fye = useMemo(() => {
+    if (matchedCp204?.fye) return matchedCp204.fye;
+    if (priorCp204?.fye) return priorCp204.fye;
     const norm = normalizeClientIdKey(clientId);
-    if (!norm) return null;
-    const clientCp = cp204Records.filter((r) => normalizeClientIdKey(r.clientId) === norm);
-    if (clientCp.length === 0) return null;
-    const exactYa = clientCp.find((r) => (r.ya || '').trim() === ya.trim());
-    return exactYa ?? clientCp[0];
-  }, [cp204Records, clientId, ya]);
+    if (!norm) return '';
+    return cp204Records.find((r) => normalizeClientIdKey(r.clientId) === norm && r.fye)?.fye || '';
+  }, [cp204Records, clientId, matchedCp204, priorCp204]);
+
+  const basisPeriodDates = useMemo(
+    () =>
+      resolveClientBasisPeriodDates({
+        fye: selectedClient?.fye || selectedJob?.fye || fallbackCp204Fye,
+        ya,
+      }),
+    [selectedClient?.fye, selectedJob?.fye, fallbackCp204Fye, ya]
+  );
 
   const staffOptions = useStaffOptions(pic);
 
@@ -1017,41 +1150,73 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     const tpl =
       findLetterTemplateByKey(nextTemplateKey, customPool ?? customTemplates) ||
       LETTER_TEMPLATES[0];
-    const norm = normalizeClientIdKey(nextClient?.clientId);
-    const cpMatch = norm
-      ? cp204Records.find(
-          (r) =>
-            normalizeClientIdKey(r.clientId) === norm &&
-            (r.ya || '').trim() === nextYa.trim()
-        ) ?? cp204Records.find((r) => normalizeClientIdKey(r.clientId) === norm) ?? null
-      : null;
+    const cp204Info = resolveClientCp204PlaceholderData({
+      client: nextClient,
+      ya: nextYa,
+      cp204Records,
+    });
 
+    const resolvedPicForTpl = nextPic || nextJob?.taxPic || nextClient?.taxPic || '';
     const builtRef =
       nextRef ||
       buildSuggestedLetterRefNo(tpl.key, nextClient?.clientId || 'CLIENT', nextDate);
     const rendered = tpl.build({
       client: nextClient,
       job: nextJob,
-      cp204Record: cpMatch,
+      cp204Record: cp204Info.currentCp204Record,
+      priorCp204Record: cp204Info.priorCp204Record,
+      cp204Records,
       ya: nextYa,
-      pic: nextPic || nextJob?.taxPic || nextClient?.taxPic || '',
+      pic: resolvedPicForTpl,
       letterDateIso: nextDate,
       referenceNo: builtRef,
     });
 
+    const fallbackFyeForTpl =
+      nextJob?.fye ||
+      cp204Info.currentCp204Record?.fye ||
+      cp204Info.priorCp204Record?.fye ||
+      '';
+    const nextPlaceholderCtx = {
+      client: nextClient,
+      fallbackFye: fallbackFyeForTpl,
+      ya: nextYa,
+      letterDateIso: nextDate,
+      pic: resolvedPicForTpl,
+      cp204Record: cp204Info.currentCp204Record,
+      priorCp204Record: cp204Info.priorCp204Record,
+      cp204Records,
+    };
+
+    const finalRecipientName = nextClient
+      ? replaceLetterPlaceholdersInText(rendered.recipientName, nextPlaceholderCtx)
+      : rendered.recipientName;
+    const finalSubject = cleanStrayMarkdownAsterisks(
+      nextClient
+        ? replaceLetterPlaceholdersInText(rendered.subject, nextPlaceholderCtx)
+        : rendered.subject,
+      'plain'
+    );
+    const finalBody = cleanStrayMarkdownAsterisks(
+      nextClient
+        ? replaceLetterPlaceholdersInText(rendered.body, nextPlaceholderCtx)
+        : rendered.body,
+      'body'
+    );
+
     setCategory(tpl.defaultCategory);
     setLetterType(tpl.defaultLetterType);
     setReferenceNo(builtRef);
-    setRecipientName(rendered.recipientName);
+    setRecipientName(finalRecipientName);
     setRecipientAddress(rendered.recipientAddress);
-    setLetterSubject(rendered.subject);
-    setLetterBody(rendered.body);
+    setLetterSubject(finalSubject);
+    setLetterBody(finalBody);
     setLoadedTemplateSnapshot({
       key: tpl.key,
       name: tpl.name,
       isCustom: Boolean(tpl.isCustom),
-      subject: rendered.subject,
-      body: rendered.body,
+      subject: finalSubject,
+      body: finalBody,
     });
     setConfirmReplaceFromDraft(false);
   };
@@ -1062,10 +1227,15 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setError(null);
     setViewMode('edit');
     setIncludeLetterhead(true);
-    setLetterheadConfig(loadFirmLetterheadConfig());
+    setLetterheadPagesMode('first');
+    setLetterheadCustomPages('1, 2');
+    setBodyOnly(false);
+    setLetterheadConfig(firmLetterhead);
     const savedTypography = loadLetterTypographyPreference();
     setLetterFontFamily(savedTypography.fontFamily);
     setLetterFontSizePt(savedTypography.fontSizePt);
+    setLetterSpacing(savedTypography.spacingPreset);
+    setPinSignOffToBottom(false);
     setPreviewLogoError(false);
     setUploadedFileName('');
     setTemplateSearch('');
@@ -1074,13 +1244,15 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setEditingCustomTemplateId(null);
     setTemplateEditorOriginNote('');
     setTplEditorError(null);
-    setConfirmOverwriteTemplate(false);
     setConfirmReplaceFromDraft(false);
     setConfirmDeleteTemplateId(null);
     const today = new Date().toISOString().slice(0, 10);
     if (editing) {
       const existingKey = editing.letterTemplateKey || '';
       const matchedExistingTpl = findLetterTemplateByKey(existingKey, freshCustom);
+      const initialEditingSubject =
+        editing.letterSubject === '(No Subject)' ? '' : editing.letterSubject || '';
+      const initialEditingRef = (editing.letterReferenceNo || '').trim();
       if (existingKey === 'custom_letter') {
         setSourceMode('custom');
         setTemplateKey(LETTER_TEMPLATES[0].key);
@@ -1096,7 +1268,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           key: matchedExistingTpl.key,
           name: matchedExistingTpl.name,
           isCustom: Boolean(matchedExistingTpl.isCustom),
-          subject: editing.letterSubject || '',
+          subject: initialEditingSubject,
           body: editing.letterBody || editing.detailedInformation || '',
         });
       } else {
@@ -1110,13 +1282,14 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       setJobId(editing.jobId || '');
       setPic(editing.pic || '');
       setLetterDate(editing.dateReceived || today);
-      setReferenceNo(editing.letterReferenceNo || '');
+      setReferenceNo(initialEditingRef);
+      setIncludeReference(Boolean(initialEditingRef));
       setCategory(editing.category || 'Client');
       setLetterType(editing.letterType || 'Reminder');
       setActionStatus(editing.actionStatus || 'Completed');
       setRecipientName(editing.recipientName || editing.clientName || '');
       setRecipientAddress(stripLegacyAddressPlaceholder(editing.recipientAddress));
-      setLetterSubject(editing.letterSubject || '');
+      setLetterSubject(initialEditingSubject);
       setLetterBody(editing.letterBody || editing.detailedInformation || '');
       setRemarks(editing.remarks || '');
     } else {
@@ -1135,6 +1308,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       setJobId('');
       setPic('');
       setLetterDate(today);
+      setIncludeReference(true);
       setActionStatus('Completed');
       setRemarks('');
 
@@ -1154,6 +1328,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           if (matchedCustom) {
             setEditingCustomTemplateId(matchedCustom.id);
             setTplDraftName(matchedCustom.name);
+            setTplDraftGroup(matchedCustom.group || 'Custom / General');
             setTplDraftDescription(matchedCustom.description);
             setTplDraftSubject(matchedCustom.subject);
             setTplDraftBody(matchedCustom.body);
@@ -1235,10 +1410,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
 
   const placeholderContext = {
     client: selectedClient,
-    fallbackFye: selectedJob?.fye || matchedCp204?.fye,
+    fallbackFye: selectedJob?.fye || fallbackCp204Fye,
     ya,
     letterDateIso: letterDate,
     pic,
+    cp204Record: matchedCp204,
+    priorCp204Record: priorCp204,
+    cp204Records,
   };
 
   const hasDraftPlaceholders =
@@ -1278,14 +1456,19 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setSourceMode('template');
     setConfirmDeleteTemplateId(null);
     setConfirmReplaceFromDraft(false);
-    setConfirmOverwriteTemplate(false);
     applyTemplateToFields(nextKey, selectedClient, selectedJob, ya, pic, letterDate);
   };
 
   const openSaveCurrentDraftAsTemplate = () => {
-    if (!canManageTemplates) return;
+    if (!canManageTemplates) {
+      showToast('Only Admin or Manager-HOD users can save shared templates.', 'warning', 2800);
+      return;
+    }
+    const latestDraftBody = bodyEditorRef.current?.getCurrentValue() ?? letterBody;
+    if (latestDraftBody !== letterBody) {
+      setLetterBody(latestDraftBody);
+    }
     setConfirmDeleteTemplateId(null);
-    setConfirmOverwriteTemplate(false);
     setConfirmReplaceFromDraft(false);
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
@@ -1303,7 +1486,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
             .slice(0, 60)
         : 'Monthly Custom Tax Letter';
 
+    const defaultGroup =
+      sourceMode === 'template' && activeTemplate.group
+        ? activeTemplate.group
+        : 'Custom / General';
+
     setTplDraftName(suggestedName || 'Custom Tax Letter');
+    setTplDraftGroup(defaultGroup);
     setTplDraftDescription(
       sourceMode === 'upload' && uploadedFileName
         ? `Imported from ${uploadedFileName} for recurring firm use.`
@@ -1312,11 +1501,11 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setTplDraftSubject(
       letterSubject.trim() || 'TAX COMPLIANCE MATTER — {{clientName}} (YA {{ya}})'
     );
-    setTplDraftBody(letterBody || CUSTOM_STARTER_BODY);
+    setTplDraftBody(latestDraftBody || CUSTOM_STARTER_BODY);
     setTemplateEditorOriginNote(
       selectedClient
-        ? 'Saving publishes a shared custom template for all logged-in staff. Replace client-specific text with {{clientName}}, {{clientId}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, or {{pic}} so it auto-fills for every client.'
-        : 'Saving publishes a shared custom template for all logged-in staff. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- are preserved.'
+        ? 'Saving publishes a shared custom template for all logged-in staff. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- are preserved.'
+        : 'Saving publishes a shared custom template for all logged-in staff. Placeholders, formatting, Mandarin text, and ---PAGE BREAK--- are preserved.'
     );
     setTemplateEditorOpen(true);
   };
@@ -1324,12 +1513,12 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   const openCloneBuiltInTemplate = () => {
     if (!canManageTemplates) return;
     setConfirmDeleteTemplateId(null);
-    setConfirmOverwriteTemplate(false);
     setConfirmReplaceFromDraft(false);
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
     const cloned = extractRawTemplateForCloning(activeTemplate);
     setTplDraftName(cloned.name);
+    setTplDraftGroup(activeTemplate.group || 'Custom / General');
     setTplDraftDescription(cloned.description);
     setTplDraftSubject(cloned.subject);
     setTplDraftBody(cloned.body);
@@ -1341,34 +1530,52 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
 
   const openEditCustomTemplate = (tpl: SavedCustomLetterTemplate, useCurrentDraft = false) => {
     if (!canManageTemplates) return;
+    const latestDraftBody = useCurrentDraft
+      ? bodyEditorRef.current?.getCurrentValue() ?? letterBody
+      : tpl.body;
     setConfirmDeleteTemplateId(null);
-    setConfirmOverwriteTemplate(false);
     setConfirmReplaceFromDraft(false);
     setTplEditorError(null);
     setEditingCustomTemplateId(tpl.id);
     setTplDraftName(tpl.name);
+    setTplDraftGroup(tpl.group || 'Custom / General');
     setTplDraftDescription(tpl.description);
     setTplDraftSubject(useCurrentDraft ? letterSubject.trim() || tpl.subject : tpl.subject);
-    setTplDraftBody(useCurrentDraft ? letterBody || tpl.body : tpl.body);
+    setTplDraftBody(latestDraftBody || tpl.body);
     setTemplateEditorOriginNote(
       useCurrentDraft
-        ? `Loaded with your current draft changes for "${tpl.name}". Verify placeholders like {{clientName}} before clicking "Save Changes to Template" or "Save as New Template".`
-        : 'Editing shared firm custom template. Placeholders and ---PAGE BREAK--- markers are preserved for all logged-in staff.'
+        ? `Loaded with your current draft changes for "${tpl.name}". Verify placeholders before clicking "Save Changes to Template" or "Save as New Template".`
+        : 'Editing shared firm custom template. Placeholders, formatting, Mandarin text, and ---PAGE BREAK--- markers are preserved.'
     );
     setTemplateEditorOpen(true);
   };
 
   const handleConfirmReplaceActiveCustomTemplateFromDraft = async () => {
-    if (!canManageTemplates || !activeCustomTemplate) return;
+    if (!canManageTemplates || !activeCustomTemplate) {
+      const msg = 'Only Admin or Manager-HOD users can update shared custom templates.';
+      setError(msg);
+      showToast(msg, 'error', 3600);
+      return;
+    }
+    const latestDraftBody = bodyEditorRef.current?.getCurrentValue() ?? letterBody;
+    const cleanSubject = letterSubject.trim() || activeCustomTemplate.subject;
+    if (!stripLetterFormattingTags(latestDraftBody).trim()) {
+      const msg = 'Letter Body cannot be empty when updating a template.';
+      setError(msg);
+      showToast(msg, 'error', 3600);
+      return;
+    }
     setError(null);
     setSavingTemplate(true);
+    setSavingTemplateAction('update');
     try {
       const saved = await saveSharedCustomLetterTemplate({
         id: activeCustomTemplate.id,
         name: activeCustomTemplate.name,
+        group: activeCustomTemplate.group || 'Custom / General',
         description: activeCustomTemplate.description,
-        subject: letterSubject.trim() || activeCustomTemplate.subject,
-        body: letterBody || activeCustomTemplate.body,
+        subject: cleanSubject,
+        body: latestDraftBody,
         defaultCategory: category,
         defaultLetterType: letterType,
       });
@@ -1379,19 +1586,19 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
         name: saved.name,
         isCustom: true,
         subject: letterSubject,
-        body: letterBody,
+        body: latestDraftBody,
       });
-      showToast(
-        `Updated shared custom template "${saved.name}" with your draft changes.`,
-        'success',
-        3200
-      );
+      showToast(`Saved changes to "${saved.name}"`, 'success', 3400);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not update shared custom template from draft.'
-      );
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Could not update shared custom template from draft.';
+      setError(msg);
+      showToast(msg, 'error', 4000);
     } finally {
       setSavingTemplate(false);
+      setSavingTemplateAction(null);
     }
   };
 
@@ -1404,51 +1611,107 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   };
 
   const handleSaveReusableTemplate = async (saveAsNewCopy = false) => {
-    if (!canManageTemplates) return;
+    if (!canManageTemplates) {
+      const msg = 'Only Admin or Manager-HOD users can save or edit shared custom templates.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3600);
+      return;
+    }
     setTplEditorError(null);
+    const latestTplBody = tplBodyEditorRef.current?.getCurrentValue() ?? tplDraftBody;
+    if (latestTplBody !== tplDraftBody) {
+      setTplDraftBody(latestTplBody);
+    }
+    const cleanName = tplDraftName.trim();
+    const cleanGroup = tplDraftGroup.trim() || 'Custom / General';
+    const cleanSubject = tplDraftSubject.trim();
+    const cleanDescription = tplDraftDescription.trim();
+
+    if (!cleanName) {
+      const msg = 'Template Name is required.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3400);
+      tplNameInputRef.current?.focus();
+      return;
+    }
+    if (!cleanSubject) {
+      const msg = 'Template Subject is required.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3400);
+      tplSubjectInputRef.current?.focus();
+      return;
+    }
+    if (!stripLetterFormattingTags(latestTplBody).trim()) {
+      const msg = 'Template Body cannot be empty.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3400);
+      return;
+    }
+
+    const targetId = saveAsNewCopy ? undefined : editingCustomTemplateId || undefined;
+    const existingTargetTemplate = targetId
+      ? customTemplates.find((t) => t.id === targetId) || null
+      : null;
+
     setSavingTemplate(true);
+    setSavingTemplateAction(targetId ? 'update' : 'create');
     try {
-      const targetId = saveAsNewCopy ? undefined : editingCustomTemplateId || undefined;
       const saved = await saveSharedCustomLetterTemplate({
         id: targetId,
-        name: tplDraftName,
-        description: tplDraftDescription,
-        subject: tplDraftSubject,
-        body: tplDraftBody,
-        defaultCategory: category,
-        defaultLetterType: letterType,
+        name: cleanName,
+        group: cleanGroup,
+        description: cleanDescription,
+        subject: cleanSubject,
+        body: latestTplBody,
+        defaultCategory: existingTargetTemplate?.defaultCategory || category,
+        defaultLetterType: existingTargetTemplate?.defaultLetterType || letterType,
       });
-      const optimisticPool = [saved, ...customTemplates.filter((t) => t.id !== saved.id)];
+      const optimisticPool = [
+        saved,
+        ...customTemplates.filter((t) => t.id !== saved.id && (!targetId || t.id !== targetId)),
+      ];
       onTemplatesChanged?.();
-      setSourceMode('template');
-      setTemplateKey(saved.id);
+
+      const shouldSyncActiveDraft =
+        !targetId ||
+        (sourceMode === 'template' && (templateKey === saved.id || templateKey === targetId));
+
+      if (shouldSyncActiveDraft) {
+        setSourceMode('template');
+        setTemplateKey(saved.id);
+        applyTemplateToFields(
+          saved.id,
+          selectedClient,
+          selectedJob,
+          ya,
+          pic,
+          letterDate,
+          referenceNo.trim() || undefined,
+          optimisticPool
+        );
+      }
+
       setTemplateEditorOpen(false);
       setEditingCustomTemplateId(null);
-      setConfirmOverwriteTemplate(false);
       setConfirmReplaceFromDraft(false);
-      applyTemplateToFields(
-        saved.id,
-        selectedClient,
-        selectedJob,
-        ya,
-        pic,
-        letterDate,
-        undefined,
-        optimisticPool
-      );
+      setTplEditorError(null);
       showToast(
         targetId
-          ? `Updated shared custom template "${saved.name}" for all staff.`
-          : `Saved shared custom template "${saved.name}" — available to all logged-in staff.`,
+          ? `Saved changes to "${saved.name}"`
+          : `Saved new template "${saved.name}"`,
         'success',
-        3200
+        3500
       );
     } catch (err) {
-      setTplEditorError(
-        err instanceof Error ? err.message : 'Could not save shared custom template.'
-      );
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Could not save shared custom template.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 4200);
     } finally {
       setSavingTemplate(false);
+      setSavingTemplateAction(null);
     }
   };
 
@@ -1531,6 +1794,32 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     }
   };
 
+  const handleYaChange = (nextYa: string) => {
+    setYa(nextYa);
+    if (
+      sourceMode === 'template' &&
+      !isDraftCustomized &&
+      selectedClient &&
+      /^\d{4}$/.test(nextYa.trim())
+    ) {
+      applyTemplateToFields(
+        templateKey,
+        selectedClient,
+        selectedJob,
+        nextYa.trim(),
+        pic,
+        letterDate
+      );
+    }
+  };
+
+  const handleLetterDateChange = (nextDate: string) => {
+    setLetterDate(nextDate);
+    if (sourceMode === 'template' && !isDraftCustomized) {
+      applyTemplateToFields(templateKey, selectedClient, selectedJob, ya, pic, nextDate);
+    }
+  };
+
   const handleLocalTextFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1582,9 +1871,20 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       showToast('Select a client first to replace placeholders.', 'warning', 2500);
       return;
     }
+    const latestDraftBody = bodyEditorRef.current?.getCurrentValue() ?? letterBody;
     setRecipientName((prev) => replaceLetterPlaceholdersInText(prev, placeholderContext));
-    setLetterSubject((prev) => replaceLetterPlaceholdersInText(prev, placeholderContext));
-    setLetterBody((prev) => replaceLetterPlaceholdersInText(prev, placeholderContext));
+    setLetterSubject((prev) =>
+      cleanStrayMarkdownAsterisks(
+        replaceLetterPlaceholdersInText(prev, placeholderContext),
+        'plain'
+      )
+    );
+    setLetterBody(
+      cleanStrayMarkdownAsterisks(
+        replaceLetterPlaceholdersInText(latestDraftBody, placeholderContext),
+        'body'
+      )
+    );
     showToast('Client placeholders applied to draft.', 'success', 2200);
   };
 
@@ -1605,25 +1905,34 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       : 'custom_letter';
 
   const buildLetterPayload = (): FormalTaxLetterPayload => {
+    const currentBody =
+      (viewMode === 'edit' ? bodyEditorRef.current?.getCurrentValue() : undefined) ?? letterBody;
     const resolvedRecipient = replaceLetterPlaceholdersInText(
       recipientName.trim() || selectedClient?.clientName || clientName || '',
       placeholderContext
     );
-    const resolvedSubject = replaceLetterPlaceholdersInText(
-      letterSubject.trim() || resolvedTemplateLabel,
-      placeholderContext
+    const resolvedSubject = letterSubject.trim()
+      ? cleanStrayMarkdownAsterisks(
+          replaceLetterPlaceholdersInText(letterSubject.trim(), placeholderContext),
+          'plain'
+        ).trim()
+      : '';
+    const resolvedBody = cleanStrayMarkdownAsterisks(
+      replaceLetterPlaceholdersInText(currentBody, placeholderContext),
+      'body'
     );
-    const resolvedBody = replaceLetterPlaceholdersInText(letterBody, placeholderContext);
+    const effectiveReferenceNo = includeReference ? referenceNo.trim() : '';
 
     return {
-      referenceNo: referenceNo.trim() || editing?.correspondenceId || 'DRAFT',
+      referenceNo: effectiveReferenceNo,
+      includeReference,
       correspondenceId: editing?.correspondenceId,
-      letterDateLabel: formatDateDDMMYYYY(letterDate),
+      letterDateLabel: formatLetterDateOrTodayDDMMYYYY(letterDate),
       clientName: selectedClient?.clientName || clientName || 'Client',
       clientId: selectedClient?.clientId || clientId || '-',
       tin: selectedClient?.tin || '',
       companyNo: selectedClient?.companyNo || '',
-      fye: formatClientFyeDisplay(selectedClient?.fye || selectedJob?.fye || matchedCp204?.fye),
+      fye: formatClientFyeDisplay(selectedClient?.fye || selectedJob?.fye || fallbackCp204Fye),
       ya: ya || '-',
       pic: (pic || selectedClient?.taxPic || '').trim(),
       templateName: resolvedTemplateLabel,
@@ -1631,10 +1940,18 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
       recipientAddress: stripLegacyAddressPlaceholder(recipientAddress),
       subject: resolvedSubject,
       body: resolvedBody,
-      includeLetterhead,
+      includeLetterhead: bodyOnly ? false : includeLetterhead,
+      letterheadPagesMode: !bodyOnly && includeLetterhead ? letterheadPagesMode : 'first',
+      letterheadCustomPages:
+        !bodyOnly && includeLetterhead && letterheadPagesMode === 'custom'
+          ? letterheadCustomPages
+          : undefined,
+      bodyOnly,
       letterhead: letterheadConfig,
       fontFamily: letterFontFamily,
       fontSizePt: letterFontSizePt,
+      letterSpacing,
+      pinSignOffToBottom,
     };
   };
 
@@ -1643,10 +1960,6 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
     setError(null);
     if (!clientId) {
       setError('Please select a client before saving.');
-      return;
-    }
-    if (!letterSubject.trim()) {
-      setError('Letter Subject is required.');
       return;
     }
     if (!stripLetterFormattingTags(letterBody).trim()) {
@@ -1668,8 +1981,8 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           methodReceived: 'Email',
           category,
           letterType,
-          letterSubject: payload.subject,
-          letterReferenceNo: referenceNo.trim(),
+          letterSubject: payload.subject || '(No Subject)',
+          letterReferenceNo: includeReference ? referenceNo.trim() : '',
           detailedInformation: stripLetterFormattingTags(payload.body).slice(0, 3000),
           dueDate: editing?.dueDate || '',
           actionRequired: editing?.actionRequired || '',
@@ -1678,6 +1991,8 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           actionDate: letterDate,
           remarks: remarks.trim(),
           attachmentUrl: editing?.attachmentUrl || '',
+          source: 'generated',
+          generationMode: editing?.generationMode || 'single',
           letterDirection: 'Generated',
           letterTemplateKey: resolvedTemplateKey,
           letterTemplateName: resolvedTemplateLabel,
@@ -1692,7 +2007,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
         await exportFormalTaxLetterPdf(payload);
       }
       showToast(
-        editing ? 'Generated letter updated in register.' : 'Generated letter logged to register.',
+        editing
+          ? andExportPdf
+            ? 'Generated letter updated in Generated Letters History & PDF exported.'
+            : 'Generated letter updated in Generated Letters History.'
+          : andExportPdf
+          ? 'Generated letter saved to Generated Letters History & PDF exported.'
+          : 'Generated letter saved to Generated Letters History.',
         'success',
         3000
       );
@@ -1706,7 +2027,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
   };
 
   const fyeDisplay = formatClientFyeDisplay(
-    selectedClient?.fye || selectedJob?.fye || matchedCp204?.fye
+    selectedClient?.fye || selectedJob?.fye || fallbackCp204Fye
   );
 
   return (
@@ -1796,16 +2117,113 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           )}
 
           {/* Letterhead Toggle & Logo Size (Settings collapsed by default) */}
-          <LetterheadControlBar
-            includeLetterhead={includeLetterhead}
-            onToggleInclude={setIncludeLetterhead}
-            config={letterheadConfig}
-            onChangeConfig={(next) => {
-              setPreviewLogoError(false);
-              setLetterheadConfig(next);
-            }}
-            disabled={saving}
-          />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={bodyOnly}
+                    onChange={(e) => setBodyOnly(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>Body Only (Hide Letterhead, Header Block &amp; Subject)</span>
+                </label>
+
+                {!bodyOnly && includeLetterhead && (
+                  <div className="inline-flex flex-wrap items-center gap-1.5 pl-1 border-l border-slate-300/80">
+                    <label
+                      htmlFor="single-letterhead-pages-mode"
+                      className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      Letterhead Pages:
+                    </label>
+                    <select
+                      id="single-letterhead-pages-mode"
+                      disabled={saving}
+                      value={letterheadPagesMode}
+                      onChange={(e) =>
+                        setLetterheadPagesMode(e.target.value as LetterheadPagesMode)
+                      }
+                      className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:opacity-50"
+                    >
+                      <option value="first">Page 1 only</option>
+                      <option value="all">All pages</option>
+                      <option value="custom">Custom pages</option>
+                    </select>
+                    {letterheadPagesMode === 'custom' && (
+                      <input
+                        type="text"
+                        disabled={saving}
+                        value={letterheadCustomPages}
+                        onChange={(e) => setLetterheadCustomPages(e.target.value)}
+                        placeholder="e.g. 1, 2"
+                        aria-label="Custom letterhead page numbers"
+                        title="Enter 1-based page numbers or ranges separated by commas (e.g. 1, 2 or 1-3)"
+                        className="w-28 px-2 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:opacity-50"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div className="inline-flex flex-wrap items-center gap-1.5 pl-2 border-l border-slate-300/80">
+                  <label
+                    htmlFor="single-letter-spacing"
+                    className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                  >
+                    Letter Spacing:
+                  </label>
+                  <select
+                    id="single-letter-spacing"
+                    disabled={saving}
+                    value={letterSpacing}
+                    onChange={(e) =>
+                      handleLetterSpacingChange(e.target.value as LetterSpacingPreset)
+                    }
+                    className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:opacity-50"
+                  >
+                    {LETTER_SPACING_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label
+                  className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300/80 text-[11px] font-medium text-slate-700 cursor-pointer select-none"
+                  title="Position the closing and sign-off block near the bottom of the page above the footer without overlapping body text"
+                >
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={pinSignOffToBottom}
+                    onChange={(e) => setPinSignOffToBottom(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>Pin Sign-off to Bottom</span>
+                </label>
+              </div>
+              {bodyOnly && (
+                <span className="text-[11px] text-teal-700 font-medium">
+                  Page 1 starts directly with Letter Body (clean margins)
+                </span>
+              )}
+            </div>
+            {!bodyOnly && (
+              <LetterheadControlBar
+                includeLetterhead={includeLetterhead}
+                onToggleInclude={setIncludeLetterhead}
+                config={letterheadConfig}
+                onChangeConfig={(next) => {
+                  setPreviewLogoError(false);
+                  setLetterheadConfig(next);
+                }}
+                disabled={saving}
+              />
+            )}
+          </div>
 
           {viewMode === 'edit' ? (
             <div className="space-y-4">
@@ -1826,12 +2244,43 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                       <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-slate-700">
                         TIN: {selectedClient.tin || '—'}
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                      {selectedClient.eNumber?.trim() && (
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-slate-700">
+                          E No: {selectedClient.eNumber.trim()}
+                        </span>
+                      )}
+                      <span
+                        title={
+                          basisPeriodDates.hasValidDates
+                            ? `Basis Period: ${basisPeriodDates.basisStartDate} to ${basisPeriodDates.fyeFullDate} · 6th Mth: ${basisPeriodDates.cp204a6th15th} / ${basisPeriodDates.cp204a6thEnd} · 9th Mth: ${basisPeriodDates.cp204a9th15th} / ${basisPeriodDates.cp204a9thEnd} · 11th Mth: ${basisPeriodDates.cp204a11th15th}`
+                            : undefined
+                        }
+                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700"
+                      >
                         FYE: {fyeDisplay}
                       </span>
-                      {matchedCp204 && matchedCp204.originalEstimatedTax > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-teal-50 border border-teal-200 font-mono text-teal-800">
-                          CP204: {formatRmAmount(matchedCp204.originalEstimatedTax)}
+                      {cp204PlaceholderData.hasOriginalEstimateValue && (
+                        <span
+                          title={`Target YA ${ya} Initial CP204 Estimate${
+                            cp204PlaceholderData.hasCurrentYaRevisionsValue
+                              ? ` · Revisions: ${cp204PlaceholderData.currentYaRevisions}`
+                              : ''
+                          }`}
+                          className="px-2 py-0.5 rounded bg-teal-50 border border-teal-200 font-mono text-teal-800"
+                        >
+                          CP204 YA {ya}: {cp204PlaceholderData.originalCp204Estimate}
+                        </span>
+                      )}
+                      {cp204PlaceholderData.hasPriorEstimateValue && (
+                        <span
+                          title={`Prior YA ${cp204PlaceholderData.prevYa} CP204 Estimate (latest revised if available, else initial)${
+                            cp204PlaceholderData.hasPriorYaRevisionsValue
+                              ? ` · Revisions: ${cp204PlaceholderData.priorYaRevisions}`
+                              : ''
+                          }`}
+                          className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 font-mono text-sky-800"
+                        >
+                          Prior YA {cp204PlaceholderData.prevYa}: {cp204PlaceholderData.priorCp204Estimate}
                         </span>
                       )}
                     </div>
@@ -1850,14 +2299,28 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                     />
                   </div>
                   <div className="lg:col-span-3">
-                    <label className={labelCls}>Reference No.</label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        Reference No.
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={saving}
+                          checked={includeReference}
+                          onChange={(e) => setIncludeReference(e.target.checked)}
+                          className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                        />
+                        <span>Include Reference (Our Ref)</span>
+                      </label>
+                    </div>
                     <input
                       maxLength={100}
-                      disabled={saving}
+                      disabled={saving || !includeReference}
                       value={referenceNo}
                       onChange={(e) => setReferenceNo(e.target.value)}
-                      placeholder="TPMS/LTR/2026/..."
-                      className={`${inputCls} font-mono`}
+                      placeholder={includeReference ? 'TPMS/LTR/2026/... (optional)' : 'Omitted from letter'}
+                      className={`${inputCls} font-mono ${!includeReference ? 'opacity-60' : ''}`}
                     />
                   </div>
                   <div className="lg:col-span-2">
@@ -1866,7 +2329,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                       type="date"
                       disabled={saving}
                       value={letterDate}
-                      onChange={(e) => setLetterDate(e.target.value)}
+                      onChange={(e) => handleLetterDateChange(e.target.value)}
                       className={`${inputCls} font-mono`}
                     />
                   </div>
@@ -1876,7 +2339,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                       maxLength={16}
                       disabled={saving}
                       value={ya}
-                      onChange={(e) => setYa(e.target.value)}
+                      onChange={(e) => handleYaChange(e.target.value)}
                       placeholder="2026"
                       className={`${inputCls} font-mono`}
                     />
@@ -2205,8 +2668,11 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                             type="button"
                             disabled={savingTemplate}
                             onClick={() => void handleConfirmReplaceActiveCustomTemplateFromDraft()}
-                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded disabled:opacity-50"
                           >
+                            {savingTemplate && (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            )}
                             {savingTemplate ? 'Saving...' : 'Confirm Replace'}
                           </button>
                         </div>
@@ -2341,228 +2807,20 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   </div>
                 )}
 
-                {/* Inline Save / Edit Reusable Custom Template Panel (Admin / Manager-HOD only) */}
-                {templateEditorOpen && canManageTemplates && (
-                  <div className="rounded-lg border border-teal-300 bg-teal-50/40 p-3.5 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold text-teal-900">
-                          {editingCustomTemplateId
-                            ? 'Modify Saved Custom Template'
-                            : 'Save Reusable Custom Template'}
-                        </div>
-                        {templateEditorOriginNote && (
-                          <p className="text-[11px] text-slate-600 mt-0.5">
-                            {templateEditorOriginNote}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTemplateEditorOpen(false);
-                          setEditingCustomTemplateId(null);
-                          setTplEditorError(null);
-                        }}
-                        className="p-1 text-slate-400 hover:text-slate-700 rounded"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {tplEditorError && (
-                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{tplEditorError}</span>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className={labelCls}>
-                          Template Name <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          maxLength={100}
-                          value={tplDraftName}
-                          onChange={(e) => setTplDraftName(e.target.value)}
-                          placeholder="e.g. Monthly CP204 Instalment Reminder"
-                          className={inputCls}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Short Description (Optional)</label>
-                        <input
-                          maxLength={220}
-                          value={tplDraftDescription}
-                          onChange={(e) => setTplDraftDescription(e.target.value)}
-                          placeholder="e.g. Monthly reminder for active corporate clients"
-                          className={inputCls}
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className={labelCls}>
-                        Template Subject <span className="text-rose-600">*</span>
-                      </label>
-                      <input
-                        maxLength={200}
-                        value={tplDraftSubject}
-                        onChange={(e) => setTplDraftSubject(e.target.value)}
-                        placeholder="e.g. MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})"
-                        className={`${inputCls} font-semibold`}
-                        style={{ fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack }}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <label className="text-[11px] font-medium text-slate-600">
-                          Template Body (Placeholders Preserved) <span className="text-rose-600">*</span>
-                        </label>
-                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                          {LETTER_PLACEHOLDER_TOKENS.map((item) => (
-                            <button
-                              key={item.token}
-                              type="button"
-                              onClick={() => insertTokenIntoTemplateDraftBody(item.token)}
-                              className="px-1.5 py-0.5 rounded bg-white hover:bg-teal-100 border border-slate-200 font-mono text-slate-700"
-                            >
-                              {item.token}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              insertTokenIntoTemplateDraftBody(`\n${LETTER_PAGE_BREAK_MARKER}\n`)
-                            }
-                            className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 font-medium"
-                          >
-                            + Page Break
-                          </button>
-                        </div>
-                      </div>
-                      <RichLetterBodyEditor
-                        ref={tplBodyEditorRef}
-                        value={tplDraftBody}
-                        onChange={setTplDraftBody}
-                        fontFamily={letterFontFamily}
-                        onFontFamilyChange={handleLetterFontFamilyChange}
-                        fontSizePt={letterFontSizePt}
-                        onFontSizePtChange={handleLetterFontSizePtChange}
-                        minHeightClass="min-h-[160px]"
-                        placeholder="Write or paste reusable template body here..."
-                      />
-                    </div>
-
-                    {confirmOverwriteTemplate && editingCustomTemplateId && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-amber-50 border border-amber-300 text-xs text-amber-950">
-                        <span>
-                          Replace shared custom template{' '}
-                          <strong className="font-semibold">
-                            &ldquo;{tplDraftName.trim() || 'Untitled Template'}&rdquo;
-                          </strong>{' '}
-                          for all logged-in staff with these changes?
-                        </span>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={savingTemplate}
-                            onClick={() => setConfirmOverwriteTemplate(false)}
-                            className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingTemplate}
-                            onClick={() => void handleSaveReusableTemplate(false)}
-                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded disabled:opacity-50"
-                          >
-                            {savingTemplate ? 'Saving...' : 'Confirm Replace Template'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={savingTemplate}
-                        onClick={() => {
-                          setTemplateEditorOpen(false);
-                          setEditingCustomTemplateId(null);
-                          setConfirmOverwriteTemplate(false);
-                          setTplEditorError(null);
-                        }}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        Cancel
-                      </button>
-                      {editingCustomTemplateId ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={savingTemplate}
-                            onClick={() => void handleSaveReusableTemplate(true)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
-                          >
-                            <BookmarkPlus className="w-3.5 h-3.5" />
-                            Save as New Template
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingTemplate}
-                            onClick={() => {
-                              setTplEditorError(null);
-                              if (!tplDraftName.trim()) {
-                                setTplEditorError('Template Name is required.');
-                                return;
-                              }
-                              if (!tplDraftSubject.trim()) {
-                                setTplEditorError('Template Subject is required.');
-                                return;
-                              }
-                              if (!tplDraftBody.trim()) {
-                                setTplEditorError('Template Body cannot be empty.');
-                                return;
-                              }
-                              setConfirmOverwriteTemplate(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
-                          >
-                            <Save className="w-3.5 h-3.5" />
-                            Save Changes to Template
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={savingTemplate}
-                          onClick={() => void handleSaveReusableTemplate(false)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
-                        >
-                          <BookmarkPlus className="w-3.5 h-3.5" />
-                          {savingTemplate ? 'Saving...' : 'Save as New Template'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Letter Subject */}
+                {/* Letter Subject (Optional) */}
                 <div>
                   <label className={labelCls}>
-                    Letter Subject <span className="text-rose-600">*</span>
+                    Letter Subject{' '}
+                    <span className="font-normal text-slate-400">
+                      (Optional — leave blank to omit &ldquo;RE:&rdquo; line)
+                    </span>
                   </label>
                   <input
-                    required
                     maxLength={200}
                     disabled={saving}
                     value={letterSubject}
                     onChange={(e) => setLetterSubject(e.target.value)}
-                    placeholder="Enter letter subject line (supports {{clientName}}, {{tin}}, {{ya}}...)"
+                    placeholder="Optional — leave blank to omit RE: line (supports {{clientName}}, {{tin}}, {{ya}}...)"
                     className={`${inputCls} font-semibold`}
                     style={{ fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack }}
                   />
@@ -2582,18 +2840,18 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {splitLetterBodyIntoPages(letterBody).length > 1 && (
+                    {splitLetterBodyIntoPageSections(letterBody).length > 1 && (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200">
-                        {splitLetterBodyIntoPages(letterBody).length} Pages
+                        {splitLetterBodyIntoPageSections(letterBody).length} Pages
                       </span>
                     )}
-                    {letterBody.trim() && (
+                    {canManageTemplates && letterBody.trim() && (
                       <button
                         type="button"
-                        disabled={saving}
+                        disabled={saving || savingTemplate}
                         onClick={openSaveCurrentDraftAsTemplate}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50"
-                        title="Save current subject and body as a brand-new reusable custom template"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                        title="Save current subject and body as a brand-new shared custom template"
                       >
                         <BookmarkPlus className="w-3 h-3" />
                         Save as New Template
@@ -2627,7 +2885,13 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => insertPlaceholderAtCursor(item.token)}
                       title={`Insert ${item.token} (${item.label})`}
-                      className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-teal-50 hover:text-teal-800 hover:border-teal-200 border border-slate-200 font-mono text-slate-700 transition-colors disabled:opacity-50"
+                      className={`px-1.5 py-0.5 rounded border font-mono transition-colors disabled:opacity-50 ${
+                        item.isCp204
+                          ? 'bg-teal-50/80 hover:bg-teal-100 text-teal-800 border-teal-200'
+                          : item.isDate
+                          ? 'bg-sky-50/80 hover:bg-sky-100 text-sky-800 border-sky-200'
+                          : 'bg-slate-100 hover:bg-teal-50 hover:text-teal-800 hover:border-teal-200 border-slate-200 text-slate-700'
+                      }`}
                     >
                       {item.token}
                     </button>
@@ -2644,6 +2908,18 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   >
                     + Page Break
                   </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() =>
+                      insertPlaceholderAtCursor(`\n${LETTER_PAGE_BREAK_NO_LETTERHEAD_MARKER}\n`)
+                    }
+                    title="Insert page break without letterhead (---PAGE BREAK (NO LETTERHEAD)---) so that page starts cleanly even when All pages is selected"
+                    className="px-2 py-0.5 rounded bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-900 border border-slate-300 font-medium transition-colors disabled:opacity-50"
+                  >
+                    + Page Break (No LH)
+                  </button>
                 </div>
 
                 <RichLetterBodyEditor
@@ -2655,6 +2931,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   onFontFamilyChange={handleLetterFontFamilyChange}
                   fontSizePt={letterFontSizePt}
                   onFontSizePtChange={handleLetterFontSizePtChange}
+                  spacingPreset={letterSpacing}
                   minHeightClass="min-h-[260px]"
                   placeholder="Write, paste, or load your letter body here..."
                 />
@@ -2668,7 +2945,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   className="w-full px-3.5 py-2 flex items-center justify-between text-left text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/70"
                 >
                   <span>
-                    Register &amp; Filing Details{' '}
+                    Filing &amp; History Details{' '}
                     <span className="text-slate-400 font-normal">
                       ({category} · {letterType} · {actionStatus}
                       {jobId ? ` · Job ${jobId}` : ''})
@@ -2774,83 +3051,131 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                 ]
                   .filter(Boolean)
                   .join(' · ');
-                const webLine = [lh.email?.trim(), lh.website?.trim()].filter(Boolean).join(' · ');
+                const cleanPreviewEmail = (lh.email || '')
+                  .trim()
+                  .replace(/^(?:e|email)\s*:\s*/i, '')
+                  .trim();
+                const cleanPreviewWebsite = sanitizeLetterheadWebsite(lh.website);
+                const webLine = [cleanPreviewEmail, cleanPreviewWebsite]
+                  .filter(Boolean)
+                  .join(' · ');
                 const compactFooterLine = [
                   lh.firmName?.trim(),
                   lh.department?.trim(),
                   lh.phone?.trim() ? `Tel: ${lh.phone.trim()}` : '',
                   lh.whatsapp?.trim() ? `WhatsApp: ${lh.whatsapp.trim()}` : '',
-                  lh.email?.trim(),
-                  lh.website?.trim(),
+                  cleanPreviewEmail,
+                  cleanPreviewWebsite,
                 ]
                   .filter(Boolean)
                   .join(' · ');
                 const resolvedPreviewPic = (pic || selectedClient?.taxPic || '').trim();
+                const previewRef = includeReference ? referenceNo.trim() : '';
+                const previewSubject = letterSubject.trim()
+                  ? cleanStrayMarkdownAsterisks(
+                      replaceLetterPlaceholdersInText(letterSubject.trim(), placeholderContext),
+                      'plain'
+                    ).trim()
+                  : '';
                 const previewFooterMeta = [
-                  `Ref: ${referenceNo || '—'}`,
+                  previewRef ? `Ref: ${previewRef}` : '',
                   resolvedPreviewPic ? `PIC: ${resolvedPreviewPic}` : '',
                   'Private & Confidential',
                 ]
                   .filter(Boolean)
                   .join(' · ');
 
-                const resolvedBody = replaceLetterPlaceholdersInText(
-                  letterBody,
-                  placeholderContext
+                const resolvedBody = cleanStrayMarkdownAsterisks(
+                  replaceLetterPlaceholdersInText(letterBody, placeholderContext),
+                  'body'
                 );
-                const previewPages = splitLetterBodyIntoPages(resolvedBody);
-                const totalPreviewPages = previewPages.length;
+                const previewSections = splitLetterBodyIntoPageSections(resolvedBody);
+                const totalPreviewPages = previewSections.length;
+                const previewLhRule = {
+                  include: !bodyOnly && includeLetterhead,
+                  pagesMode: letterheadPagesMode,
+                  customPages: parseLetterheadCustomPages(letterheadCustomPages),
+                };
 
-                const renderPreviewLetterhead = () =>
-                  includeLetterhead ? (
-                    <div
-                      className="flex items-center justify-between gap-4 pb-3"
-                      style={{ borderBottom: `2px solid ${accent}` }}
-                    >
-                      <div className="min-w-0 flex-1 text-left space-y-0.5">
-                        <div
-                          className="font-display font-bold text-base tracking-tight"
-                          style={{ color: accent }}
-                        >
-                          {lh.firmName || 'WANG & PARTNERS PLT'}
+                const renderFullPreviewLetterhead = () => (
+                  <div
+                    className="flex items-center justify-between gap-4 pb-3"
+                    style={{ borderBottom: `2px solid ${accent}` }}
+                  >
+                    <div className="min-w-0 flex-1 text-left space-y-0.5">
+                      <div
+                        className="font-display font-bold text-base tracking-tight"
+                        style={{ color: accent }}
+                      >
+                        {lh.firmName || 'WANG & PARTNERS PLT'}
+                      </div>
+                      {lh.department?.trim() && (
+                        <div className="text-xs font-semibold text-slate-800">
+                          {lh.department}
                         </div>
-                        {lh.department?.trim() && (
-                          <div className="text-xs font-semibold text-slate-800">
-                            {lh.department}
-                          </div>
-                        )}
-                        {lh.tagline?.trim() && (
-                          <div className="text-[10.5px] text-slate-600">{lh.tagline}</div>
-                        )}
-                        {lh.address?.trim() && (
-                          <div className="text-[10.5px] text-slate-500">{lh.address}</div>
-                        )}
-                        {telLine && (
-                          <div className="text-[10.5px] text-slate-500">{telLine}</div>
-                        )}
-                        {webLine && (
-                          <div className="text-[10.5px] text-slate-500">{webLine}</div>
-                        )}
-                      </div>
-                      <div className="shrink-0 flex items-center justify-end">
-                        <LetterheadLogoImage
-                          src={logoSrc}
-                          alt={`${lh.firmName} Logo`}
-                          firmName={lh.firmName}
-                          accentColor={accent}
-                          targetHeightPx={previewLogoHeightPx}
-                          loadError={previewLogoError}
-                          onError={() => setPreviewLogoError(true)}
-                        />
-                      </div>
+                      )}
+                      {lh.tagline?.trim() && (
+                        <div className="text-[10.5px] text-slate-600">{lh.tagline}</div>
+                      )}
+                      {lh.address?.trim() && (
+                        <div className="text-[10.5px] text-slate-500">{lh.address}</div>
+                      )}
+                      {telLine && (
+                        <div className="text-[10.5px] text-slate-500">{telLine}</div>
+                      )}
+                      {webLine && (
+                        <div className="text-[10.5px] text-slate-500">{webLine}</div>
+                      )}
                     </div>
-                  ) : (
-                    <div className="h-20 border border-dashed border-slate-300 rounded bg-slate-50/70 flex items-center justify-center text-[11px] text-slate-400">
-                      Pre-printed letterhead paper area (blank space reserved on Print / PDF)
+                    <div className="shrink-0 flex items-center justify-end">
+                      <LetterheadLogoImage
+                        src={logoSrc}
+                        alt={`${lh.firmName} Logo`}
+                        firmName={lh.firmName}
+                        accentColor={accent}
+                        targetHeightPx={previewLogoHeightPx}
+                        loadError={previewLogoError}
+                        onError={() => setPreviewLogoError(true)}
+                      />
                     </div>
-                  );
+                  </div>
+                );
 
-                return previewPages.map((pageText, pageIdx) => (
+                const renderPreprintedSpacer = () => (
+                  <div className="h-20 border border-dashed border-slate-300 rounded bg-slate-50/70 flex items-center justify-center text-[11px] text-slate-400">
+                    Pre-printed letterhead paper area (blank space reserved on Print / PDF)
+                  </div>
+                );
+
+                return previewSections.map((section, pageIdx) => {
+                  const pageNumber = pageIdx + 1;
+                  const showLhOnThisPage =
+                    !bodyOnly &&
+                    shouldRenderLetterheadOnPage(
+                      previewLhRule,
+                      pageNumber,
+                      section.suppressLetterhead
+                    );
+                  const showPreprintedSpacerOnThisPage =
+                    !bodyOnly && !includeLetterhead && pageIdx === 0;
+
+                  const pageHeaderHint = bodyOnly
+                    ? pageIdx === 0
+                      ? 'Page 1 · Body Only'
+                      : 'Continuation · Body Only'
+                    : section.suppressLetterhead
+                    ? 'Continuation · No Letterhead (---PAGE BREAK (NO LETTERHEAD)---)'
+                    : showLhOnThisPage
+                    ? pageIdx === 0
+                      ? 'Page 1 · With Firm Letterhead'
+                      : 'Continuation · With Firm Letterhead'
+                    : showPreprintedSpacerOnThisPage
+                    ? 'Page 1 · Pre-printed Paper Mode'
+                    : pageIdx === 0
+                    ? 'Page 1 · No Letterhead'
+                    : 'Continuation · No Letterhead';
+
+                  return (
                   <div
                     key={pageIdx}
                     className="w-full max-w-[760px] space-y-1.5"
@@ -2858,14 +3183,10 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                     {totalPreviewPages > 1 && (
                       <div className="flex items-center justify-between px-1 text-[10.5px] font-semibold text-slate-500">
                         <span>
-                          Page {pageIdx + 1} of {totalPreviewPages}
+                          Page {pageNumber} of {totalPreviewPages}
                         </span>
                         <span className="text-teal-700 font-normal">
-                          {pageIdx === 0
-                            ? includeLetterhead
-                              ? 'Page 1 · With Firm Letterhead'
-                              : 'Page 1 · Pre-printed Paper Mode'
-                            : 'Continuation · No Letterhead (Split at ---PAGE BREAK---)'}
+                          {pageHeaderHint}
                         </span>
                       </div>
                     )}
@@ -2874,10 +3195,11 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                       className="bg-white border border-slate-300 shadow-sm w-full p-8 sm:p-10 text-slate-900 min-h-[760px] flex flex-col justify-between gap-6"
                       style={{ fontFamily: LETTER_CJK_FONT_STACK }}
                     >
-                      <div className="space-y-5">
-                        {pageIdx === 0 && (
+                      <div className="flex-1 flex flex-col gap-5">
+                        {showLhOnThisPage && renderFullPreviewLetterhead()}
+                        {!showLhOnThisPage && showPreprintedSpacerOnThisPage && renderPreprintedSpacer()}
+                        {!bodyOnly && pageIdx === 0 && (
                           <>
-                            {renderPreviewLetterhead()}
 
                             <div
                               className="flex flex-col sm:flex-row sm:justify-between gap-4"
@@ -2900,15 +3222,19 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                                 )}
                               </div>
                               <div className="text-[11px] space-y-1 min-w-[245px] font-sans">
-                                <div className="flex justify-between gap-3">
-                                  <span className="text-slate-500 font-medium whitespace-nowrap">Our Ref:</span>
-                                  <span className="font-mono font-semibold text-right break-all">
-                                    {referenceNo || '—'}
-                                  </span>
-                                </div>
+                                {previewRef && (
+                                  <div className="flex justify-between gap-3">
+                                    <span className="text-slate-500 font-medium whitespace-nowrap">Our Ref:</span>
+                                    <span className="font-mono font-semibold text-right break-all">
+                                      {previewRef}
+                                    </span>
+                                  </div>
+                                )}
                                 <div className="flex justify-between gap-3">
                                   <span className="text-slate-500 font-medium">Date:</span>
-                                  <span className="font-mono">{formatDateDDMMYYYY(letterDate)}</span>
+                                  <span className="font-mono">
+                                    {formatLetterDateOrTodayDDMMYYYY(letterDate)}
+                                  </span>
                                 </div>
                                 <div className="flex justify-between gap-3">
                                   <span className="text-slate-500 font-medium">Client ID:</span>
@@ -2929,31 +3255,40 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                               </div>
                             </div>
 
-                            <div
-                              className="font-bold uppercase border-b border-slate-800 pb-1.5"
-                              style={{
-                                fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack,
-                                fontSize: `${letterFontSizePt + 0.3}pt`,
-                              }}
-                            >
-                              RE:{' '}
-                              {replaceLetterPlaceholdersInText(
-                                letterSubject || '[Letter Subject]',
-                                placeholderContext
-                              )}
-                            </div>
+                            {previewSubject && (
+                              <div
+                                className="font-bold uppercase border-b border-slate-800 pb-1.5"
+                                style={{
+                                  fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack,
+                                  fontSize: `${letterFontSizePt + 0.3}pt`,
+                                }}
+                              >
+                                RE: {previewSubject}
+                              </div>
+                            )}
                           </>
                         )}
 
                         <FormattedLetterBodyPreview
-                          text={pageText}
+                          text={section.content}
                           fontFamily={letterFontFamily}
                           fontSizePt={letterFontSizePt}
+                          spacingPreset={letterSpacing}
+                          pinSignOffToBottom={pinSignOffToBottom}
+                          fillAvailableHeight
                           className="min-h-[220px]"
                         />
                       </div>
 
-                      {includeLetterhead ? (
+                      {bodyOnly ? (
+                        totalPreviewPages > 1 ? (
+                          <div className="pt-3 flex justify-end text-[10px] text-slate-400">
+                            <span>
+                              Page {pageNumber} of {totalPreviewPages}
+                            </span>
+                          </div>
+                        ) : null
+                      ) : includeLetterhead ? (
                         <div
                           className="pt-2.5 space-y-0.5"
                           style={{ borderTop: `1.5px solid ${accent}` }}
@@ -2967,21 +3302,22 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                           <div className="flex justify-between text-[10px] text-slate-400">
                             <span>{previewFooterMeta}</span>
                             <span>
-                              Page {pageIdx + 1} of {totalPreviewPages}
+                              Page {pageNumber} of {totalPreviewPages}
                             </span>
                           </div>
                         </div>
                       ) : (
                         <div className="pt-3 flex justify-between text-[10px] text-slate-400">
-                          <span>Ref: {referenceNo || '—'}</span>
+                          <span>{previewRef ? `Ref: ${previewRef}` : ''}</span>
                           <span>
-                            Page {pageIdx + 1} of {totalPreviewPages}
+                            Page {pageNumber} of {totalPreviewPages}
                           </span>
                         </div>
                       )}
                     </div>
                   </div>
-                ));
+                  );
+                });
               })()}
             </div>
           )}
@@ -2993,6 +3329,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
             <button
               type="button"
               onClick={() => printFormalTaxLetter(buildLetterPayload())}
+              title="Print letter without saving to Generated History"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100"
             >
               <Printer className="w-3.5 h-3.5 text-slate-500" />
@@ -3001,6 +3338,7 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
             <button
               type="button"
               onClick={() => void exportFormalTaxLetterPdf(buildLetterPayload())}
+              title="Export PDF without saving to Generated History"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-md hover:bg-rose-50"
             >
               <Download className="w-3.5 h-3.5" />
@@ -3022,17 +3360,17 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave(false)}
-                  title="Saves this generated letter to the Correspondence Register (does not modify saved templates)"
+                  title="Saves this generated letter to Generated Letters History (kept separate from the Correspondence Register; does not modify saved templates)"
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md disabled:opacity-50"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {saving ? 'Saving...' : editing ? 'Save Letter Changes' : 'Save to Register'}
+                  {saving ? 'Saving...' : editing ? 'Save Letter Changes' : 'Save to History'}
                 </button>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave(true)}
-                  title="Saves this generated letter to the Correspondence Register and downloads the PDF (does not modify saved templates)"
+                  title="Saves this generated letter to Generated Letters History and downloads the PDF (does not modify saved templates)"
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -3043,6 +3381,250 @@ export const GenerateLetterModal: React.FC<GenerateLetterModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Focused Save / Edit Shared Custom Template Dialog (Always Visible Over Modal) */}
+      {templateEditorOpen && canManageTemplates && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            editingCustomTemplateId ? 'Edit Shared Custom Template' : 'Save Shared Custom Template'
+          }
+        >
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-teal-50/50 flex items-start justify-between gap-3 shrink-0">
+              <div>
+                <h4 className="text-sm font-bold text-teal-950">
+                  {editingCustomTemplateId
+                    ? 'Edit Shared Custom Template'
+                    : 'Save Shared Custom Template'}
+                </h4>
+                {templateEditorOriginNote && (
+                  <p className="text-[11px] text-slate-600 mt-0.5">{templateEditorOriginNote}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={savingTemplate}
+                onClick={() => {
+                  setTemplateEditorOpen(false);
+                  setEditingCustomTemplateId(null);
+                  setTplEditorError(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded disabled:opacity-50"
+                aria-label="Close template editor"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {tplEditorError && (
+              <div
+                role="alert"
+                className="mx-5 mt-3 flex items-center gap-2 px-3 py-2 rounded-md bg-rose-50 border border-rose-300 text-xs font-medium text-rose-800 shrink-0"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{tplEditorError}</span>
+              </div>
+            )}
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-7">
+                  <label className={labelCls}>
+                    Template Name <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    ref={tplNameInputRef}
+                    maxLength={100}
+                    disabled={savingTemplate}
+                    value={tplDraftName}
+                    onChange={(e) => {
+                      setTplDraftName(e.target.value);
+                      if (tplEditorError) setTplEditorError(null);
+                    }}
+                    placeholder="e.g. Monthly CP204 Instalment Reminder"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="md:col-span-5">
+                  <label className={labelCls}>
+                    Category <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    disabled={savingTemplate}
+                    value={tplDraftGroup}
+                    onChange={(e) => setTplDraftGroup(e.target.value)}
+                    className={inputCls}
+                  >
+                    {LETTER_TEMPLATE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                    {tplDraftGroup &&
+                      !(LETTER_TEMPLATE_CATEGORIES as readonly string[]).includes(tplDraftGroup) && (
+                        <option value={tplDraftGroup}>{tplDraftGroup}</option>
+                      )}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className={labelCls}>
+                    Template Subject <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    ref={tplSubjectInputRef}
+                    maxLength={200}
+                    disabled={savingTemplate}
+                    value={tplDraftSubject}
+                    onChange={(e) => {
+                      setTplDraftSubject(e.target.value);
+                      if (tplEditorError) setTplEditorError(null);
+                    }}
+                    placeholder="e.g. MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})"
+                    className={`${inputCls} font-semibold`}
+                    style={{ fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack }}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Short Description (Optional)</label>
+                  <input
+                    maxLength={220}
+                    disabled={savingTemplate}
+                    value={tplDraftDescription}
+                    onChange={(e) => setTplDraftDescription(e.target.value)}
+                    placeholder="e.g. Monthly reminder for active corporate clients"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label className="text-[11px] font-medium text-slate-600">
+                    Template Body (Placeholders, Formatting &amp; ---PAGE BREAK--- Preserved){' '}
+                    <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                    {LETTER_PLACEHOLDER_TOKENS.map((item) => (
+                      <button
+                        key={item.token}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertTokenIntoTemplateDraftBody(item.token)}
+                        title={`Insert ${item.token} (${item.label})`}
+                        className={`px-1.5 py-0.5 rounded border font-mono transition-colors ${
+                          item.isCp204
+                            ? 'bg-teal-50/80 hover:bg-teal-100 border-teal-200 text-teal-800'
+                            : item.isDate
+                            ? 'bg-sky-50/80 hover:bg-sky-100 border-sky-200 text-sky-800'
+                            : 'bg-slate-100 hover:bg-teal-100 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {item.token}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() =>
+                        insertTokenIntoTemplateDraftBody(`\n${LETTER_PAGE_BREAK_MARKER}\n`)
+                      }
+                      className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 font-medium"
+                    >
+                      + Page Break
+                    </button>
+                  </div>
+                </div>
+                <RichLetterBodyEditor
+                  ref={tplBodyEditorRef}
+                  disabled={savingTemplate}
+                  value={tplDraftBody}
+                  onChange={(next) => {
+                    setTplDraftBody(next);
+                    if (tplEditorError) setTplEditorError(null);
+                  }}
+                  fontFamily={letterFontFamily}
+                  onFontFamilyChange={handleLetterFontFamilyChange}
+                  fontSizePt={letterFontSizePt}
+                  onFontSizePtChange={handleLetterFontSizePtChange}
+                  spacingPreset={letterSpacing}
+                  minHeightClass="min-h-[200px]"
+                  placeholder="Write or paste reusable template body here..."
+                />
+              </div>
+
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={savingTemplate}
+                onClick={() => {
+                  setTemplateEditorOpen(false);
+                  setEditingCustomTemplateId(null);
+                  setTplEditorError(null);
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              {editingCustomTemplateId ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingTemplate}
+                    onClick={() => void handleSaveReusableTemplate(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
+                  >
+                    {savingTemplate && savingTemplateAction === 'create' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                    )}
+                    {savingTemplate && savingTemplateAction === 'create'
+                      ? 'Saving...'
+                      : 'Save as New Template'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingTemplate}
+                    onClick={() => void handleSaveReusableTemplate(false)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+                  >
+                    {savingTemplate && savingTemplateAction === 'update' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    {savingTemplate && savingTemplateAction === 'update'
+                      ? 'Saving...'
+                      : 'Save Changes to Template'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingTemplate}
+                  onClick={() => void handleSaveReusableTemplate(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+                >
+                  {savingTemplate ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                  )}
+                  {savingTemplate ? 'Saving...' : 'Save Template'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

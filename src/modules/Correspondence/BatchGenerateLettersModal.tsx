@@ -20,6 +20,7 @@ import {
   Trash2,
   Lock,
   Upload,
+  Loader2,
 } from 'lucide-react';
 import {
   CLIENT_STATUS_OPTIONS,
@@ -29,24 +30,32 @@ import {
   CorrespondenceActionStatus,
   Cp204Record,
   normalizeClientCategory,
+  StaffMember,
   TaxJob,
 } from '../../types/tpms';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
-import { extractFyeMonth, formatDateDDMMYYYY } from '../../lib/deadlineUtils';
+import { extractFyeMonth, extractYaYear } from '../../lib/deadlineUtils';
 import {
   exportBatchFormalTaxLettersPdf,
   FormalTaxLetterPayload,
   LETTER_CJK_FONT_STACK,
   LETTER_FONT_FAMILY_OPTIONS,
   LETTER_FONT_SIZE_OPTIONS,
+  LETTER_SPACING_OPTIONS,
   LetterFontFamily,
   LetterFontSizePt,
+  LetterSpacingPreset,
+  LetterheadPagesMode,
   loadLetterTypographyPreference,
+  parseLetterheadCustomPages,
   printBatchFormalTaxLetters,
   resolveLetterFontMeta,
   resolveLetterFontSizePt,
+  resolveLetterSpacingPreset,
   saveLetterTypographyPreference,
+  shouldRenderLetterheadOnPage,
+  splitLetterBodyIntoPageSections,
   stripLetterFormattingTags,
 } from '../../lib/exportUtils';
 import {
@@ -58,20 +67,23 @@ import { generateNextSequentialId } from '../CP204/cp204Utils';
 import {
   buildSuggestedLetterRefNo,
   clampLetterheadLogoHeightPx,
+  cleanStrayMarkdownAsterisks,
   extractRawTemplateForCloning,
   extractTextFromLocalLetterFile,
   findLetterTemplateByKey,
   FirmLetterheadConfig,
   formatClientFyeDisplay,
+  formatLetterDateOrTodayDDMMYYYY,
   getEffectiveLetterheadLogoSrc,
   isBuiltInLetterTemplateKey,
   LETTER_PAGE_BREAK_MARKER,
   LETTER_PLACEHOLDER_TOKENS,
+  LETTER_TEMPLATE_CATEGORIES,
   LETTER_TEMPLATES,
-  loadFirmLetterheadConfig,
   replaceLetterPlaceholdersInText,
+  sanitizeLetterheadWebsite,
   SavedCustomLetterTemplate,
-  splitLetterBodyIntoPages,
+  scoreCp204RecordCompleteness,
 } from './letterTemplates';
 import { LetterheadControlBar, LetterheadLogoImage } from './LetterheadControlBar';
 import {
@@ -115,6 +127,8 @@ const ENTITY_TYPE_OPTIONS: ClientCategory[] = [
 ];
 
 const DEFAULT_STATUS_FILTER = 'active_reappoint';
+const BLANK_PIC_FILTER = '__BLANK_PIC__';
+const TO_ASSIGN_PIC_FILTER = 'TO ASSIGN';
 
 function normalizeStatusKey(raw?: string | null): string {
   return (raw || 'Active')
@@ -122,6 +136,32 @@ function normalizeStatusKey(raw?: string | null): string {
     .toLowerCase()
     .replace(/[-–—_]+/g, ' ')
     .replace(/\s+/g, ' ');
+}
+
+function normalizePicToken(raw?: string | null): string {
+  return (raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isBlankPicToken(norm: string): boolean {
+  return !norm || norm === '-' || norm === '—';
+}
+
+function isToAssignPicToken(norm: string): boolean {
+  return norm === 'to assign';
+}
+
+function parseFiniteOrderValue(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+interface BatchPicDropdownOption {
+  value: string;
+  label: string;
 }
 
 const MAX_LOCAL_TEMPLATE_FILE_BYTES = 5 * 1024 * 1024;
@@ -177,6 +217,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   const { isReadOnly, isManagerOrAdmin } = useAuth();
   const canManageTemplates = isManagerOrAdmin;
   const {
+    staff,
+    settings,
     clients,
     jobs,
     cp204Records,
@@ -184,6 +226,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     customLetterTemplates,
     saveSharedCustomLetterTemplate,
     deleteSharedCustomLetterTemplate,
+    firmLetterhead,
     saveCorrespondence,
   } = useData();
 
@@ -198,9 +241,14 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   );
   const [commonRemarks, setCommonRemarks] = useState<string>('');
   const [includeRemarksInBody, setIncludeRemarksInBody] = useState<boolean>(false);
+  const [includeReference, setIncludeReference] = useState<boolean>(true);
+  const [includeSubject, setIncludeSubject] = useState<boolean>(true);
+  const [bodyOnly, setBodyOnly] = useState<boolean>(false);
   const [includeLetterhead, setIncludeLetterhead] = useState<boolean>(true);
-  const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(() =>
-    loadFirmLetterheadConfig()
+  const [letterheadPagesMode, setLetterheadPagesMode] = useState<LetterheadPagesMode>('first');
+  const [letterheadCustomPages, setLetterheadCustomPages] = useState<string>('1, 2');
+  const [letterheadConfig, setLetterheadConfig] = useState<FirmLetterheadConfig>(
+    () => ({ ...firmLetterhead })
   );
   const [letterFontFamily, setLetterFontFamily] = useState<LetterFontFamily>(
     () => loadLetterTypographyPreference().fontFamily
@@ -208,13 +256,23 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   const [letterFontSizePt, setLetterFontSizePt] = useState<LetterFontSizePt>(
     () => loadLetterTypographyPreference().fontSizePt
   );
+  const [letterSpacing, setLetterSpacing] = useState<LetterSpacingPreset>(
+    () => loadLetterTypographyPreference().spacingPreset
+  );
+  const [pinSignOffToBottom, setPinSignOffToBottom] = useState<boolean>(false);
   const [previewLogoError, setPreviewLogoError] = useState<boolean>(false);
+
+  useEffect(() => {
+    setLetterheadConfig({ ...firmLetterhead });
+    setPreviewLogoError(false);
+  }, [firmLetterhead]);
 
   // Inline custom template create / import / clone / edit / delete state
   const [templateEditorOpen, setTemplateEditorOpen] = useState<boolean>(false);
   const [editingCustomTemplateId, setEditingCustomTemplateId] = useState<string | null>(null);
   const [templateEditorOriginNote, setTemplateEditorOriginNote] = useState<string>('');
   const [tplDraftName, setTplDraftName] = useState<string>('');
+  const [tplDraftGroup, setTplDraftGroup] = useState<string>('Custom / General');
   const [tplDraftDescription, setTplDraftDescription] = useState<string>('');
   const [tplDraftSubject, setTplDraftSubject] = useState<string>('');
   const [tplDraftBody, setTplDraftBody] = useState<string>('');
@@ -227,12 +285,18 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
   const handleBatchFontFamilyChange = (nextFamily: LetterFontFamily) => {
     setLetterFontFamily(nextFamily);
-    saveLetterTypographyPreference(nextFamily, letterFontSizePt);
+    saveLetterTypographyPreference(nextFamily, letterFontSizePt, letterSpacing);
   };
 
   const handleBatchFontSizePtChange = (nextSize: LetterFontSizePt) => {
     setLetterFontSizePt(nextSize);
-    saveLetterTypographyPreference(letterFontFamily, nextSize);
+    saveLetterTypographyPreference(letterFontFamily, nextSize, letterSpacing);
+  };
+
+  const handleBatchSpacingChange = (nextSpacing: LetterSpacingPreset) => {
+    const resolved = resolveLetterSpacingPreset(nextSpacing);
+    setLetterSpacing(resolved);
+    saveLetterTypographyPreference(letterFontFamily, letterFontSizePt, resolved);
   };
 
   // Step 2: Checklist filters & selection
@@ -246,7 +310,6 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   // Step 3: Preview & Output options
   const [showSamplePreview, setShowSamplePreview] = useState<boolean>(false);
   const [sampleClientKey, setSampleClientKey] = useState<string>('');
-  const [logToRegister, setLogToRegister] = useState<boolean>(true);
   const [actionStatus, setActionStatus] = useState<CorrespondenceActionStatus>('Completed');
   const [loggingProgress, setLoggingProgress] = useState<{ current: number; total: number } | null>(
     null
@@ -274,13 +337,19 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setPeriodLabel('');
     setCommonRemarks('');
     setIncludeRemarksInBody(false);
+    setIncludeReference(true);
+    setIncludeSubject(true);
+    setBodyOnly(false);
     setIncludeLetterhead(true);
-    setLetterheadConfig(loadFirmLetterheadConfig());
+    setLetterheadPagesMode('first');
+    setLetterheadCustomPages('1, 2');
+    setLetterheadConfig(firmLetterhead);
     const savedTypography = loadLetterTypographyPreference();
     setLetterFontFamily(savedTypography.fontFamily);
     setLetterFontSizePt(savedTypography.fontSizePt);
+    setLetterSpacing(savedTypography.spacingPreset);
+    setPinSignOffToBottom(false);
     setPreviewLogoError(false);
-    setLogToRegister(!isReadOnly);
     setActionStatus('Completed');
     setTemplateEditorOpen(false);
     setEditingCustomTemplateId(null);
@@ -290,13 +359,24 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   }, [open, isReadOnly]);
 
   // Precompute in-memory client lookup maps (zero extra Firestore queries)
-  const { clientCp204Map, clientJobMap, picOptions, statusOptions } = useMemo(() => {
+  const {
+    clientCp204Map,
+    clientPriorCp204Map,
+    clientFallbackCpFyeMap,
+    clientJobMap,
+    picOptions,
+    picMatchTokensMap,
+    statusOptions,
+  } = useMemo(() => {
     const cpMap = new Map<string, Cp204Record>();
+    const priorCpMap = new Map<string, Cp204Record>();
+    const fallbackCpFyeMap = new Map<string, string>();
     const jobMap = new Map<string, TaxJob>();
-    const allPics = new Set<string>();
     const seenStatusKeys = new Set<string>();
     const allStatuses: string[] = [];
     const targetYa = ya.trim();
+    const targetYaNum = extractYaYear(targetYa);
+    const priorYaNum = targetYaNum !== null ? targetYaNum - 1 : null;
 
     const addStatusOption = (raw?: string | null) => {
       const label = (raw || '').trim();
@@ -312,18 +392,18 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     }
 
     for (const c of clients) {
-      if (c.taxPic?.trim()) allPics.add(c.taxPic.trim());
       if (c.clientStatus?.trim()) addStatusOption(c.clientStatus);
     }
 
     for (const j of jobs) {
       const norm = normalizeClientIdKey(j.clientId);
       if (!norm) continue;
-      if (j.taxPic?.trim()) allPics.add(j.taxPic.trim());
 
       const existing = jobMap.get(norm);
-      const isExactYa = targetYa && (j.ya || '').trim() === targetYa;
-      const existingIsExactYa = targetYa && (existing?.ya || '').trim() === targetYa;
+      const jYaStr = String((j.ya as string | number | undefined) ?? '').trim();
+      const existingYaStr = String((existing?.ya as string | number | undefined) ?? '').trim();
+      const isExactYa = Boolean(targetYa && jYaStr === targetYa);
+      const existingIsExactYa = Boolean(targetYa && existingYaStr === targetYa);
       if (!existing || (isExactYa && !existingIsExactYa)) {
         jobMap.set(norm, j);
       }
@@ -332,23 +412,220 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     for (const cp of cp204Records) {
       const norm = normalizeClientIdKey(cp.clientId);
       if (!norm) continue;
-      const existing = cpMap.get(norm);
-      const isExactYa = targetYa && (cp.ya || '').trim() === targetYa;
-      const existingIsExactYa = targetYa && (existing?.ya || '').trim() === targetYa;
-      if (!existing || (isExactYa && !existingIsExactYa)) {
-        cpMap.set(norm, cp);
+      if (cp.fye?.trim() && !fallbackCpFyeMap.has(norm)) {
+        fallbackCpFyeMap.set(norm, cp.fye.trim());
+      }
+      const cpYaStr = String((cp.ya as string | number | undefined) ?? '').trim();
+      const cpYaNum = extractYaYear(cpYaStr);
+      const isExactYa =
+        (targetYaNum !== null &&
+          (cpYaNum === targetYaNum || cpYaStr === String(targetYaNum))) ||
+        Boolean(targetYa && cpYaStr.toLowerCase() === targetYa.toLowerCase());
+      if (isExactYa) {
+        const existing = cpMap.get(norm) ?? null;
+        if (!existing || scoreCp204RecordCompleteness(cp) > scoreCp204RecordCompleteness(existing)) {
+          cpMap.set(norm, cp);
+        }
+      }
+      const isPriorYa =
+        priorYaNum !== null && (cpYaNum === priorYaNum || cpYaStr === String(priorYaNum));
+      if (isPriorYa) {
+        const existingPrior = priorCpMap.get(norm) ?? null;
+        if (
+          !existingPrior ||
+          scoreCp204RecordCompleteness(cp) > scoreCp204RecordCompleteness(existingPrior)
+        ) {
+          priorCpMap.set(norm, cp);
+        }
       }
     }
 
-    const sortedPics = Array.from(allPics).sort((a, b) => a.localeCompare(b));
+    // Collect effective PIC values present across clients (preserving encounter order)
+    const observedClientPicTokens = new Set<string>();
+    const observedClientPicsRaw: string[] = [];
+    const seenObservedRaw = new Set<string>();
+    for (const c of clients) {
+      const norm = normalizeClientIdKey(c.clientId);
+      const normDocId = normalizeClientIdKey(c.id);
+      const matchedJob = jobMap.get(norm) ?? jobMap.get(normDocId);
+      const effectivePic = (c.taxPic || '').trim() || (matchedJob?.taxPic || '').trim();
+      const normPic = normalizePicToken(effectivePic);
+      if (!isBlankPicToken(normPic)) {
+        observedClientPicTokens.add(normPic);
+        if (!seenObservedRaw.has(normPic)) {
+          seenObservedRaw.add(normPic);
+          observedClientPicsRaw.push(effectivePic);
+        }
+      }
+    }
+
+    // Capture any explicit sortOrder configured in settings for Staff / Tax PIC groups
+    const settingPicOrderMap = new Map<string, number>();
+    for (const setting of settings) {
+      const normGrp = (setting.group || '').trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toUpperCase();
+      if (
+        normGrp === 'TAX PIC' ||
+        normGrp === 'PIC' ||
+        normGrp === 'STAFF' ||
+        normGrp === 'STAFF PIC'
+      ) {
+        const ord = parseFiniteOrderValue(setting.sortOrder);
+        if (ord === null) continue;
+        const codeTok = normalizePicToken(setting.code);
+        const nameTok = normalizePicToken(setting.displayName);
+        if (codeTok && !settingPicOrderMap.has(codeTok)) settingPicOrderMap.set(codeTok, ord);
+        if (nameTok && !settingPicOrderMap.has(nameTok)) settingPicOrderMap.set(nameTok, ord);
+      }
+    }
+
+    // Order staff PICs using configured displayOrder / sortOrder (or preserving DataContext staff array order)
+    type IndexedStaff = {
+      member: StaffMember;
+      index: number;
+      explicitOrder: number | null;
+      value: string;
+      label: string;
+      tokens: Set<string>;
+    };
+
+    const buildStaffEntry = (member: StaffMember, index: number): IndexedStaff | null => {
+      const code = (member.staffId || '').trim();
+      const name = (member.staffName || '').trim();
+      const value = code || name;
+      const normValue = normalizePicToken(value);
+      if (isBlankPicToken(normValue) || isToAssignPicToken(normValue)) return null;
+
+      const withOrder = member as StaffMember & {
+        displayOrder?: unknown;
+        sortOrder?: unknown;
+      };
+      const codeTok = normalizePicToken(code);
+      const nameTok = normalizePicToken(name);
+      let explicitOrder = parseFiniteOrderValue(withOrder.displayOrder);
+      if (explicitOrder === null) {
+        explicitOrder = parseFiniteOrderValue(withOrder.sortOrder);
+      }
+      if (explicitOrder === null && codeTok) {
+        const fromCode = settingPicOrderMap.get(codeTok);
+        if (fromCode !== undefined) explicitOrder = fromCode;
+      }
+      if (explicitOrder === null && nameTok) {
+        const fromName = settingPicOrderMap.get(nameTok);
+        if (fromName !== undefined) explicitOrder = fromName;
+      }
+
+      const label =
+        code && name && code.toLowerCase() !== name.toLowerCase()
+          ? `${code} — ${name}`
+          : value;
+
+      const tokens = new Set<string>();
+      if (codeTok) tokens.add(codeTok);
+      if (nameTok) tokens.add(nameTok);
+      if (code && name) {
+        tokens.add(normalizePicToken(`${code} — ${name}`));
+        tokens.add(normalizePicToken(`${code} - ${name}`));
+      }
+
+      return {
+        member,
+        index,
+        explicitOrder,
+        value,
+        label,
+        tokens,
+      };
+    };
+
+    const compareConfiguredOrder = (a: IndexedStaff, b: IndexedStaff): number => {
+      if (a.explicitOrder !== null && b.explicitOrder !== null) {
+        if (a.explicitOrder !== b.explicitOrder) return a.explicitOrder - b.explicitOrder;
+        return a.index - b.index;
+      }
+      if (a.explicitOrder !== null) return -1;
+      if (b.explicitOrder !== null) return 1;
+      return a.index - b.index;
+    };
+
+    const activeStaffEntries: IndexedStaff[] = [];
+    const inactiveStaffEntries: IndexedStaff[] = [];
+    staff.forEach((member, idx) => {
+      const entry = buildStaffEntry(member, idx);
+      if (!entry) return;
+      if (member.active !== false) {
+        activeStaffEntries.push(entry);
+      } else {
+        inactiveStaffEntries.push(entry);
+      }
+    });
+
+    activeStaffEntries.sort(compareConfiguredOrder);
+    inactiveStaffEntries.sort(compareConfiguredOrder);
+
+    const orderedPicOptions: BatchPicDropdownOption[] = [];
+    const matchTokensMap = new Map<string, Set<string>>();
+    const coveredTokens = new Set<string>();
+    const seenOptionValues = new Set<string>();
+
+    const registerStaffOption = (entry: IndexedStaff, suffix = '') => {
+      const normVal = normalizePicToken(entry.value);
+      if (seenOptionValues.has(normVal)) return;
+      seenOptionValues.add(normVal);
+      orderedPicOptions.push({
+        value: entry.value,
+        label: suffix ? `${entry.label} ${suffix}` : entry.label,
+      });
+      matchTokensMap.set(entry.value, entry.tokens);
+      entry.tokens.forEach((t) => coveredTokens.add(t));
+    };
+
+    // 1. Active staff in configured Staff Settings / DataContext order
+    for (const entry of activeStaffEntries) {
+      registerStaffOption(entry);
+    }
+
+    // 2. Inactive staff (in configured order) only if assigned to at least one client
+    for (const entry of inactiveStaffEntries) {
+      const hasAssignedClient = Array.from(entry.tokens).some((t) =>
+        observedClientPicTokens.has(t)
+      );
+      if (hasAssignedClient) {
+        registerStaffOption(entry, '(Inactive)');
+      }
+    }
+
+    // 3. Any remaining unlisted legacy PIC codes found on clients (excluding TO ASSIGN & blank)
+    for (const rawPic of observedClientPicsRaw) {
+      const normPic = normalizePicToken(rawPic);
+      if (
+        isBlankPicToken(normPic) ||
+        isToAssignPicToken(normPic) ||
+        coveredTokens.has(normPic) ||
+        seenOptionValues.has(normPic)
+      ) {
+        continue;
+      }
+      seenOptionValues.add(normPic);
+      coveredTokens.add(normPic);
+      orderedPicOptions.push({ value: rawPic, label: rawPic });
+      matchTokensMap.set(rawPic, new Set([normPic]));
+    }
+
+    // 4. Place "TO ASSIGN" and Blank / Unassigned PIC options at the very end of the list
+    orderedPicOptions.push({ value: TO_ASSIGN_PIC_FILTER, label: 'TO ASSIGN' });
+    matchTokensMap.set(TO_ASSIGN_PIC_FILTER, new Set(['to assign']));
+    orderedPicOptions.push({ value: BLANK_PIC_FILTER, label: '(Blank / Unassigned)' });
 
     return {
       clientCp204Map: cpMap,
+      clientPriorCp204Map: priorCpMap,
+      clientFallbackCpFyeMap: fallbackCpFyeMap,
       clientJobMap: jobMap,
-      picOptions: sortedPics,
+      picOptions: orderedPicOptions,
+      picMatchTokensMap: matchTokensMap,
       statusOptions: allStatuses,
     };
-  }, [clients, jobs, cp204Records, ya]);
+  }, [staff, settings, clients, jobs, cp204Records, ya]);
 
   const sortedClients = useMemo(() => {
     return [...clients].sort((a, b) =>
@@ -363,6 +640,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       statusFilter !== DEFAULT_STATUS_FILTER && statusFilter !== 'all'
         ? normalizeStatusKey(statusFilter)
         : null;
+    const picFilterTokens = picFilter ? picMatchTokensMap.get(picFilter) : undefined;
+    const normPicFilter = normalizePicToken(picFilter);
 
     return sortedClients.filter((c) => {
       const skippedReason = getSkippedClientReason(c);
@@ -378,18 +657,29 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       }
 
       const norm = normalizeClientIdKey(c.clientId);
-      const matchedJob = clientJobMap.get(norm);
-      const matchedCp = clientCp204Map.get(norm);
+      const normDocId = normalizeClientIdKey(c.id);
+      const matchedJob = clientJobMap.get(norm) ?? clientJobMap.get(normDocId);
+      const matchedCp = clientCp204Map.get(norm) ?? clientCp204Map.get(normDocId);
+      const fallbackCpFye = clientFallbackCpFyeMap.get(norm) ?? clientFallbackCpFyeMap.get(normDocId);
 
       if (targetFyeMonth) {
-        const m = extractFyeMonth(c.fye || matchedCp?.fye || matchedJob?.fye);
+        const m = extractFyeMonth(c.fye || matchedCp?.fye || fallbackCpFye || matchedJob?.fye);
         if (m !== targetFyeMonth) return false;
       }
 
       if (picFilter) {
-        const cPic = (c.taxPic || '').trim();
-        const jPic = (matchedJob?.taxPic || '').trim();
-        if (cPic !== picFilter && jPic !== picFilter) return false;
+        const effectivePic = (c.taxPic || '').trim() || (matchedJob?.taxPic || '').trim();
+        const normEffectivePic = normalizePicToken(effectivePic);
+        if (picFilter === BLANK_PIC_FILTER) {
+          if (!isBlankPicToken(normEffectivePic)) return false;
+        } else if (isToAssignPicToken(normPicFilter)) {
+          if (!isToAssignPicToken(normEffectivePic)) return false;
+        } else {
+          const matchesEffective = picFilterTokens
+            ? picFilterTokens.has(normEffectivePic)
+            : normEffectivePic === normPicFilter;
+          if (!matchesEffective) return false;
+        }
       }
 
       if (q) {
@@ -397,8 +687,10 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           c.clientName,
           c.clientId,
           c.tin,
+          c.eNumber,
           c.companyNo,
           c.taxPic,
+          matchedJob?.taxPic,
           c.clientStatus,
           normalizeClientCategory(c.category),
           c.fye,
@@ -418,8 +710,10 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     entityTypeFilter,
     statusFilter,
     picFilter,
+    picMatchTokensMap,
     clientJobMap,
     clientCp204Map,
+    clientFallbackCpFyeMap,
   ]);
 
   const { filteredEligibleClients, filteredSkippedCount, filteredSelectedCount } = useMemo(() => {
@@ -465,17 +759,27 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       if (getSkippedClientReason(client)) continue;
 
       const norm = normalizeClientIdKey(client.clientId);
-      const matchedJob = clientJobMap.get(norm) ?? null;
-      const matchedCp204 = clientCp204Map.get(norm) ?? null;
+      const normDocId = normalizeClientIdKey(client.id);
+      const matchedJob = clientJobMap.get(norm) ?? clientJobMap.get(normDocId) ?? null;
+      const matchedCp204 = clientCp204Map.get(norm) ?? clientCp204Map.get(normDocId) ?? null;
+      const matchedPriorCp204 =
+        clientPriorCp204Map.get(norm) ?? clientPriorCp204Map.get(normDocId) ?? null;
+      const fallbackCpFye =
+        clientFallbackCpFyeMap.get(norm) ?? clientFallbackCpFyeMap.get(normDocId);
       const resolvedPic = (client.taxPic || matchedJob?.taxPic || '').trim();
-      const refNo = buildSuggestedLetterRefNo(activeTemplate.key, client.clientId, letterDate);
+      const refNo = includeReference
+        ? buildSuggestedLetterRefNo(activeTemplate.key, client.clientId, letterDate)
+        : '';
 
       const placeholderValues = {
         client,
-        fallbackFye: matchedCp204?.fye || matchedJob?.fye,
+        fallbackFye: matchedCp204?.fye || matchedPriorCp204?.fye || fallbackCpFye || matchedJob?.fye,
         ya: ya.trim(),
         letterDateIso: letterDate,
         pic: resolvedPic,
+        cp204Record: matchedCp204,
+        priorCp204Record: matchedPriorCp204,
+        cp204Records,
       };
       const resolvedCommonRemarks =
         includeRemarksInBody && commonRemarks.trim()
@@ -486,6 +790,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         client,
         job: matchedJob,
         cp204Record: matchedCp204,
+        priorCp204Record: matchedPriorCp204,
+        cp204Records,
         ya: ya.trim(),
         pic: resolvedPic,
         letterDateIso: letterDate,
@@ -498,8 +804,17 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         rendered.recipientName,
         placeholderValues
       );
-      const resolvedSubject = replaceLetterPlaceholdersInText(rendered.subject, placeholderValues);
-      const resolvedBody = replaceLetterPlaceholdersInText(rendered.body, placeholderValues);
+      const rawSubject = includeSubject ? rendered.subject : '';
+      const resolvedSubject = rawSubject.trim()
+        ? cleanStrayMarkdownAsterisks(
+            replaceLetterPlaceholdersInText(rawSubject, placeholderValues),
+            'plain'
+          ).trim()
+        : '';
+      const resolvedBody = cleanStrayMarkdownAsterisks(
+        replaceLetterPlaceholdersInText(rendered.body, placeholderValues),
+        'body'
+      );
       const finalRendered = {
         ...rendered,
         recipientName: resolvedRecipientName,
@@ -509,12 +824,15 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
       const payload: FormalTaxLetterPayload = {
         referenceNo: refNo,
-        letterDateLabel: formatDateDDMMYYYY(letterDate),
+        includeReference,
+        letterDateLabel: formatLetterDateOrTodayDDMMYYYY(letterDate),
         clientName: client.clientName,
         clientId: client.clientId,
         tin: client.tin || '',
         companyNo: client.companyNo || '',
-        fye: formatClientFyeDisplay(client.fye || matchedCp204?.fye || matchedJob?.fye),
+        fye: formatClientFyeDisplay(
+          client.fye || matchedCp204?.fye || matchedPriorCp204?.fye || fallbackCpFye || matchedJob?.fye
+        ),
         ya: ya.trim() || '-',
         pic: resolvedPic,
         templateName: activeTemplate.shortLabel || activeTemplate.name,
@@ -522,10 +840,18 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
         recipientAddress: finalRendered.recipientAddress,
         subject: finalRendered.subject,
         body: finalRendered.body,
-        includeLetterhead,
+        includeLetterhead: bodyOnly ? false : includeLetterhead,
+        letterheadPagesMode: !bodyOnly && includeLetterhead ? letterheadPagesMode : 'first',
+        letterheadCustomPages:
+          !bodyOnly && includeLetterhead && letterheadPagesMode === 'custom'
+            ? letterheadCustomPages
+            : undefined,
+        bodyOnly,
         letterhead: letterheadConfig,
         fontFamily: letterFontFamily,
         fontSizePt: letterFontSizePt,
+        letterSpacing,
+        pinSignOffToBottom,
       };
 
       list.push({
@@ -544,16 +870,26 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     sortedClients,
     clientJobMap,
     clientCp204Map,
+    clientPriorCp204Map,
+    clientFallbackCpFyeMap,
+    cp204Records,
     activeTemplate,
     letterDate,
     ya,
     periodLabel,
     commonRemarks,
     includeRemarksInBody,
+    includeReference,
+    includeSubject,
+    bodyOnly,
     includeLetterhead,
+    letterheadPagesMode,
+    letterheadCustomPages,
     letterheadConfig,
     letterFontFamily,
     letterFontSizePt,
+    letterSpacing,
+    pinSignOffToBottom,
   ]);
 
   // Signature to guard against accidental duplicate register logging for the exact same batch
@@ -585,11 +921,12 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setTplEditorError(null);
     setEditingCustomTemplateId(null);
     setTplDraftName('');
+    setTplDraftGroup('Custom / General');
     setTplDraftDescription('Shared monthly batch letter template.');
     setTplDraftSubject('MONTHLY TAX REMINDER — {{clientName}} (YA {{ya}})');
     setTplDraftBody(BATCH_CUSTOM_STARTER_BODY);
     setTemplateEditorOriginNote(
-      'Create a shared custom template or import a local .txt / .md / .docx file. Placeholders like {{clientName}}, {{tin}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- auto-fill per client.'
+      'Create a shared custom template or import a local .txt / .md / .docx file. Placeholders like {{clientName}}, {{tin}}, {{eNumber}}, {{fye}}, {{ya}}, {{date}}, {{pic}} and ---PAGE BREAK--- auto-fill per client.'
     );
     setTemplateEditorOpen(true);
   };
@@ -601,6 +938,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setEditingCustomTemplateId(null);
     const cloned = extractRawTemplateForCloning(activeTemplate);
     setTplDraftName(cloned.name);
+    setTplDraftGroup(activeTemplate.group || 'Custom / General');
     setTplDraftDescription(cloned.description);
     setTplDraftSubject(cloned.subject);
     setTplDraftBody(cloned.body);
@@ -616,6 +954,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     setTplEditorError(null);
     setEditingCustomTemplateId(tpl.id);
     setTplDraftName(tpl.name);
+    setTplDraftGroup(tpl.group || 'Custom / General');
     setTplDraftDescription(tpl.description);
     setTplDraftSubject(tpl.subject);
     setTplDraftBody(tpl.body);
@@ -668,32 +1007,66 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
   };
 
   const handleSaveBatchCustomTemplate = async (saveAsNewCopy = false) => {
-    if (!canManageTemplates) return;
+    if (!canManageTemplates) {
+      const msg = 'Only Admin or Manager-HOD users can save or edit shared custom templates.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3600);
+      return;
+    }
     setTplEditorError(null);
+    const latestTplBody = tplBodyEditorRef.current?.getCurrentValue() ?? tplDraftBody;
+    if (latestTplBody !== tplDraftBody) {
+      setTplDraftBody(latestTplBody);
+    }
+    const cleanName = tplDraftName.trim();
+    const cleanSubject = tplDraftSubject.trim();
+    if (!cleanName) {
+      const msg = 'Template Name is required.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3400);
+      return;
+    }
+    if (!cleanSubject) {
+      const msg = 'Template Subject is required.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3400);
+      return;
+    }
+    if (!stripLetterFormattingTags(latestTplBody).trim()) {
+      const msg = 'Template Body cannot be empty.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 3400);
+      return;
+    }
     setSavingTemplate(true);
     try {
       const targetId = saveAsNewCopy ? undefined : editingCustomTemplateId || undefined;
       const saved = await saveSharedCustomLetterTemplate({
         id: targetId,
-        name: tplDraftName,
-        description: tplDraftDescription,
-        subject: tplDraftSubject,
-        body: tplDraftBody,
+        name: cleanName,
+        group: tplDraftGroup.trim() || 'Custom / General',
+        description: tplDraftDescription.trim(),
+        subject: cleanSubject,
+        body: latestTplBody,
       });
       setTemplateKey(saved.id);
       setTemplateEditorOpen(false);
       setEditingCustomTemplateId(null);
+      setTplEditorError(null);
       showToast(
         targetId
-          ? `Updated shared custom template "${saved.name}" for all staff.`
-          : `Saved shared custom template "${saved.name}" — selected for batch generation.`,
+          ? `Saved changes to "${saved.name}"`
+          : `Saved new template "${saved.name}"`,
         'success',
-        3000
+        3500
       );
     } catch (err) {
-      setTplEditorError(
-        err instanceof Error ? err.message : 'Could not save shared custom template.'
-      );
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Could not save shared custom template.';
+      setTplEditorError(msg);
+      showToast(msg, 'error', 4200);
     } finally {
       setSavingTemplate(false);
     }
@@ -784,15 +1157,15 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
     const total = preparedLetters.length;
     setLoggingProgress({ current: 0, total });
 
-    // Pre-allocate sequential COR-XXXX IDs in memory to guarantee uniqueness across rapid writes
+    // Pre-allocate sequential LTR-XXXX IDs in memory to guarantee uniqueness across rapid writes
     const allocatedIds = correspondenceRecords.map((c) => c.correspondenceId || c.id);
     let savedCount = 0;
 
     try {
       for (let i = 0; i < total; i += 1) {
         const item = preparedLetters[i];
-        const nextCorId = generateNextSequentialId('COR', allocatedIds);
-        allocatedIds.push(nextCorId);
+        const nextLetterId = generateNextSequentialId('LTR', allocatedIds);
+        allocatedIds.push(nextLetterId);
 
         const batchRemarkPrefix = periodLabel.trim()
           ? `[Batch: ${activeTemplate.shortLabel} · ${periodLabel.trim()}]`
@@ -802,7 +1175,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           : batchRemarkPrefix;
 
         await saveCorrespondence({
-          correspondenceId: nextCorId,
+          correspondenceId: nextLetterId,
           clientId: item.client.clientId,
           clientName: item.client.clientName,
           ya: ya.trim(),
@@ -811,7 +1184,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           methodReceived: 'Email',
           category: activeTemplate.defaultCategory,
           letterType: activeTemplate.defaultLetterType,
-          letterSubject: item.rendered.subject,
+          letterSubject: item.rendered.subject || '(No Subject)',
           letterReferenceNo: item.refNo,
           detailedInformation: stripLetterFormattingTags(item.rendered.body).slice(0, 3000),
           dueDate: '',
@@ -821,6 +1194,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           actionDate: letterDate,
           remarks: fullRemarks,
           attachmentUrl: '',
+          source: 'generated',
+          generationMode: 'batch',
           letterDirection: 'Generated',
           letterTemplateKey: activeTemplate.key,
           letterTemplateName: activeTemplate.name,
@@ -835,7 +1210,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
       setLoggedBatchKey(currentBatchSignature);
       showToast(
-        `Logged ${savedCount} generated ${savedCount === 1 ? 'letter' : 'letters'} to register with audit trail.`,
+        `Saved ${savedCount} batch-generated ${savedCount === 1 ? 'letter' : 'letters'} to Generated Letters History.`,
         'success',
         3600
       );
@@ -859,10 +1234,6 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       return;
     }
     setError(null);
-    if (!isReadOnly && logToRegister && !alreadyLoggedThisBatch) {
-      const ok = await persistBatchToRegister();
-      if (!ok) return;
-    }
     await exportBatchFormalTaxLettersPdf(preparedLetters.map((p) => p.payload));
   };
 
@@ -872,10 +1243,6 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
       return;
     }
     setError(null);
-    if (!isReadOnly && logToRegister && !alreadyLoggedThisBatch) {
-      const ok = await persistBatchToRegister();
-      if (!ok) return;
-    }
     printBatchFormalTaxLetters(
       preparedLetters.map((p) => p.payload),
       `${activeTemplate.shortLabel} — ${preparedLetters.length} Clients`
@@ -1200,8 +1567,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                  <div>
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                  <div className="md:col-span-5">
                     <label className={labelCls}>
                       Template Name <span className="text-rose-600">*</span>
                     </label>
@@ -1213,7 +1580,27 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       className={inputCls}
                     />
                   </div>
-                  <div>
+                  <div className="md:col-span-3">
+                    <label className={labelCls}>
+                      Category <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      value={tplDraftGroup}
+                      onChange={(e) => setTplDraftGroup(e.target.value)}
+                      className={inputCls}
+                    >
+                      {LETTER_TEMPLATE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                      {tplDraftGroup &&
+                        !(LETTER_TEMPLATE_CATEGORIES as readonly string[]).includes(
+                          tplDraftGroup
+                        ) && <option value={tplDraftGroup}>{tplDraftGroup}</option>}
+                    </select>
+                  </div>
+                  <div className="md:col-span-4">
                     <label className={labelCls}>Short Description (Optional)</label>
                     <input
                       maxLength={220}
@@ -1251,7 +1638,14 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => insertTokenIntoTemplateDraftBody(item.token)}
-                          className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-teal-100 border border-slate-200 font-mono text-slate-700"
+                          title={`Insert ${item.token} (${item.label})`}
+                          className={`px-1.5 py-0.5 rounded border font-mono transition-colors ${
+                            item.isCp204
+                              ? 'bg-teal-50/80 hover:bg-teal-100 border-teal-200 text-teal-800'
+                              : item.isDate
+                              ? 'bg-sky-50/80 hover:bg-sky-100 border-sky-200 text-sky-800'
+                              : 'bg-slate-100 hover:bg-teal-100 border-slate-200 text-slate-700'
+                          }`}
                         >
                           {item.token}
                         </button>
@@ -1276,6 +1670,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     onFontFamilyChange={handleBatchFontFamilyChange}
                     fontSizePt={letterFontSizePt}
                     onFontSizePtChange={handleBatchFontSizePtChange}
+                    spacingPreset={letterSpacing}
                     minHeightClass="min-h-[160px]"
                     placeholder="Write or paste reusable batch template body here..."
                   />
@@ -1311,11 +1706,15 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     onClick={() => void handleSaveBatchCustomTemplate(false)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
                   >
-                    <Save className="w-3.5 h-3.5" />
+                    {savingTemplate ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
                     {savingTemplate
                       ? 'Saving...'
                       : editingCustomTemplateId
-                        ? 'Update Template'
+                        ? 'Save Changes to Template'
                         : 'Save Template'}
                   </button>
                 </div>
@@ -1334,7 +1733,27 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   className={inputCls}
                 />
               </div>
-              <div className="md:col-span-3 pb-1">
+              <div className="md:col-span-3 pb-1 flex flex-col gap-1">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    disabled={isBusy}
+                    checked={includeReference}
+                    onChange={(e) => setIncludeReference(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>Include Reference (Our Ref)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    disabled={isBusy}
+                    checked={includeSubject}
+                    onChange={(e) => setIncludeSubject(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>Include Subject (RE:)</span>
+                </label>
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1386,16 +1805,113 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
               </div>
             </div>
 
-            <LetterheadControlBar
-              includeLetterhead={includeLetterhead}
-              onToggleInclude={setIncludeLetterhead}
-              config={letterheadConfig}
-              onChangeConfig={(next) => {
-                setPreviewLogoError(false);
-                setLetterheadConfig(next);
-              }}
-              disabled={isBusy}
-            />
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 rounded-lg border border-slate-200 bg-white">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      checked={bodyOnly}
+                      onChange={(e) => setBodyOnly(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span>Body Only (Hide Letterhead, Header Block &amp; Subject)</span>
+                  </label>
+
+                  {!bodyOnly && includeLetterhead && (
+                    <div className="inline-flex flex-wrap items-center gap-1.5 pl-1 border-l border-slate-300/80">
+                      <label
+                        htmlFor="batch-letterhead-pages-mode"
+                        className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                      >
+                        Letterhead Pages:
+                      </label>
+                      <select
+                        id="batch-letterhead-pages-mode"
+                        disabled={isBusy}
+                        value={letterheadPagesMode}
+                        onChange={(e) =>
+                          setLetterheadPagesMode(e.target.value as LetterheadPagesMode)
+                        }
+                        className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:opacity-50"
+                      >
+                        <option value="first">Page 1 only</option>
+                        <option value="all">All pages</option>
+                        <option value="custom">Custom pages</option>
+                      </select>
+                      {letterheadPagesMode === 'custom' && (
+                        <input
+                          type="text"
+                          disabled={isBusy}
+                          value={letterheadCustomPages}
+                          onChange={(e) => setLetterheadCustomPages(e.target.value)}
+                          placeholder="e.g. 1, 2"
+                          aria-label="Custom letterhead page numbers"
+                          title="Enter 1-based page numbers or ranges separated by commas (e.g. 1, 2 or 1-3)"
+                          className="w-28 px-2 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:opacity-50"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  <div className="inline-flex flex-wrap items-center gap-1.5 pl-2 border-l border-slate-300/80">
+                    <label
+                      htmlFor="batch-letter-spacing"
+                      className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      Letter Spacing:
+                    </label>
+                    <select
+                      id="batch-letter-spacing"
+                      disabled={isBusy}
+                      value={letterSpacing}
+                      onChange={(e) =>
+                        handleBatchSpacingChange(e.target.value as LetterSpacingPreset)
+                      }
+                      className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 disabled:opacity-50"
+                    >
+                      {LETTER_SPACING_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label
+                    className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300/80 text-[11px] font-medium text-slate-700 cursor-pointer select-none"
+                    title="Position the closing and sign-off block near the bottom of each letter page above the footer without overlapping body text"
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      checked={pinSignOffToBottom}
+                      onChange={(e) => setPinSignOffToBottom(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span>Pin Sign-off to Bottom</span>
+                  </label>
+                </div>
+                {bodyOnly && (
+                  <span className="text-[11px] text-teal-700 font-medium">
+                    Page 1 starts directly with Letter Body (clean margins)
+                  </span>
+                )}
+              </div>
+              {!bodyOnly && (
+                <LetterheadControlBar
+                  includeLetterhead={includeLetterhead}
+                  onToggleInclude={setIncludeLetterhead}
+                  config={letterheadConfig}
+                  onChangeConfig={(next) => {
+                    setPreviewLogoError(false);
+                    setLetterheadConfig(next);
+                  }}
+                  disabled={isBusy}
+                />
+              )}
+            </div>
           </section>
 
           {/* STEP 2: Searchable Client Checklist with Quick Filters */}
@@ -1549,9 +2065,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                     className={inputCls}
                   >
                     <option value="">All Tax PICs</option>
-                    {picOptions.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
+                    {picOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
                       </option>
                     ))}
                   </select>
@@ -1613,9 +2129,10 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                       const isChecked = !skippedReason && selectedClientKeys.has(key);
                       const norm = normalizeClientIdKey(client.clientId);
                       const matchedCp = clientCp204Map.get(norm);
+                      const fallbackCpFye = clientFallbackCpFyeMap.get(norm);
                       const matchedJob = clientJobMap.get(norm);
                       const fyeDisp = formatClientFyeDisplay(
-                        client.fye || matchedCp?.fye || matchedJob?.fye
+                        client.fye || matchedCp?.fye || fallbackCpFye || matchedJob?.fye
                       );
                       const entityLabel = normalizeClientCategory(client.category);
 
@@ -1710,11 +2227,11 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                   <div className="text-[11px] text-slate-600">
                     Template: <span className="font-medium text-slate-800">{activeTemplate.shortLabel}</span> · YA{' '}
                     <span className="font-mono">{ya || '—'}</span> · Date{' '}
-                    <span className="font-mono">{formatDateDDMMYYYY(letterDate)}</span>
+                    <span className="font-mono">{formatLetterDateOrTodayDDMMYYYY(letterDate)}</span>
                     {alreadyLoggedThisBatch && (
                       <span className="ml-2 inline-flex items-center gap-1 text-emerald-700 font-semibold">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        Logged to Register
+                        Saved to History
                       </span>
                     )}
                   </div>
@@ -1746,38 +2263,29 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
             {!isReadOnly && (
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-teal-200/70">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    disabled={isBusy}
-                    checked={logToRegister}
-                    onChange={(e) => setLogToRegister(e.target.checked)}
-                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                  />
-                  <span className="font-medium">
-                    Log to Register as &ldquo;Generated (Outgoing)&rdquo; with audit trail
-                  </span>
-                </label>
+                <div className="text-[11px] text-slate-600">
+                  Preview, Print Combined, and Export Combined PDF do not auto-save. Click{' '}
+                  <span className="font-semibold text-teal-800">Save to History</span> below to store
+                  this batch in Generated Letters History.
+                </div>
 
-                {logToRegister && (
-                  <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
-                    <span>Register Status:</span>
-                    <select
-                      disabled={isBusy}
-                      value={actionStatus}
-                      onChange={(e) =>
-                        setActionStatus(e.target.value as CorrespondenceActionStatus)
-                      }
-                      className="px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
-                    >
-                      {CORRESPONDENCE_ACTION_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                  <span>History Status:</span>
+                  <select
+                    disabled={isBusy}
+                    value={actionStatus}
+                    onChange={(e) =>
+                      setActionStatus(e.target.value as CorrespondenceActionStatus)
+                    }
+                    className="px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
+                  >
+                    {CORRESPONDENCE_ACTION_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
 
@@ -1806,96 +2314,132 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
 
                 <div className="space-y-3 max-h-[340px] overflow-y-auto pr-0.5">
                   {(() => {
-                    const samplePages = splitLetterBodyIntoPages(activeSampleLetter.rendered.body);
-                    const totalSamplePages = samplePages.length;
-                    const renderBatchSampleHeader = () =>
-                      includeLetterhead ? (
-                        <div
-                          className="flex items-center justify-between gap-4 pb-2"
-                          style={{
-                            borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}`,
-                          }}
-                        >
-                          <div className="min-w-0 flex-1 text-left leading-tight space-y-0.5">
-                            <div
-                              className="font-display font-bold text-xs"
-                              style={{ color: letterheadConfig.accentColor || '#790D16' }}
-                            >
-                              {letterheadConfig.firmName || 'WANG & PARTNERS PLT'}
-                            </div>
-                            {letterheadConfig.department?.trim() && (
-                              <div className="text-[10px] font-semibold text-slate-700">
-                                {letterheadConfig.department}
-                              </div>
-                            )}
-                            {letterheadConfig.tagline?.trim() && (
-                              <div className="text-[9.5px] text-slate-600">
-                                {letterheadConfig.tagline}
-                              </div>
-                            )}
-                            {letterheadConfig.address?.trim() && (
-                              <div className="text-[9.5px] text-slate-500">
-                                {letterheadConfig.address}
-                              </div>
-                            )}
-                            <div className="text-[9.5px] text-slate-500">
-                              {[
-                                letterheadConfig.phone?.trim()
-                                  ? `Tel: ${letterheadConfig.phone.trim()}`
-                                  : '',
-                                letterheadConfig.whatsapp?.trim()
-                                  ? `WhatsApp: ${letterheadConfig.whatsapp.trim()}`
-                                  : '',
-                                letterheadConfig.email?.trim(),
-                                letterheadConfig.website?.trim(),
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </div>
-                          </div>
-                          <div className="shrink-0 flex items-center justify-end">
-                            <LetterheadLogoImage
-                              src={getEffectiveLetterheadLogoSrc(letterheadConfig)}
-                              alt={`${letterheadConfig.firmName} Logo`}
-                              firmName={letterheadConfig.firmName}
-                              accentColor={letterheadConfig.accentColor}
-                              targetHeightPx={clampLetterheadLogoHeightPx(
-                                letterheadConfig.logoHeightPx
-                              )}
-                              loadError={previewLogoError}
-                              onError={() => setPreviewLogoError(true)}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="py-2 px-3 rounded border border-dashed border-slate-300 bg-slate-50 text-center text-[10px] text-slate-400">
-                          Pre-printed letterhead paper mode — digital header &amp; firm footer omitted
-                        </div>
-                      );
+                    const sampleSections = splitLetterBodyIntoPageSections(
+                      activeSampleLetter.rendered.body
+                    );
+                    const totalSamplePages = sampleSections.length;
+                    const sampleLhRule = {
+                      include: !bodyOnly && includeLetterhead,
+                      pagesMode: letterheadPagesMode,
+                      customPages: parseLetterheadCustomPages(letterheadCustomPages),
+                    };
 
-                    return samplePages.map((pageBody, pageIdx) => (
+                    const renderFullBatchSampleHeader = () => (
+                      <div
+                        className="flex items-center justify-between gap-4 pb-2"
+                        style={{
+                          borderBottom: `1.5px solid ${letterheadConfig.accentColor || '#790D16'}`,
+                        }}
+                      >
+                        <div className="min-w-0 flex-1 text-left leading-tight space-y-0.5">
+                          <div
+                            className="font-display font-bold text-xs"
+                            style={{ color: letterheadConfig.accentColor || '#790D16' }}
+                          >
+                            {letterheadConfig.firmName || 'WANG & PARTNERS PLT'}
+                          </div>
+                          {letterheadConfig.department?.trim() && (
+                            <div className="text-[10px] font-semibold text-slate-700">
+                              {letterheadConfig.department}
+                            </div>
+                          )}
+                          {letterheadConfig.tagline?.trim() && (
+                            <div className="text-[9.5px] text-slate-600">
+                              {letterheadConfig.tagline}
+                            </div>
+                          )}
+                          {letterheadConfig.address?.trim() && (
+                            <div className="text-[9.5px] text-slate-500">
+                              {letterheadConfig.address}
+                            </div>
+                          )}
+                          <div className="text-[9.5px] text-slate-500">
+                            {[
+                              letterheadConfig.phone?.trim()
+                                ? `Tel: ${letterheadConfig.phone.trim()}`
+                                : '',
+                              letterheadConfig.whatsapp?.trim()
+                                ? `WhatsApp: ${letterheadConfig.whatsapp.trim()}`
+                                : '',
+                              (letterheadConfig.email || '')
+                                .trim()
+                                .replace(/^(?:e|email)\s*:\s*/i, '')
+                                .trim(),
+                              sanitizeLetterheadWebsite(letterheadConfig.website),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                        <div className="shrink-0 flex items-center justify-end">
+                          <LetterheadLogoImage
+                            src={getEffectiveLetterheadLogoSrc(letterheadConfig)}
+                            alt={`${letterheadConfig.firmName} Logo`}
+                            firmName={letterheadConfig.firmName}
+                            accentColor={letterheadConfig.accentColor}
+                            targetHeightPx={clampLetterheadLogoHeightPx(
+                              letterheadConfig.logoHeightPx
+                            )}
+                            loadError={previewLogoError}
+                            onError={() => setPreviewLogoError(true)}
+                          />
+                        </div>
+                      </div>
+                    );
+
+                    const renderBatchPreprintedBanner = () => (
+                      <div className="py-2 px-3 rounded border border-dashed border-slate-300 bg-slate-50 text-center text-[10px] text-slate-400">
+                        Pre-printed letterhead paper mode — digital header &amp; firm footer omitted
+                      </div>
+                    );
+
+                    return sampleSections.map((section, pageIdx) => {
+                      const pageNumber = pageIdx + 1;
+                      const showLhOnThisPage =
+                        !bodyOnly &&
+                        shouldRenderLetterheadOnPage(
+                          sampleLhRule,
+                          pageNumber,
+                          section.suppressLetterhead
+                        );
+                      const showPreprintedOnThisPage =
+                        !bodyOnly && !includeLetterhead && pageIdx === 0;
+
+                      const samplePageHint = bodyOnly
+                        ? 'Body Only'
+                        : section.suppressLetterhead
+                        ? 'Continuation · No Letterhead (Marker)'
+                        : showLhOnThisPage
+                        ? pageIdx === 0
+                          ? 'With Firm Letterhead'
+                          : 'Continuation · With Firm Letterhead'
+                        : showPreprintedOnThisPage
+                        ? 'Pre-printed Paper Mode'
+                        : pageIdx === 0
+                        ? 'No Letterhead'
+                        : 'Continuation · No Letterhead';
+
+                      return (
                       <div key={pageIdx} className="space-y-1">
                         {totalSamplePages > 1 && (
                           <div className="flex items-center justify-between px-1 text-[10px] font-semibold text-slate-500">
                             <span>
-                              Page {pageIdx + 1} of {totalSamplePages}
+                              Page {pageNumber} of {totalSamplePages}
                             </span>
                             <span className="text-teal-700 font-normal">
-                              {pageIdx === 0
-                                ? includeLetterhead
-                                  ? 'With Firm Letterhead'
-                                  : 'Pre-printed Paper Mode'
-                                : 'Continuation · No Letterhead'}
+                              {samplePageHint}
                             </span>
                           </div>
                         )}
                         <div
-                          className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 space-y-2.5"
+                          className="bg-white border border-slate-200 rounded-md p-4 text-[11px] text-slate-800 min-h-[380px] flex flex-col justify-between gap-2.5"
                           style={{ fontFamily: LETTER_CJK_FONT_STACK }}
                         >
-                        {pageIdx === 0 && (
+                        <div className="flex-1 flex flex-col gap-2.5">
+                        {showLhOnThisPage && renderFullBatchSampleHeader()}
+                        {!showLhOnThisPage && showPreprintedOnThisPage && renderBatchPreprintedBanner()}
+                        {!bodyOnly && pageIdx === 0 && (
                           <>
-                            {renderBatchSampleHeader()}
 
                             <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-slate-200">
                               <div
@@ -1912,7 +2456,9 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                                 )}
                               </div>
                               <div className="font-mono text-[10px] text-slate-600 text-right">
-                                <div>Ref: {activeSampleLetter.refNo}</div>
+                                {activeSampleLetter.refNo && (
+                                  <div>Our Ref: {activeSampleLetter.refNo}</div>
+                                )}
                                 <div>Date: {activeSampleLetter.payload.letterDateLabel}</div>
                                 <div>
                                   ID: {activeSampleLetter.client.clientId} · TIN:{' '}
@@ -1924,25 +2470,39 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                                 </div>
                               </div>
                             </div>
-                            <div
-                              className="font-bold text-slate-900 uppercase"
-                              style={{
-                                fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack,
-                                fontSize: `${letterFontSizePt + 0.3}pt`,
-                              }}
-                            >
-                              RE: {activeSampleLetter.rendered.subject}
-                            </div>
+                            {activeSampleLetter.rendered.subject.trim() && (
+                              <div
+                                className="font-bold text-slate-900 uppercase"
+                                style={{
+                                  fontFamily: resolveLetterFontMeta(letterFontFamily).cssStack,
+                                  fontSize: `${letterFontSizePt + 0.3}pt`,
+                                }}
+                              >
+                                RE: {activeSampleLetter.rendered.subject}
+                              </div>
+                            )}
                           </>
                         )}
 
                         <FormattedLetterBodyPreview
-                          text={pageBody}
+                          text={section.content}
                           fontFamily={letterFontFamily}
                           fontSizePt={letterFontSizePt}
+                          spacingPreset={letterSpacing}
+                          pinSignOffToBottom={pinSignOffToBottom}
+                          fillAvailableHeight
                         />
+                        </div>
 
-                        {includeLetterhead ? (
+                        {bodyOnly ? (
+                          totalSamplePages > 1 ? (
+                            <div className="pt-1.5 text-[9.5px] flex justify-end text-slate-400">
+                              <span>
+                                Page {pageNumber} of {totalSamplePages}
+                              </span>
+                            </div>
+                          ) : null
+                        ) : includeLetterhead ? (
                           <div
                             className="pt-1.5 text-[9.5px] flex justify-between text-slate-500"
                             style={{
@@ -1958,21 +2518,29 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
                                 .join(' · ')}
                             </span>
                             <span>
-                              Ref: {activeSampleLetter.refNo} · Private &amp; Confidential · Page{' '}
-                              {pageIdx + 1} of {totalSamplePages}
+                              {[
+                                activeSampleLetter.refNo ? `Ref: ${activeSampleLetter.refNo}` : '',
+                                'Private & Confidential',
+                                `Page ${pageNumber} of ${totalSamplePages}`,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </span>
                           </div>
                         ) : (
                           <div className="pt-1.5 text-[9.5px] flex justify-between text-slate-400">
-                            <span>Ref: {activeSampleLetter.refNo}</span>
                             <span>
-                              Page {pageIdx + 1} of {totalSamplePages}
+                              {activeSampleLetter.refNo ? `Ref: ${activeSampleLetter.refNo}` : ''}
+                            </span>
+                            <span>
+                              Page {pageNumber} of {totalSamplePages}
                             </span>
                           </div>
                         )}
                         </div>
                       </div>
-                    ));
+                      );
+                    });
                   })()}
                 </div>
               </div>
@@ -1985,7 +2553,7 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
           <div className="text-[11px] text-slate-500">
             {loggingProgress ? (
               <span className="font-mono font-semibold text-teal-800">
-                Logging {loggingProgress.current} of {loggingProgress.total} to register...
+                Saving {loggingProgress.current} of {loggingProgress.total} to Generated Letters History...
               </span>
             ) : (
               <span>
@@ -2013,8 +2581,8 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
               >
                 <Save className="w-3.5 h-3.5" />
                 {alreadyLoggedThisBatch
-                  ? `Logged (${preparedLetters.length})`
-                  : `Log to Register (${preparedLetters.length})`}
+                  ? `Saved (${preparedLetters.length})`
+                  : `Save to History (${preparedLetters.length})`}
               </button>
             )}
 
@@ -2032,14 +2600,11 @@ export const BatchGenerateLettersModal: React.FC<BatchGenerateLettersModalProps>
               type="button"
               disabled={isBusy || preparedLetters.length === 0}
               onClick={() => void handleExportCombinedPdf()}
+              title="Export combined PDF without saving to Generated History"
               className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              {loggingProgress
-                ? `Logging ${loggingProgress.current}/${loggingProgress.total}...`
-                : !isReadOnly && logToRegister && !alreadyLoggedThisBatch
-                ? `Log & Export Combined PDF (${preparedLetters.length})`
-                : `Export Combined PDF (${preparedLetters.length})`}
+              {`Export Combined PDF (${preparedLetters.length})`}
             </button>
           </div>
         </div>

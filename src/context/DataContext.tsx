@@ -10,15 +10,27 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, emailToStaffKey, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  db,
+  emailToStaffKey,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from '../lib/firebase';
 import { DEFAULT_MALAYSIAN_TAX_SETTINGS } from '../lib/defaultSettings';
 import { normalizeSettingGroup } from '../lib/settingsDropdown';
 import { applyMalaysianJobRules, createDefaultComplianceChecklist } from '../lib/deadlineUtils';
 import {
   createDefaultDocumentsProvided,
   formatFyeTwoDigit,
-  isJobOpenForWork,
+  HANDOVER_JOB_CATEGORIES,
+  HandoverCp204Scope,
+  HandoverJobCategory,
+  HandoverJobStatusScope,
+  matchesHandoverCp204Scope,
   normalizeClientIdKey,
+  resolveHandoverJobCategory,
+  selectHandoverTargetJobs,
 } from '../lib/jobUtils';
 import {
   formatNotificationToastHeadline,
@@ -46,11 +58,14 @@ import {
   ClientRecord,
   ClientStatusInactiveBucket,
   CorrespondenceRecord,
+  CorrespondenceSource,
   Cp204Record,
   Cp204Revision,
   Cp204RevisionMonth,
   Cp204Status,
+  isGeneratedLetterRecord,
   JOB_STATUS_CATEGORIES,
+  LetterGenerationMode,
   JobHistoryEntry,
   NavRoute,
   normalizeClientCategory,
@@ -73,11 +88,19 @@ import {
 } from '../types/tpms';
 import {
   buildCustomLetterTemplateSettingDoc,
+  buildFirmLetterheadSettingDoc,
   CUSTOM_LETTER_TEMPLATE_SETTING_GROUP,
+  DEFAULT_FIRM_LETTERHEAD,
   extractCustomLetterTemplatesFromSettings,
+  extractSharedFirmLetterheadFromSettings,
+  FIRM_LETTERHEAD_SETTING_DOC_ID,
+  FIRM_LETTERHEAD_SETTING_GROUP,
+  FirmLetterheadConfig,
   isBuiltInLetterTemplateKey,
+  prepareFirmLetterheadForSharedSave,
   SaveCustomLetterTemplateInput,
   SavedCustomLetterTemplate,
+  syncSharedFirmLetterheadCache,
 } from '../modules/Correspondence/letterTemplates';
 import { useAuth } from './AuthContext';
 
@@ -137,6 +160,10 @@ interface DataContextValue {
   cp204Records: Cp204Record[];
   taxPayments: TaxPaymentRecord[];
   correspondenceRecords: CorrespondenceRecord[];
+  /** Correspondence register records only (excludes generated letters). Derived in-memory. */
+  loggedCorrespondenceRecords: CorrespondenceRecord[];
+  /** Generated single/batch letters history only. Derived in-memory. */
+  generatedLetterRecords: CorrespondenceRecord[];
   workDoneRecords: WorkDoneRecord[];
   writeAuditLog: (entry: AuditLogWritePayload) => Promise<void>;
   loading: boolean;
@@ -166,6 +193,11 @@ interface DataContextValue {
     input: SaveCustomLetterTemplateInput
   ) => Promise<SavedCustomLetterTemplate>;
   deleteSharedCustomLetterTemplate: (id: string) => Promise<void>;
+  // Shared Firm Letterhead (stored in existing `settings` collection — zero extra queries)
+  firmLetterhead: FirmLetterheadConfig;
+  canManageFirmLetterhead: boolean;
+  saveSharedFirmLetterhead: (config: FirmLetterheadConfig) => Promise<FirmLetterheadConfig>;
+  resetSharedFirmLetterhead: () => Promise<FirmLetterheadConfig>;
   // Clients CRUD
   saveClient: (
     client: Omit<ClientRecord, 'id' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'>,
@@ -179,6 +211,10 @@ interface DataContextValue {
     toPic: string;
     clientDocIds: string[];
     cascadeToJobsAndCp204: boolean;
+    jobStatusScope?: HandoverJobStatusScope;
+    jobCategories?: HandoverJobCategory[];
+    includeUnassignedJobs?: boolean;
+    cp204Scope?: HandoverCp204Scope;
     note?: string;
   }) => Promise<{ clientsUpdated: number; jobsUpdated: number; cp204Updated: number }>;
   // Jobs CRUD + Batch Add + Audit History
@@ -235,6 +271,7 @@ interface DataContextValue {
   // Correspondence CRUD
   saveCorrespondence: (record: CorrespondenceSavePayload, existingId?: string) => Promise<string>;
   deleteCorrespondence: (id: string) => Promise<void>;
+  batchDeleteCorrespondences: (ids: string[], auditSummary?: string) => Promise<number>;
   // Work Done & Finance CRUD
   saveWorkDone: (record: WorkDoneSavePayload, existingId?: string) => Promise<string>;
   deleteWorkDone: (id: string) => Promise<void>;
@@ -547,6 +584,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [customLetterTemplates, setCustomLetterTemplates] = useState<SavedCustomLetterTemplate[]>(
     []
   );
+  const [firmLetterhead, setFirmLetterhead] = useState<FirmLetterheadConfig>(() => ({
+    ...DEFAULT_FIRM_LETTERHEAD,
+  }));
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [jobs, setJobs] = useState<TaxJob[]>([]);
   const [history, setHistory] = useState<JobHistoryEntry[]>([]);
@@ -560,6 +600,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
+
+  // Separate in-memory views from the single existing correspondence listener (zero extra Firestore queries)
+  const loggedCorrespondenceRecords = useMemo(
+    () => correspondenceRecords.filter((r) => !isGeneratedLetterRecord(r)),
+    [correspondenceRecords]
+  );
+  const generatedLetterRecords = useMemo(
+    () => correspondenceRecords.filter((r) => isGeneratedLetterRecord(r)),
+    [correspondenceRecords]
+  );
 
   // Refs for real-time incoming notification toast detection (never fires on initial load)
   const notificationsHydratedRef = useRef(false);
@@ -827,6 +877,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setStaff([]);
       setSettings([]);
       setCustomLetterTemplates([]);
+      setFirmLetterhead(syncSharedFirmLetterheadCache(DEFAULT_FIRM_LETTERHEAD));
       setClients([]);
       setJobs([]);
       setHistory([]);
@@ -877,8 +928,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           id: d.id,
         }));
         const sharedTemplates = extractCustomLetterTemplatesFromSettings(rawDocs);
+        const sharedLetterhead = extractSharedFirmLetterheadFromSettings(rawDocs);
         const list = rawDocs
-          .filter((d) => d.group !== CUSTOM_LETTER_TEMPLATE_SETTING_GROUP)
+          .filter(
+            (d) =>
+              d.group !== CUSTOM_LETTER_TEMPLATE_SETTING_GROUP &&
+              d.group !== FIRM_LETTERHEAD_SETTING_GROUP &&
+              d.id !== FIRM_LETTERHEAD_SETTING_DOC_ID
+          )
           .map((d) => d as unknown as SettingValue)
           .sort(
             (a, b) =>
@@ -887,6 +944,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         syncClientStatusSettings(list);
         setSettings(list);
         setCustomLetterTemplates(sharedTemplates);
+        const resolvedLetterhead = syncSharedFirmLetterheadCache(
+          sharedLetterhead || DEFAULT_FIRM_LETTERHEAD
+        );
+        setFirmLetterhead(resolvedLetterhead);
         markSettled();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'settings')
@@ -1062,6 +1123,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               revision11thDueDate: raw.revision11thDueDate ?? '',
               linkedJobId: raw.linkedJobId ?? '',
               pic: raw.pic ?? '',
+              previousPic: raw.previousPic ?? '',
               reviewer: raw.reviewer ?? '',
               status: raw.status ?? 'In Progress',
               acknowledgementUrl: raw.acknowledgementUrl ?? '',
@@ -1130,6 +1192,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const list = snap.docs
           .map((d) => {
             const raw = d.data() as Partial<CorrespondenceRecord>;
+            const resolvedIsGenerated = isGeneratedLetterRecord(raw);
+            const resolvedSource: CorrespondenceSource = resolvedIsGenerated
+              ? 'generated'
+              : 'correspondence';
+            const resolvedGenerationMode: LetterGenerationMode | undefined = resolvedIsGenerated
+              ? raw.generationMode === 'batch' || raw.generationMode === 'single'
+                ? raw.generationMode
+                : (raw.remarks || '').trim().startsWith('[Batch:')
+                  ? 'batch'
+                  : 'single'
+              : undefined;
             return {
               id: d.id,
               correspondenceId: raw.correspondenceId ?? d.id,
@@ -1151,8 +1224,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               actionDate: raw.actionDate ?? '',
               remarks: raw.remarks ?? '',
               attachmentUrl: raw.attachmentUrl ?? '',
+              source: resolvedSource,
+              generationMode: resolvedGenerationMode,
               letterDirection:
-                raw.letterDirection === 'Generated'
+                resolvedIsGenerated
                   ? 'Generated'
                   : raw.letterDirection
                     ? 'Logged'
@@ -1766,6 +1841,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       const ref = doc(db, 'settings', docId);
       const isEdit = Boolean(existing);
+      const previousTemplates = customLetterTemplates;
+
+      // Immediately update shared DataContext state so LettersSubView and GenerateLetterModal
+      // reflect the new/updated template without waiting for a slow network round-trip.
+      setCustomLetterTemplates((prev) => [
+        saved,
+        ...prev.filter((t) => t.id !== docId && (!input.id || t.id !== input.id)),
+      ]);
 
       try {
         if (isEdit) {
@@ -1788,16 +1871,31 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           module: 'Correspondence',
           action: isEdit ? 'Updated' : 'Created',
           recordId: docId,
-          details: `${isEdit ? 'Updated' : 'Created'} shared custom letter template "${saved.name}"`,
+          details: `${isEdit ? 'Updated' : 'Created'} shared custom letter template "${saved.name}" (${saved.group})`,
         });
         return saved;
       } catch (err) {
-        handleFirestoreError(
-          err,
-          isEdit ? OperationType.UPDATE : OperationType.CREATE,
-          `settings/${docId}`
-        );
-        throw err;
+        if (isFirestoreOfflineError(err)) {
+          // Firestore persistentLocalCache queues the write automatically until reconnection
+          return saved;
+        }
+        setCustomLetterTemplates(previousTemplates);
+        try {
+          handleFirestoreError(
+            err,
+            isEdit ? OperationType.UPDATE : OperationType.CREATE,
+            `settings/${docId}`
+          );
+        } catch {
+          // Logged structured Firestore error; throw a clean human-readable message for UI feedback
+        }
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        if (/permission|insufficient/i.test(rawMsg)) {
+          throw new Error(
+            'Permission denied: only Admin or Manager-HOD users can save shared templates.'
+          );
+        }
+        throw new Error(rawMsg || 'Could not save shared custom template.');
       }
     },
     [isManagerOrAdmin, customLetterTemplates, staffProfile, user, writeAuditLog]
@@ -1812,22 +1910,107 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!cleanId || isBuiltInLetterTemplateKey(cleanId)) {
         throw new Error('Built-in standard templates are read-only and cannot be deleted.');
       }
-      const prev = customLetterTemplates.find((t) => t.id === cleanId);
+      const prevTarget = customLetterTemplates.find((t) => t.id === cleanId);
+      const previousTemplates = customLetterTemplates;
+
+      setCustomLetterTemplates((prev) => prev.filter((t) => t.id !== cleanId));
+
       try {
         await deleteDoc(doc(db, 'settings', cleanId));
         void writeAuditLog({
           module: 'Correspondence',
           action: 'Deleted',
           recordId: cleanId,
-          details: `Deleted shared custom letter template "${prev?.name || cleanId}"`,
+          details: `Deleted shared custom letter template "${prevTarget?.name || cleanId}"`,
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `settings/${cleanId}`);
-        throw err;
+        if (isFirestoreOfflineError(err)) {
+          return;
+        }
+        setCustomLetterTemplates(previousTemplates);
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `settings/${cleanId}`);
+        } catch {
+          // Logged structured Firestore error; throw a clean human-readable message for UI feedback
+        }
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        if (/permission|insufficient/i.test(rawMsg)) {
+          throw new Error(
+            'Permission denied: only Admin or Manager-HOD users can delete shared templates.'
+          );
+        }
+        throw new Error(rawMsg || 'Could not delete shared custom template.');
       }
     },
     [isManagerOrAdmin, customLetterTemplates, writeAuditLog]
   );
+
+  // ---------------------- SHARED FIRM LETTERHEAD SETTINGS ----------------------
+  const saveSharedFirmLetterhead = useCallback(
+    async (nextConfig: FirmLetterheadConfig): Promise<FirmLetterheadConfig> => {
+      if (!isManagerOrAdmin) {
+        throw new Error('Only Admin or Manager-HOD users can save shared firm letterhead settings.');
+      }
+      const actor = clampStr(
+        staffProfile?.staffName || user?.email || staffProfile?.email || 'Admin',
+        160
+      );
+
+      // Auto-resize/compress any embedded base64 logo under ~200 KB and sanitize all fields before writing
+      const prepared = await prepareFirmLetterheadForSharedSave(nextConfig);
+      const { docId, normalized, firestoreFields } = buildFirmLetterheadSettingDoc(prepared, actor);
+
+      try {
+        const ref = doc(db, 'settings', docId);
+        // Full document replace (no merge) so cleared logos or legacy alias fields never linger
+        await setDoc(ref, {
+          ...firestoreFields,
+          updatedAt: serverTimestamp(),
+        });
+
+        const synced = syncSharedFirmLetterheadCache(normalized);
+        setFirmLetterhead(synced);
+
+        void writeAuditLog({
+          module: 'Correspondence',
+          action: 'Updated',
+          recordId: docId,
+          details: `Updated shared firm letterhead settings (${synced.firmName}, logo height ${synced.logoHeightPx}px${
+            synced.uploadedLogoDataUrl ? ', embedded logo' : ''
+          })`,
+        });
+        return synced;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `settings/${docId}`);
+        } catch {
+          // Logged structured Firestore error; throw a clean human-readable message for UI feedback
+        }
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        if (/permission|insufficient/i.test(rawMsg)) {
+          throw new Error(
+            'Permission denied: only Admin or Manager-HOD users can save shared firm letterhead settings.'
+          );
+        }
+        if (/exceeds the maximum allowed size|maximum size|too large|bytes/i.test(rawMsg)) {
+          throw new Error(
+            'Uploaded logo is too large for shared firm settings. Please upload a smaller PNG or JPG logo (under 200 KB).'
+          );
+        }
+        if (isFirestoreOfflineError(err)) {
+          throw new Error(
+            'Could not reach Firestore to save shared letterhead settings. Please check your connection and try again.'
+          );
+        }
+        throw new Error(rawMsg || 'Could not save shared firm letterhead settings.');
+      }
+    },
+    [isManagerOrAdmin, staffProfile, user, writeAuditLog]
+  );
+
+  const resetSharedFirmLetterhead = useCallback(async (): Promise<FirmLetterheadConfig> => {
+    return await saveSharedFirmLetterhead({ ...DEFAULT_FIRM_LETTERHEAD });
+  }, [saveSharedFirmLetterhead]);
 
   const seedDefaultSettings = useCallback(async (): Promise<number> => {
     const existingById = new Map(settings.map((s) => [s.id, s]));
@@ -4104,19 +4287,44 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const existingRec = existingId
         ? correspondenceRecords.find((c) => c.id === existingId)
         : undefined;
+
+      const resolvedSource: CorrespondenceSource =
+        record.source === 'generated' || record.source === 'correspondence'
+          ? record.source
+          : record.letterDirection === 'Generated'
+            ? 'generated'
+            : existingRec
+              ? isGeneratedLetterRecord(existingRec)
+                ? 'generated'
+                : 'correspondence'
+              : 'correspondence';
+
+      const idPrefix = resolvedSource === 'generated' ? 'LTR' : 'COR';
       const correspondenceId =
         clampStr(record.correspondenceId || existingRec?.correspondenceId, 40) ||
         generateNextSequentialId(
-          'COR',
+          idPrefix,
           correspondenceRecords.map((c) => c.correspondenceId || c.id)
         );
       const docId = existingId || sanitizeDocId(correspondenceId);
       const ref = doc(db, 'correspondence', docId);
 
       const resolvedDirection =
-        record.letterDirection === 'Generated' || record.letterDirection === 'Logged'
-          ? record.letterDirection
-          : existingRec?.letterDirection;
+        resolvedSource === 'generated'
+          ? 'Generated'
+          : record.letterDirection === 'Logged'
+            ? 'Logged'
+            : existingRec?.letterDirection || 'Logged';
+
+      const resolvedGenerationMode: LetterGenerationMode | undefined =
+        resolvedSource === 'generated'
+          ? record.generationMode === 'batch' || record.generationMode === 'single'
+            ? record.generationMode
+            : existingRec?.generationMode ||
+              ((record.remarks || existingRec?.remarks || '').trim().startsWith('[Batch:')
+                ? 'batch'
+                : 'single')
+          : undefined;
 
       const basePayload: Record<string, unknown> = {
         correspondenceId,
@@ -4138,12 +4346,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         actionDate: clampStr(record.actionDate, 20),
         remarks: clampStr(record.remarks, 2000),
         attachmentUrl: clampStr(record.attachmentUrl, 500),
+        source: resolvedSource,
         updatedBy: actorEmail,
         updatedAt: serverTimestamp(),
       };
 
       if (resolvedDirection) {
         basePayload.letterDirection = resolvedDirection;
+      }
+      if (resolvedGenerationMode) {
+        basePayload.generationMode = resolvedGenerationMode;
       }
       if (record.letterTemplateKey !== undefined || existingRec?.letterTemplateKey) {
         basePayload.letterTemplateKey = clampStr(
@@ -4176,7 +4388,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      const directionTag = resolvedDirection ? ` · ${resolvedDirection}` : '';
+      const directionTag =
+        resolvedSource === 'generated'
+          ? ` · Generated (${resolvedGenerationMode === 'batch' ? 'Batch' : 'Single'})`
+          : resolvedDirection
+            ? ` · ${resolvedDirection}`
+            : '';
       const fileTag = '';
 
       try {
@@ -4195,7 +4412,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           recordId: correspondenceId,
           clientId: String(basePayload.clientId),
           clientName: String(basePayload.clientName),
-          details: `${existingId ? 'Updated' : 'Logged'} ${correspondenceId} [${String(basePayload.category)} · ${String(basePayload.letterType)}${directionTag}] "${String(basePayload.letterSubject)}"${fileTag} (Status: ${String(basePayload.actionStatus)})`,
+          details: `${existingId ? 'Updated' : resolvedSource === 'generated' ? 'Saved' : 'Logged'} ${correspondenceId} [${String(basePayload.category)} · ${String(basePayload.letterType)}${directionTag}] "${String(basePayload.letterSubject)}"${fileTag} (Status: ${String(basePayload.actionStatus)})`,
         });
         return docId;
       } catch (err) {
@@ -4224,6 +4441,61 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `correspondence/${id}`);
+      }
+    },
+    [correspondenceRecords, writeAuditLog]
+  );
+
+  const batchDeleteCorrespondences = useCallback(
+    async (ids: string[], auditSummary?: string): Promise<number> => {
+      const uniqueIds = Array.from(
+        new Set(ids.map((id) => (id || '').trim()).filter(Boolean))
+      );
+      if (uniqueIds.length === 0) return 0;
+
+      const byId = new Map(correspondenceRecords.map((c) => [c.id, c]));
+      const matchedRecords = uniqueIds
+        .map((id) => byId.get(id))
+        .filter((r): r is CorrespondenceRecord => Boolean(r));
+
+      try {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+          const slice = uniqueIds.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const id of slice) {
+            batch.delete(doc(db, 'correspondence', id));
+          }
+          await batch.commit();
+        }
+
+        const firstRec = matchedRecords[0];
+        const sampleIds = matchedRecords
+          .slice(0, 5)
+          .map((r) => r.correspondenceId || r.id)
+          .join(', ');
+        void writeAuditLog({
+          module: 'Correspondence',
+          action: 'Bulk Deleted',
+          recordId:
+            uniqueIds.length === 1
+              ? firstRec?.correspondenceId || uniqueIds[0]
+              : `BATCH (${uniqueIds.length})`,
+          clientId: uniqueIds.length === 1 ? firstRec?.clientId : undefined,
+          clientName: uniqueIds.length === 1 ? firstRec?.clientName : undefined,
+          details:
+            auditSummary ||
+            `Bulk deleted ${uniqueIds.length} correspondence/generated letter ${
+              uniqueIds.length === 1 ? 'record' : 'records'
+            }${
+              sampleIds
+                ? ` (${sampleIds}${uniqueIds.length > 5 ? `, +${uniqueIds.length - 5} more` : ''})`
+                : ''
+            }`,
+        });
+        return uniqueIds.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, 'correspondence/batch');
       }
     },
     [correspondenceRecords, writeAuditLog]
@@ -4701,12 +4973,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       toPic,
       clientDocIds,
       cascadeToJobsAndCp204,
+      jobStatusScope = 'open',
+      jobCategories,
+      includeUnassignedJobs = false,
+      cp204Scope = 'active',
       note,
     }: {
       fromPic: string;
       toPic: string;
       clientDocIds: string[];
       cascadeToJobsAndCp204: boolean;
+      jobStatusScope?: HandoverJobStatusScope;
+      jobCategories?: HandoverJobCategory[];
+      includeUnassignedJobs?: boolean;
+      cp204Scope?: HandoverCp204Scope;
       note?: string;
     }): Promise<{ clientsUpdated: number; jobsUpdated: number; cp204Updated: number }> => {
       const actorEmail = clampStr(user?.email || staffProfile?.email || 'system', 160);
@@ -4728,22 +5008,31 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         targetClients.map((c) => normalizeClientIdKey(c.clientId)).filter(Boolean)
       );
 
-      const targetJobs = cascadeToJobsAndCp204
-        ? jobs.filter(
-            (j) =>
-              isJobOpenForWork(j) &&
-              ((j.clientDocId && selectedIdSet.has(j.clientDocId)) ||
-                targetNormClientIds.has(normalizeClientIdKey(j.clientId)))
-          )
-        : [];
+      const effectiveJobCategories =
+        jobCategories !== undefined ? jobCategories : [...HANDOVER_JOB_CATEGORIES];
+      const selectedCategorySet = new Set<HandoverJobCategory>(effectiveJobCategories);
 
-      const targetCp204 = cascadeToJobsAndCp204
-        ? cp204Records.filter(
-            (rec) =>
-              (rec.status || '').trim().toLowerCase() !== 'completed' &&
-              targetNormClientIds.has(normalizeClientIdKey(rec.clientId))
-          )
-        : [];
+      const targetJobs =
+        cascadeToJobsAndCp204 && selectedCategorySet.size > 0
+          ? selectHandoverTargetJobs(jobs, {
+              selectedClientDocIds: selectedIdSet,
+              selectedNormClientIds: targetNormClientIds,
+              fromPic: cleanFromPic,
+              staff,
+              jobStatusScope,
+              selectedCategories: selectedCategorySet,
+              includeUnassignedJobs,
+            })
+          : [];
+
+      const targetCp204 =
+        cascadeToJobsAndCp204 && cp204Scope !== 'none'
+          ? cp204Records.filter(
+              (rec) =>
+                targetNormClientIds.has(normalizeClientIdKey(rec.clientId)) &&
+                matchesHandoverCp204Scope(rec, cp204Scope)
+            )
+          : [];
 
       type BatchWriteOp =
         | { type: 'update'; collectionName: 'clients' | 'jobs' | 'cp204'; id: string; data: Record<string, unknown> }
@@ -4776,7 +5065,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       targetJobs.forEach((j, idx) => {
-        const priorJobPic = (j.taxPic || '').trim() || cleanFromPic;
+        const priorJobPic = (j.taxPic || '').trim() || 'Unassigned';
         ops.push({
           type: 'update',
           collectionName: 'jobs',
@@ -4811,25 +5100,80 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       });
 
-      for (const r of targetCp204) {
+      targetCp204.forEach((r, idx) => {
+        const priorCp204Pic = (r.pic || '').trim() || cleanFromPic;
         ops.push({
           type: 'update',
           collectionName: 'cp204',
           id: r.id,
           data: {
             pic: cleanToPic,
+            previousPic: priorCp204Pic,
             updatedBy: actorEmail,
             updatedAt: serverTimestamp(),
           },
         });
+
+        const cpHistId = sanitizeDocId(`HIST_CP204_PIC_${r.id}_${batchNonce}_${idx}`);
+        ops.push({
+          type: 'set',
+          collectionName: 'history',
+          id: cpHistId,
+          data: {
+            timestamp: serverTimestamp(),
+            jobId: r.id,
+            action: 'CP204_PIC_HANDOVER',
+            oldStatus: clampStr(priorCp204Pic, 60),
+            newStatus: clampStr(cleanToPic || 'Unassigned', 60),
+            user: actorLabel || actorEmail,
+            remarks: clampStr(
+              `CP204 PIC Handover (${r.cp204Id || r.id}${r.ya ? ` YA ${r.ya}` : ''}): ${priorCp204Pic} → ${
+                cleanToPic || 'Unassigned'
+              } (Batch Portfolio Handover${cleanNote ? `: ${cleanNote}` : ''})`,
+              1000
+            ),
+          },
+        });
+      });
+
+      const jobStatusLabel =
+        jobStatusScope === 'open'
+          ? 'open'
+          : jobStatusScope === 'completed'
+            ? 'completed'
+            : 'all';
+      const cp204ScopeLabel =
+        cp204Scope === 'active'
+          ? 'active'
+          : cp204Scope === 'all'
+            ? 'all'
+            : 'no';
+
+      const categoryCounts = HANDOVER_JOB_CATEGORIES.map((cat) => ({
+        cat,
+        count: targetJobs.filter((j) => resolveHandoverJobCategory(j) === cat).length,
+      })).filter((x) => x.count > 0);
+      const categoryBreakdownText =
+        categoryCounts.length > 0
+          ? ` [${categoryCounts.map((x) => `${x.cat}: ${x.count}`).join(', ')}]`
+          : '';
+
+      const cascadeParts: string[] = [];
+      if (cascadeToJobsAndCp204) {
+        if (selectedCategorySet.size > 0) {
+          cascadeParts.push(
+            `${targetJobs.length} ${jobStatusLabel} job${targetJobs.length === 1 ? '' : 's'}${categoryBreakdownText}`
+          );
+        }
+        if (cp204Scope !== 'none') {
+          cascadeParts.push(`${targetCp204.length} ${cp204ScopeLabel} CP204`);
+        }
       }
+      const extraSummary = cascadeParts.length > 0 ? ` (+ ${cascadeParts.join(', ')})` : '';
 
       const summaryHistId = sanitizeDocId(
         `HIST_PIC_BATCH_${batchNonce}_${Math.random().toString(36).slice(2, 6)}`
       );
-      const extraSummary = cascadeToJobsAndCp204
-        ? ` (+ ${targetJobs.length} open job${targetJobs.length === 1 ? '' : 's'}, ${targetCp204.length} active CP204)`
-        : '';
       ops.push({
         type: 'set',
         collectionName: 'history',
@@ -4899,10 +5243,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const remainder = targetClients.length > 4 ? ` and ${targetClients.length - 4} more` : '';
         void emitNotification({
           type: 'job_reassigned',
-          title: `Jobs Reassigned: ${targetJobs.length} open job(s) (${cleanFromPic} → ${
+          title: `Jobs Reassigned: ${targetJobs.length} ${jobStatusLabel} job(s) (${cleanFromPic} → ${
             cleanToPic || 'Unassigned'
           })`,
-          message: `${actorDisplay} reassigned ${targetJobs.length} open job(s) across ${
+          message: `${actorDisplay} reassigned ${targetJobs.length} ${jobStatusLabel} job(s)${categoryBreakdownText} across ${
             targetClients.length
           } client(s) (${previewClients}${remainder}) from ${cleanFromPic} to ${
             cleanToPic || 'Unassigned'
@@ -4923,7 +5267,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cp204Updated: targetCp204.length,
       };
     },
-    [clients, jobs, cp204Records, user, staffProfile, writeAuditLog, emitNotification]
+    [clients, jobs, cp204Records, staff, user, staffProfile, writeAuditLog, emitNotification]
   );
 
   return (
@@ -4940,6 +5284,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cp204Records,
         taxPayments,
         correspondenceRecords,
+        loggedCorrespondenceRecords,
+        generatedLetterRecords,
         workDoneRecords,
         writeAuditLog,
         loading,
@@ -4957,6 +5303,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         customLetterTemplates,
         saveSharedCustomLetterTemplate,
         deleteSharedCustomLetterTemplate,
+        firmLetterhead,
+        canManageFirmLetterhead: isManagerOrAdmin,
+        saveSharedFirmLetterhead,
+        resetSharedFirmLetterhead,
         saveClient,
         inactivateClient,
         reactivateClient,
@@ -4985,6 +5335,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         batchDeleteTaxPayments,
         saveCorrespondence,
         deleteCorrespondence,
+        batchDeleteCorrespondences,
         saveWorkDone,
         deleteWorkDone,
         publishAnnouncement,

@@ -260,3 +260,40 @@ export const DEFAULT_MALAYSIAN_TAX_SETTINGS: SeedSettingTemplate[] =
     ...item,
     group: normalizeSettingGroup(item.group),
   }));
+
+// =============================================================================
+// Shared Firm Letterhead Defaults (Persisted in `settings/FIRM_LETTERHEAD_CONFIG`)
+// =============================================================================
+export const FIRM_LETTERHEAD_SETTING_DOC_ID = 'FIRM_LETTERHEAD_CONFIG';
+export const FIRM_LETTERHEAD_SETTING_GROUP = 'FIRM_LETTERHEAD_CONFIG';
+export const MAX_SHARED_LETTERHEAD_LOGO_DATA_URL_CHARS = 200_000; // ~200 KB compact base64 cap
+
+export interface DefaultFirmLetterheadValues {
+  firmName: string;
+  department: string;
+  tagline: string;
+  logoUrl: string;
+  uploadedLogoDataUrl: string;
+  logoHeightPx: number;
+  address: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  website: string;
+  accentColor: string;
+}
+
+export const DEFAULT_SHARED_FIRM_LETTERHEAD: DefaultFirmLetterheadValues = {
+  firmName: 'WANG & PARTNERS PLT',
+  department: 'Company No: 202106000027 (LLP0029631-LCA)',
+  tagline: 'Licensed Tax Agents & Corporate Tax Advisory (Malaysia)',
+  logoUrl: 'https://tjwang.com.my/assets/TJW-Logo-50thAnniversary.png',
+  uploadedLogoDataUrl: '',
+  logoHeightPx: 56,
+  address: 'No 24, Jalan Sulam, Taman Sentosa, 80150 Johor Bahru, Johor.',
+  phone: '',
+  whatsapp: '+6010-941 3963',
+  email: 'tax@tjwang.com.my',
+  website: 'www.tjwang.com.my',
+  accentColor: '#790D16',
+};
